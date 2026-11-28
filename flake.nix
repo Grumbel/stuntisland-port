@@ -45,26 +45,30 @@
           stunt = mkLauncher "stunt" "STUNT.EXE";
           playone = mkLauncher "playone" "PLAYONE.EXE";
           makeone = mkLauncher "makeone" "MAKEONE.EXE";
-          frame-viewer = pkgs.stdenv.mkDerivation {
-            pname = "stunt-frame-viewer";
+          mkNative = name: sources: libraries: modules: pkgs.stdenv.mkDerivation {
+            pname = name;
             version = "0.1.0";
             src = ./src;
             strictDeps = true;
             nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = [ pkgs.sdl3 ];
+            buildInputs = libraries;
             buildPhase = ''
               runHook preBuild
-              "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3) \
-                -o stunt-frame-viewer frame-viewer.c video.c $(pkg-config --libs sdl3)
+              "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags ${modules}) \
+                -o ${name} ${sources} $(pkg-config --libs ${modules})
               runHook postBuild
             '';
             installPhase = ''
               runHook preInstall
-              install -Dm755 stunt-frame-viewer "$out/bin/stunt-frame-viewer"
+              install -Dm755 ${name} "$out/bin/${name}"
               runHook postInstall
             '';
-            meta.mainProgram = "stunt-frame-viewer";
+            meta.mainProgram = name;
           };
+          frame-viewer = mkNative "stunt-frame-viewer" "frame-viewer.c video.c"
+            [ pkgs.sdl3 ] "sdl3";
+          startup-probe = mkNative "stunt-startup-probe" "startup-probe.c mz.c"
+            [ pkgs.sdl3 pkgs.unicorn ] "sdl3 unicorn";
           capture-reference = pkgs.stdenv.mkDerivation {
             pname = "stunt-island-reference-capture";
             version = "0.1.0";
@@ -86,10 +90,10 @@
             '';
           };
         in {
-          inherit stunt playone makeone capture-reference frame-viewer;
+          inherit stunt playone makeone capture-reference frame-viewer startup-probe;
           default = pkgs.symlinkJoin {
             name = "stunt-island-reference";
-            paths = [ stunt playone makeone capture-reference frame-viewer ];
+            paths = [ stunt playone makeone capture-reference frame-viewer startup-probe ];
             meta.mainProgram = "stunt";
           };
         });
@@ -104,6 +108,11 @@
             });
         in packages // {
           default = packages.stunt;
+          startup-probe = {
+            type = "app";
+            program = nixpkgs.lib.getExe self.packages.${system}.startup-probe;
+            meta.description = "Trace the first interrupt in the original executable";
+          };
           frame-viewer = {
             type = "app";
             program = nixpkgs.lib.getExe self.packages.${system}.frame-viewer;

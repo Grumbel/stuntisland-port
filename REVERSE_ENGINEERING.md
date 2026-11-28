@@ -148,3 +148,19 @@ cmp capture.rgb rendered.rgb
 Both the intro countdown and a 3D intro frame matched pixel-for-pixel.
 This verifies the SDL3 presentation path in isolation. The executable
 host still needs to supply framebuffer and DAC writes at runtime.
+
+## Native executable startup probe
+
+The native loader reads the LZEXE 0.91 MZ file directly and applies the
+relocations at segment `1000h`. Unicorn executes the original 16-bit
+instructions with a minimal PSP until the first software interrupt.
+The probe has an instruction budget and a one-second execution limit.
+
+```sh
+nix run .#startup-probe -- /path/to/StuntIsl/STUNT.EXE
+```
+
+The archive's executable produces 248,460 relocated bytes and 248
+relocations. It reaches `INT 21h` at `1000:61f3`, with `AH=4Ah` and
+`BX=3D39h`, confirming the startup memory resize in the static map.
+The probe stops before servicing that call.
