@@ -31,13 +31,10 @@ static char *mounted_path(char *path)
     return path;
 }
 
-static int open_file(int root, const char *path, int flags)
+static bool dos_name(const char *path, size_t length, char name[13])
 {
-    /* Resolve each DOS path component below the extracted game directory. */
-    char name[13];
-    size_t length = strcspn(path, "\\/");
-    if (length == 0 || length >= sizeof(name))
-        return -1;
+    if (length == 0 || length >= 13)
+        return false;
 
     for (size_t i = 0; i < length; ++i) {
         unsigned char c = (unsigned char)path[i];
@@ -45,12 +42,22 @@ static int open_file(int root, const char *path, int flags)
             c -= 'a' - 'A';
         if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
               c == '.' || c == '_' || c == '-'))
-            return -1;
+            return false;
         name[i] = (char)c;
     }
     name[length] = '\0';
-    if (!strcmp(name, ".") || !strcmp(name, ".."))
+    return strcmp(name, ".") && strcmp(name, "..");
+}
+
+static int open_file(int root, const char *path, int flags)
+{
+    /* Resolve each DOS path component below the extracted game directory. */
+    char name[13];
+    size_t length = strcspn(path, "\\/");
+    if (!dos_name(path, length, name)) {
+        errno = EINVAL;
         return -1;
+    }
 
     if (path[length] == '\0')
         return openat(root, name, flags | O_NOFOLLOW | O_NONBLOCK, 0666);
@@ -59,7 +66,9 @@ static int open_file(int root, const char *path, int flags)
     if (directory < 0)
         return -1;
     int file = open_file(directory, path + length + 1, flags);
+    int error = errno;
     close(directory);
+    errno = error;
     return file;
 }
 
@@ -67,6 +76,23 @@ static void fail(DosRegs *regs, uint16_t code)
 {
     regs->flags |= 1;
     regs->ax = code;
+}
+
+static void file_error(DosRegs *regs, const char *operation, const char *path, int error)
+{
+    uint16_t code;
+    switch (error) {
+    case ENOENT: code = 2; break;
+    case EINVAL:
+    case ENOTDIR: code = 3; break;
+    case EMFILE:
+    case ENFILE: code = 4; break;
+    default: code = 5; break;
+    }
+    fail(regs, code);
+    if (code == 5 || error == EINVAL)
+        fprintf(stderr, "stunt-sdl3: DOS %02u while trying to %s '%s': %s\n",
+                code, operation, path, strerror(error));
 }
 
 static bool read_guest_path(uc_engine *cpu, const DosRegs *regs, char path[128])
@@ -101,26 +127,84 @@ static void dos_open(Dos *dos, uc_engine *cpu, DosRegs *regs, bool create)
         fail(regs, 15);
         return;
     }
-    errno = 0;
-    int flags = create ? O_CREAT | O_RDWR : O_RDONLY;
-    int file = open_file(dos->root, relative, flags);
+    unsigned access = create ? 2 : regs->ax & 7;
+    if (access > 2) {
+        fail(regs, 12);
+        return;
+    }
+    const int access_flags[] = { O_RDONLY, O_WRONLY, O_RDWR };
+    const char *const modes[] = { "rb", "wb", "r+b" };
+    const char *operation = create ? "create" : access ? "open for writing" : "open";
+    int file = open_file(dos->root, relative, access_flags[access] | (create ? O_CREAT : 0));
     if (file < 0) {
-        fail(regs, errno == ENOENT ? 2 : 5);
+        file_error(regs, operation, path, errno);
         return;
     }
     struct stat status;
     FILE *stream = NULL;
-    if (fstat(file, &status) == 0 && S_ISREG(status.st_mode) &&
-        (!create || (status.st_nlink == 1 && ftruncate(file, 0) == 0)))
-        stream = fdopen(file, create ? "r+b" : "rb");
+    if (fstat(file, &status) == 0) {
+        if (!S_ISREG(status.st_mode) || (access && status.st_nlink != 1)) {
+            errno = EACCES;
+        } else if (!create || ftruncate(file, 0) == 0) {
+            stream = fdopen(file, modes[access]);
+        }
+    }
     if (!stream) {
+        int error = errno;
         close(file);
-        fail(regs, 5);
+        file_error(regs, operation, path, error);
         return;
     }
     dos->files[handle] = stream;
-    dos->config_handles[handle] = !create && !strcasecmp(relative, "GAME.CFG");
+    memcpy(dos->file_paths[handle], path, strlen(path) + 1);
+    dos->config_handles[handle] = access != 1 && !create && !strcasecmp(relative, "GAME.CFG");
     regs->ax = (uint16_t)handle;
+}
+
+static void dos_mkdir(Dos *dos, uc_engine *cpu, DosRegs *regs)
+{
+    char path[128];
+    if (!read_guest_path(cpu, regs, path)) {
+        fail(regs, 3);
+        return;
+    }
+    char *relative = mounted_path(path);
+    if (!relative) {
+        fail(regs, 15);
+        return;
+    }
+    char *leaf = relative;
+    for (char *part = relative; *part; ++part) {
+        if (*part == '\\' || *part == '/')
+            leaf = part + 1;
+    }
+    char name[13];
+    if (!dos_name(leaf, strlen(leaf), name)) {
+        file_error(regs, "create directory", path, EINVAL);
+        return;
+    }
+
+    int parent = dos->root;
+    if (leaf != relative) {
+        char separator = leaf[-1];
+        leaf[-1] = '\0';
+        parent = open_file(dos->root, relative, O_RDONLY | O_DIRECTORY);
+        leaf[-1] = separator;
+        if (parent < 0) {
+            file_error(regs, "open parent directory of", path, errno);
+            return;
+        }
+    }
+
+    if (mkdirat(parent, name, 0777) != 0) {
+        int error = errno;
+        if (error == EEXIST)
+            fail(regs, 5); /* Stunt Island probes and attempts mkdir on an existing PILOTS. */
+        else
+            file_error(regs, "create directory", path, error);
+    }
+    if (parent != dos->root)
+        close(parent);
 }
 
 static bool dos_file(Dos *dos, uc_engine *cpu, DosRegs *regs, unsigned function)
@@ -130,10 +214,11 @@ static bool dos_file(Dos *dos, uc_engine *cpu, DosRegs *regs, unsigned function)
         return true;
     }
     FILE *file = dos->files[regs->bx];
+    const char *path = dos->file_paths[regs->bx];
     if (function == 0x3e) {
         dos->files[regs->bx] = NULL;
         if (fclose(file))
-            fail(regs, 5);
+            file_error(regs, "close", path, errno);
         return true;
     }
     if (function == 0x42) {
@@ -155,7 +240,7 @@ static bool dos_file(Dos *dos, uc_engine *cpu, DosRegs *regs, unsigned function)
     if (writing && regs->cx == 0) {
         long position = ftell(file);
         if (position < 0 || fflush(file) != 0 || ftruncate(fileno(file), position) != 0)
-            fail(regs, 5);
+            file_error(regs, "resize", path, errno);
         else
             regs->ax = 0;
         return true;
@@ -190,7 +275,7 @@ static bool dos_file(Dos *dos, uc_engine *cpu, DosRegs *regs, unsigned function)
         address += (uint32_t)actual;
     }
     if (ferror(file))
-        fail(regs, 5);
+        file_error(regs, writing ? "write" : "read", path, errno);
     return true;
 }
 
@@ -324,16 +409,13 @@ bool dos_interrupt(Dos *dos, uc_engine *cpu, DosRegs *regs)
         return true;
     }
     case 0x39:
-        fail(regs, 5);
+        dos_mkdir(dos, cpu, regs);
         return true;
     case 0x3c:
         dos_open(dos, cpu, regs, true);
         return true;
     case 0x3d:
-        if ((regs->ax & 3) == 0)
-            dos_open(dos, cpu, regs, false);
-        else
-            fail(regs, 5);
+        dos_open(dos, cpu, regs, false);
         return true;
     case 0x3e:
     case 0x3f:
