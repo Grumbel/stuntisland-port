@@ -122,3 +122,29 @@ nix run .#makeone -- "$run/StuntIsl"
 `./StuntIsl` when no directory is given. Arguments after the directory
 are passed to the DOS executable as simple DOS tokens. Use a persistent
 extraction directory to keep changes made by the game or film tools.
+
+## Native SDL3 video
+
+`nix build .#frame-viewer` builds the native framebuffer viewer.
+It accepts a 64,768-byte file with 64,000 row-major pixel indices
+followed by 256 RGB triples of 6-bit VGA DAC values. The viewer uses
+nearest-neighbor scaling and opens at 640×400. With an output path
+it renders directly to a 320×200 BMP.
+
+To compare with a reference BMP from the DOSBox-X capture, sample it
+at native resolution and reconstruct an indexed palette. The packer
+requires exact VGA colors. It preserves displayed colors and assigns
+fresh palette indices.
+
+```sh
+magick capture.bmp -sample '320x200!' -depth 8 RGB:capture.rgb
+python3 tools/pack-vga-frame.py capture.rgb capture.frame
+nix run .#frame-viewer -- capture.frame
+SDL_VIDEODRIVER=dummy nix run .#frame-viewer -- capture.frame rendered.bmp
+magick rendered.bmp -depth 8 RGB:rendered.rgb
+cmp capture.rgb rendered.rgb
+```
+
+Both the intro countdown and a 3D intro frame matched pixel-for-pixel.
+This verifies the SDL3 presentation path in isolation. The executable
+host still needs to supply framebuffer and DAC writes at runtime.

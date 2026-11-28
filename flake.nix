@@ -1,5 +1,5 @@
 {
-  description = "Stunt Island reference launchers and capture tooling";
+  description = "Stunt Island SDL3 video and DOS reference tooling";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
@@ -45,6 +45,26 @@
           stunt = mkLauncher "stunt" "STUNT.EXE";
           playone = mkLauncher "playone" "PLAYONE.EXE";
           makeone = mkLauncher "makeone" "MAKEONE.EXE";
+          frame-viewer = pkgs.stdenv.mkDerivation {
+            pname = "stunt-frame-viewer";
+            version = "0.1.0";
+            src = ./src;
+            strictDeps = true;
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.sdl3 ];
+            buildPhase = ''
+              runHook preBuild
+              "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3) \
+                -o stunt-frame-viewer frame-viewer.c video.c $(pkg-config --libs sdl3)
+              runHook postBuild
+            '';
+            installPhase = ''
+              runHook preInstall
+              install -Dm755 stunt-frame-viewer "$out/bin/stunt-frame-viewer"
+              runHook postInstall
+            '';
+            meta.mainProgram = "stunt-frame-viewer";
+          };
           capture-reference = pkgs.stdenv.mkDerivation {
             pname = "stunt-island-reference-capture";
             version = "0.1.0";
@@ -66,10 +86,10 @@
             '';
           };
         in {
-          inherit stunt playone makeone capture-reference;
+          inherit stunt playone makeone capture-reference frame-viewer;
           default = pkgs.symlinkJoin {
             name = "stunt-island-reference";
-            paths = [ stunt playone makeone capture-reference ];
+            paths = [ stunt playone makeone capture-reference frame-viewer ];
             meta.mainProgram = "stunt";
           };
         });
@@ -82,6 +102,13 @@
               program = nixpkgs.lib.getExe self.packages.${system}.${name};
               meta.description = "Run ${name} from the original DOS release";
             });
-        in packages // { default = packages.stunt; });
+        in packages // {
+          default = packages.stunt;
+          frame-viewer = {
+            type = "app";
+            program = nixpkgs.lib.getExe self.packages.${system}.frame-viewer;
+            meta.description = "Display a VGA indexed frame with SDL3";
+          };
+        });
     };
 }
