@@ -8,6 +8,7 @@ Disney's reference is [Appendix F of the Stunt Island manual](https://armknechte
 
 | Keyboard | Action |
 | --- | --- |
+| F11 | Toggle 4× fast-forward. Audio is muted while fast-forward is active. |
 | F12 | Capture or release the mouse. Switching to another window releases it. |
 | Alt+Enter | Toggle fullscreen. |
 | Escape | Close the standalone framebuffer viewer. In the game, Escape goes to the guest. |

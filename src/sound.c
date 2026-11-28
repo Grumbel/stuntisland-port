@@ -4,6 +4,8 @@
 
 static void queue_dma(StuntSound *sound, uc_engine *cpu, unsigned samples)
 {
+    if (sound->muted)
+        return;
     if (!sound->audio_attempted) {
         sound->audio_attempted = true;
         SDL_AudioSpec format = { .format = SDL_AUDIO_U8, .channels = 1,
@@ -40,19 +42,19 @@ static void queue_dma(StuntSound *sound, uc_engine *cpu, unsigned samples)
     }
 }
 
-static void start_dma(StuntSound *sound, uc_engine *cpu, unsigned samples)
+static void start_dma(StuntSound *sound, uc_engine *cpu, unsigned samples, uint64_t now)
 {
     queue_dma(sound, cpu, samples);
-    sound->deadline = SDL_GetTicksNS() + samples * UINT64_C(1000000000) / sound->rate;
+    sound->deadline = now + samples * UINT64_C(1000000000) / sound->rate;
 }
 
-void stunt_sound_repeat(StuntSound *sound, uc_engine *cpu)
+void stunt_sound_repeat(StuntSound *sound, uc_engine *cpu, uint64_t now)
 {
     if (sound->repeat && !sound->paused && !sound->deadline)
-        start_dma(sound, cpu, sound->block_samples);
+        start_dma(sound, cpu, sound->block_samples, now);
 }
 
-static void dsp_write(StuntSound *sound, uc_engine *cpu, uint8_t value)
+static void dsp_write(StuntSound *sound, uc_engine *cpu, uint8_t value, uint64_t now)
 {
     if (!sound->arguments) {
         sound->command = value;
@@ -64,7 +66,7 @@ static void dsp_write(StuntSound *sound, uc_engine *cpu, uint8_t value)
         case 0x1c:
             sound->repeat = true;
             sound->paused = false;
-            start_dma(sound, cpu, sound->block_samples);
+            start_dma(sound, cpu, sound->block_samples, now);
             break;
         case 0x40:
             sound->arguments = 1;
@@ -77,7 +79,7 @@ static void dsp_write(StuntSound *sound, uc_engine *cpu, uint8_t value)
             break;
         case 0xd4:
             sound->paused = false;
-            stunt_sound_repeat(sound, cpu);
+            stunt_sound_repeat(sound, cpu, now);
             break;
         case 0xda:
             sound->repeat = false;
@@ -88,7 +90,7 @@ static void dsp_write(StuntSound *sound, uc_engine *cpu, uint8_t value)
             sound->responses = 2;
             break;
         case 0xf2:
-            sound->deadline = SDL_GetTicksNS();
+            sound->deadline = now;
             break;
         }
         return;
@@ -105,7 +107,7 @@ static void dsp_write(StuntSound *sound, uc_engine *cpu, uint8_t value)
         } else {
             sound->repeat = false;
             sound->paused = false;
-            start_dma(sound, cpu, samples);
+            start_dma(sound, cpu, samples, now);
         }
     }
     --sound->arguments;
@@ -120,7 +122,7 @@ unsigned stunt_sound_in(StuntSound *sound, unsigned port)
     return 0;
 }
 
-void stunt_sound_out(StuntSound *sound, uc_engine *cpu, unsigned port, uint8_t value)
+void stunt_sound_out(StuntSound *sound, uc_engine *cpu, unsigned port, uint8_t value, uint64_t now)
 {
     switch (port) {
     case 0x02:
@@ -156,7 +158,7 @@ void stunt_sound_out(StuntSound *sound, uc_engine *cpu, unsigned port, uint8_t v
         }
         break;
     case 0x22c:
-        dsp_write(sound, cpu, value);
+        dsp_write(sound, cpu, value, now);
         break;
     }
 }

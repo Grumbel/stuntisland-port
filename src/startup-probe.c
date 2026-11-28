@@ -37,7 +37,8 @@ typedef struct {
     uint16_t mouse_buttons, mouse_clicks;
     float mouse_dx, mouse_dy, mouse_x, mouse_y;
     uint16_t mouse_presses[3], mouse_releases[3];
-    uint64_t started_at;
+    uint64_t clock_real, clock_guest;
+    unsigned speed;
     uint64_t pit_period, pit_deadline;
     uint8_t pit_low;
     bool pit_high;
@@ -54,7 +55,31 @@ typedef struct {
     uc_err error;
 } Trace;
 
-static const char mouse_released_title[] = "Stunt Island [F12 to capture mouse | Alt+Enter fullscreen]";
+static uint64_t guest_time(const Trace *trace, uint64_t now)
+{
+    return trace->clock_guest + (now - trace->clock_real) * trace->speed;
+}
+
+static void set_title(Trace *trace)
+{
+    char title[128];
+    SDL_snprintf(title, sizeof(title), "Stunt Island [F12 to %s mouse | Alt+Enter fullscreen | F11 %s]",
+                 SDL_GetWindowRelativeMouseMode(trace->window) ? "release" : "capture",
+                 trace->speed == 1 ? "fast-forward" : "4x fast-forward on");
+    SDL_SetWindowTitle(trace->window, title);
+}
+
+static void toggle_speed(Trace *trace)
+{
+    uint64_t now = SDL_GetTicksNS();
+    trace->clock_guest = guest_time(trace, now);
+    trace->clock_real = now;
+    trace->speed = trace->speed == 1 ? 4 : 1;
+    trace->sound.muted = trace->speed != 1;
+    if (trace->sound.stream)
+        SDL_ClearAudioStream(trace->sound.stream);
+    set_title(trace);
+}
 
 static void set_mouse_capture(Trace *trace, bool capture)
 {
@@ -67,8 +92,7 @@ static void set_mouse_capture(Trace *trace, bool capture)
         SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "Mouse capture: %s", SDL_GetError());
         return;
     }
-    SDL_SetWindowTitle(trace->window, capture ?
-                       "Stunt Island [F12 to release mouse | Alt+Enter fullscreen]" : mouse_released_title);
+    set_title(trace);
 }
 
 static bool start_video(Trace *trace, uc_engine *cpu)
@@ -79,13 +103,14 @@ static bool start_video(Trace *trace, uc_engine *cpu)
     int scale = trace->snapshot ? 1 : 2;
     int display_height = trace->snapshot ? STUNT_HEIGHT : STUNT_DISPLAY_HEIGHT;
     SDL_WindowFlags flags = trace->snapshot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE;
-    if (!SDL_CreateWindowAndRenderer(mouse_released_title, STUNT_WIDTH * scale,
+    if (!SDL_CreateWindowAndRenderer("Stunt Island", STUNT_WIDTH * scale,
                                      display_height * scale, flags,
                                      &trace->window, &trace->renderer) ||
         !stunt_video_init(&trace->video, trace->renderer, display_height)) {
         trace->video_failed = true;
         return false;
     }
+    set_title(trace);
     uint8_t blank[STUNT_FRAME_BYTES] = {0};
     trace->palette_changed = true;
     trace->error = uc_mem_write(cpu, 0xa0000, blank, sizeof(blank));
@@ -164,7 +189,7 @@ static void write_port(uc_engine *cpu, uint32_t port, int size, uint32_t value,
         if (trace->pit_high) {
             unsigned divisor = trace->pit_low | ((value & 255) << 8);
             trace->pit_period = (divisor ? divisor : 65536) * UINT64_C(1000000000) / 1193182;
-            trace->pit_deadline = SDL_GetTicksNS() + trace->pit_period;
+            trace->pit_deadline = guest_time(trace, SDL_GetTicksNS()) + trace->pit_period;
         } else {
             trace->pit_low = (uint8_t)value;
         }
@@ -176,7 +201,8 @@ static void write_port(uc_engine *cpu, uint32_t port, int size, uint32_t value,
         trace->dac_write = (trace->dac_write + 1) % STUNT_PALETTE_BYTES;
         trace->palette_changed = true;
     } else {
-        stunt_sound_out(&trace->sound, cpu, port, (uint8_t)value);
+        stunt_sound_out(&trace->sound, cpu, port, (uint8_t)value,
+                        guest_time(trace, SDL_GetTicksNS()));
     }
 }
 
@@ -347,12 +373,12 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
     trace->last_block = address;
     if (trace->sound_resume && address == trace->sound_resume) {
         trace->sound_resume = 0;
-        stunt_sound_repeat(&trace->sound, cpu);
+        stunt_sound_repeat(&trace->sound, cpu, guest_time(trace, SDL_GetTicksNS()));
     }
     if (++trace->blocks % 2048)
         return;
 
-    uint64_t now = SDL_GetTicksNS();
+    uint64_t now = guest_time(trace, SDL_GetTicksNS());
     bool dsp_ready = trace->sound.deadline && now >= trace->sound.deadline;
     bool pit_ready = trace->pit_period && now >= trace->pit_deadline;
     if (dsp_ready || pit_ready) {
@@ -374,7 +400,7 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
         }
     }
 
-    uint32_t ticks = (uint32_t)((SDL_GetTicks() - trace->started_at) * 1193182 /
+    uint32_t ticks = (uint32_t)((now / SDL_NS_PER_MS) * 1193182 /
                                 (65536 * UINT64_C(1000)));
     if (ticks != trace->bios_ticks) {
         uint8_t bytes[4] = { (uint8_t)ticks, (uint8_t)(ticks >> 8),
@@ -401,6 +427,11 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
         if (event.type == SDL_EVENT_KEY_DOWN && !trace->snapshot &&
             stunt_video_fullscreen_key(trace->window, &event.key))
             continue;
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F11) {
+            if (!event.key.repeat)
+                toggle_speed(trace);
+            continue;
+        }
         if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F12) {
             if (!trace->snapshot && !event.key.repeat)
                 set_mouse_capture(trace, !SDL_GetWindowRelativeMouseMode(trace->window));
@@ -633,7 +664,8 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
         .sound = { .rate = 11025, .block_samples = 1 },
         .mouse_x = STUNT_WIDTH / 2,
         .mouse_y = STUNT_HEIGHT / 2,
-        .started_at = SDL_GetTicks(),
+        .clock_real = SDL_GetTicksNS(),
+        .speed = 1,
         .log_interrupts = getenv("STUNT_TRACE") != NULL,
         .dos = {
             .root = root, .psp = entry->psp, .end = CONVENTIONAL_END,

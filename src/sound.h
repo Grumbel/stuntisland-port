@@ -13,12 +13,12 @@ typedef struct {
     uint16_t dma_address, dma_count;
     uint8_t dma_page, response[2];
     unsigned responses;
-    bool dma_high, audio_attempted, reset, repeat, paused;
+    bool dma_high, audio_attempted, reset, repeat, paused, muted;
 } StuntSound;
 
 unsigned stunt_sound_in(StuntSound *sound, unsigned port);
-void stunt_sound_out(StuntSound *sound, uc_engine *cpu, unsigned port, uint8_t value);
-void stunt_sound_repeat(StuntSound *sound, uc_engine *cpu);
+void stunt_sound_out(StuntSound *sound, uc_engine *cpu, unsigned port, uint8_t value, uint64_t now);
+void stunt_sound_repeat(StuntSound *sound, uc_engine *cpu, uint64_t now);
 void stunt_sound_destroy(StuntSound *sound);
 
 #endif
