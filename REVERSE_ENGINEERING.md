@@ -182,3 +182,16 @@ SDL_VIDEODRIVER=dummy nix run .#stunt-sdl3 -- \
 The archive's executable produces 248,460 relocated bytes and 248
 relocations. It reaches `INT 21h` at `1000:61f3` with `AH=4Ah` and
 `BX=3D39h`, then `INT 10h` at `1000:e6ce` with `AX=0013h`.
+
+### Disney Patch #3
+
+Disney's official Patch #3 removes the manual question. Download
+`SIPatch.zip` from the [Stunt Island Files Archive](https://armknechted.com/sicentral/sifiles/index.html).
+The installer extracts the update into a new copy of your game
+directory and retains the existing `GAME.CFG` settings. It reads the
+update's self-extracting archives directly on Linux.
+
+```sh
+nix run .#patch3 -- /path/to/StuntIsl /path/to/SIPatch.zip /path/to/StuntIsl-patch3
+nix run .#stunt-sdl3 -- /path/to/StuntIsl-patch3/STUNT.EXE
+```

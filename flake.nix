@@ -65,6 +65,11 @@
             '';
             meta.mainProgram = name;
           };
+          patch3 = pkgs.writeShellApplication {
+            name = "stunt-patch3";
+            runtimeInputs = [ pkgs.coreutils pkgs.unzip ];
+            text = builtins.readFile ./tools/patch3.sh;
+          };
           frame-viewer = mkNative "stunt-frame-viewer" "frame-viewer.c video.c"
             [ pkgs.sdl3 ] "sdl3";
           stunt-sdl3 = mkNative "stunt-sdl3" "startup-probe.c mz.c dos.c video.c"
@@ -90,11 +95,11 @@
             '';
           };
         in {
-          inherit stunt playone makeone capture-reference frame-viewer stunt-sdl3;
+          inherit stunt playone makeone capture-reference frame-viewer stunt-sdl3 patch3;
           startup-probe = stunt-sdl3;
           default = pkgs.symlinkJoin {
             name = "stunt-island-reference";
-            paths = [ stunt playone makeone capture-reference frame-viewer stunt-sdl3 ];
+            paths = [ stunt playone makeone capture-reference frame-viewer stunt-sdl3 patch3 ];
             meta.mainProgram = "stunt";
           };
         });
@@ -116,6 +121,11 @@
           default = packages.stunt;
           stunt-sdl3 = native;
           startup-probe = native;
+          patch3 = {
+            type = "app";
+            program = nixpkgs.lib.getExe self.packages.${system}.patch3;
+            meta.description = "Apply Disney Patch #3 to a fresh copy of the game data";
+          };
           frame-viewer = {
             type = "app";
             program = nixpkgs.lib.getExe self.packages.${system}.frame-viewer;
