@@ -208,3 +208,15 @@ nix run .#stunt-sdl3 -- /path/to/StuntIsl-patch3/STUNT.EXE
 The original archive's Sound Blaster configuration works with both
 executables. The updated driver uses auto-initialized 8-bit transfers,
 while the original driver submits single-cycle buffers.
+
+### Extended draw detail
+
+Pass `--lod8` before the executable path to enable Alberto Marnetto's
+8× detail change. The host applies it to the unpacked memory image
+after finding exactly one matching renderer instruction sequence.
+The original executable stays on disk. Higher detail can slow down
+complex scenes. [Marnetto's write-up](https://marnetto.net/2024/11/20/tweaking-stunt-island)
+
+```sh
+nix run .#stunt-sdl3 -- --lod8 /path/to/StuntIsl/STUNT.EXE
+```

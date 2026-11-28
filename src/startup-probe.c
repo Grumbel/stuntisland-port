@@ -737,10 +737,36 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
            (trace.quit || (snapshot && trace.visible_frame));
 }
 
+static bool enable_lod8(uint8_t *image, size_t size)
+{
+    const uint8_t prefix[] = {0xf7, 0x26};
+    const uint8_t suffix[] = {0x03, 0xd3, 0x3b, 0xca, 0x7f, 0x1b};
+    const uint8_t replacement[] = {0x89, 0xc2, 0xc1, 0xe2, 0x03, 0x90};
+    uint8_t *match = NULL;
+    for (size_t offset = 0; offset + 4 + sizeof(suffix) <= size; ++offset) {
+        if (!memcmp(image + offset, prefix, sizeof(prefix)) &&
+            !memcmp(image + offset + 4, suffix, sizeof(suffix))) {
+            if (match)
+                return false;
+            match = image + offset;
+        }
+    }
+    if (!match)
+        return false;
+    memcpy(match, replacement, sizeof(replacement));
+    return true;
+}
+
 int main(int argc, char **argv)
 {
+    const char *program = argv[0];
+    bool lod8 = argc > 1 && !strcmp(argv[1], "--lod8");
+    if (lod8) {
+        --argc;
+        ++argv;
+    }
     if (argc != 2 && argc != 3) {
-        fprintf(stderr, "Usage: %s STUNT.EXE [OUTPUT.bmp]\n", argv[0]);
+        fprintf(stderr, "Usage: %s [--lod8] STUNT.EXE [OUTPUT.bmp]\n", program);
         return 2;
     }
 
@@ -765,7 +791,11 @@ int main(int argc, char **argv)
     bool ok = false;
     if (error) {
         fprintf(stderr, "%s\n", error);
+    } else if (lod8 && !enable_lod8(image, entry.image_size)) {
+        fprintf(stderr, "The 8x LOD patch requires one matching renderer routine.\n");
     } else {
+        if (lod8)
+            puts("8x LOD enabled");
         printf("%zu bytes, %zu relocations, entry %04x:%04x, stack %04x:%04x, PSP %04x\n",
                entry.image_size, entry.relocations, entry.cs, entry.ip,
                entry.ss, entry.sp, entry.psp);
