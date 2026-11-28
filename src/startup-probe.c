@@ -1,44 +1,86 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 
+#define _POSIX_C_SOURCE 200809L
+#include "dos.h"
 #include "mz.h"
 
 #include <SDL3/SDL.h>
 #include <unicorn/unicorn.h>
 
+#include <fcntl.h>
+#include <libgen.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 
 enum {
     REAL_MODE_SIZE = 1024 * 1024,
     LOAD_SEGMENT = 0x1000,
     CONVENTIONAL_END = 0xa000,
-    INSTRUCTION_LIMIT = 10000
+    INSTRUCTION_LIMIT = 2000000
 };
 
 typedef struct {
-    bool reached_interrupt;
+    Dos dos;
+    bool stopped, mode13;
     uc_err error;
 } Trace;
 
 static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
 {
     Trace *trace = user;
-    uint16_t ax = 0, bx = 0, cs = 0, ip = 0;
-    int registers[] = { UC_X86_REG_AX, UC_X86_REG_BX, UC_X86_REG_CS, UC_X86_REG_IP };
-    void *values[] = { &ax, &bx, &cs, &ip };
+    DosRegs r = {0};
+    int registers[] = {
+        UC_X86_REG_AX, UC_X86_REG_BX, UC_X86_REG_CX, UC_X86_REG_DX,
+        UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_CS, UC_X86_REG_IP,
+        UC_X86_REG_EFLAGS
+    };
+    void *values[] = {
+        &r.ax, &r.bx, &r.cx, &r.dx, &r.ds, &r.es, &r.cs, &r.ip, &r.flags
+    };
 
     trace->error = uc_reg_read_batch(cpu, registers, values, SDL_arraysize(registers));
+    bool handled = false;
     if (trace->error == UC_ERR_OK) {
         printf("INT %02x at %04x:%04x AX=%04x BX=%04x\n",
-               (unsigned)vector, cs, (uint16_t)(ip - 2), ax, bx);
-        trace->reached_interrupt = true;
+               (unsigned)vector, r.cs, (uint16_t)(r.ip - 2), r.ax, r.bx);
+        switch (vector) {
+        case 0x10:
+            trace->mode13 = r.ax == 0x0013;
+            break;
+        case 0x21:
+            handled = dos_interrupt(&trace->dos, cpu, &r);
+            break;
+        case 0x33:
+            if (r.ax == 0) {
+                r.ax = 0xffff;
+                r.bx = 2;
+                handled = true;
+            }
+            break;
+        case 0x67:
+            if (r.ax == 0x4300) {
+                r.ax = 0x8400;
+                handled = true;
+            }
+            break;
+        }
+        if (handled) {
+            /* Leave CS and IP to Unicorn so it can finish the interrupt hook. */
+            registers[6] = UC_X86_REG_EFLAGS;
+            values[6] = &r.flags;
+            trace->error = uc_reg_write_batch(cpu, registers, values, 7);
+            if (trace->error == UC_ERR_OK)
+                return;
+        }
     }
+    trace->stopped = true;
     uc_err stop = uc_emu_stop(cpu);
     if (trace->error == UC_ERR_OK)
         trace->error = stop;
 }
 
-static bool run_to_interrupt(const uint8_t *image, const MzEntry *entry)
+static bool run_to_interrupt(const uint8_t *image, const MzEntry *entry, int root)
 {
     uc_engine *cpu = NULL;
     uc_err error = uc_open(UC_ARCH_X86, UC_MODE_16, &cpu);
@@ -62,7 +104,11 @@ static bool run_to_interrupt(const uint8_t *image, const MzEntry *entry)
         (void *)&entry->cs, (void *)&entry->ip, (void *)&entry->ss, (void *)&entry->sp,
         (void *)&entry->psp, (void *)&entry->psp, &flags
     };
-    Trace trace = {0};
+    Trace trace = { .dos = {
+        .root = root, .psp = entry->psp, .end = CONVENTIONAL_END,
+        .next_segment = CONVENTIONAL_END, .drive = 2,
+        .dta = (uint32_t)psp_address + 0x80
+    } };
     uc_hook hook;
 
     error = uc_mem_map(cpu, 0, REAL_MODE_SIZE, UC_PROT_ALL);
@@ -78,14 +124,17 @@ static bool run_to_interrupt(const uint8_t *image, const MzEntry *entry)
         error = uc_emu_start(cpu, start, REAL_MODE_SIZE, 1000000, INSTRUCTION_LIMIT);
     if (error == UC_ERR_OK)
         error = trace.error;
+    dos_close_files(&trace.dos);
     uc_close(cpu);
 
     if (error != UC_ERR_OK)
         fprintf(stderr, "Unicorn: %s\n", uc_strerror(error));
-    else if (!trace.reached_interrupt)
-        fprintf(stderr, "Guest reached the execution limit before any interrupt\n");
+    else if (!trace.stopped)
+        fprintf(stderr, "Guest reached the execution limit before video initialization\n");
+    else if (!trace.mode13)
+        fprintf(stderr, "Stopped at an unimplemented interrupt before video initialization\n");
 
-    return error == UC_ERR_OK && trace.reached_interrupt;
+    return error == UC_ERR_OK && trace.mode13;
 }
 
 int main(int argc, char **argv)
@@ -120,7 +169,15 @@ int main(int argc, char **argv)
         printf("%zu bytes, %zu relocations, entry %04x:%04x, stack %04x:%04x, PSP %04x\n",
                entry.image_size, entry.relocations, entry.cs, entry.ip,
                entry.ss, entry.sp, entry.psp);
-        ok = run_to_interrupt(image, &entry);
+        char *path = SDL_strdup(argv[1]);
+        int root = path ? open(dirname(path), O_RDONLY | O_DIRECTORY) : -1;
+        SDL_free(path);
+        if (root < 0) {
+            perror("Game directory");
+        } else {
+            ok = run_to_interrupt(image, &entry, root);
+            close(root);
+        }
     }
 
     free(image);

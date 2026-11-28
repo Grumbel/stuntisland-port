@@ -153,8 +153,9 @@ host still needs to supply framebuffer and DAC writes at runtime.
 
 The native loader reads the LZEXE 0.91 MZ file directly and applies the
 relocations at segment `1000h`. Unicorn executes the original 16-bit
-instructions with a minimal PSP until the first software interrupt.
-The probe has an instruction budget and a one-second execution limit.
+instructions with a minimal PSP and a read-only view of the extracted
+game directory. The probe has an instruction budget and a one-second
+execution limit.
 
 ```sh
 nix run .#startup-probe -- /path/to/StuntIsl/STUNT.EXE
@@ -163,4 +164,8 @@ nix run .#startup-probe -- /path/to/StuntIsl/STUNT.EXE
 The archive's executable produces 248,460 relocated bytes and 248
 relocations. It reaches `INT 21h` at `1000:61f3`, with `AH=4Ah` and
 `BX=3D39h`, confirming the startup memory resize in the static map.
-The probe stops before servicing that call.
+The host services the memory resize, allocation, read-only file
+operations, and the other startup calls needed to reach `INT 10h` at
+`1000:e6ce` with `AX=0013h`. The probe stops at this mode switch.
+Resource enumeration, later BIOS and hardware accesses, and live
+framebuffer presentation are still pending.

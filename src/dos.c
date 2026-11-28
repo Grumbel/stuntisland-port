@@ -1,0 +1,265 @@
+/* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
+
+#define _POSIX_C_SOURCE 200809L
+#include "dos.h"
+
+#include <fcntl.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
+static uint32_t linear(uint16_t segment, uint16_t offset)
+{
+    return (uint32_t)segment * 16 + offset;
+}
+
+static int open_file(int root, const char *path)
+{
+    if (*path == '\0')
+        return -1;
+
+    /* Resolve each DOS path component below the extracted game directory. */
+    char name[13];
+    size_t length = strcspn(path, "\\/");
+    if (length == 0 || length >= sizeof(name))
+        return -1;
+
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char c = (unsigned char)path[i];
+        if (c >= 'a' && c <= 'z')
+            c -= 'a' - 'A';
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '.' || c == '_' || c == '-'))
+            return -1;
+        name[i] = (char)c;
+    }
+    name[length] = '\0';
+    if (!strcmp(name, ".") || !strcmp(name, ".."))
+        return -1;
+
+    if (path[length] == '\0')
+        return openat(root, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+
+    int directory = openat(root, name, O_RDONLY | O_NOFOLLOW | O_DIRECTORY);
+    if (directory < 0)
+        return -1;
+    int file = open_file(directory, path + length + 1);
+    close(directory);
+    return file;
+}
+
+static void fail(DosRegs *regs, uint16_t code)
+{
+    regs->flags |= 1;
+    regs->ax = code;
+}
+
+static bool read_guest_path(uc_engine *cpu, const DosRegs *regs, char path[128])
+{
+    for (size_t i = 0; i < 128; ++i) {
+        if (uc_mem_read(cpu, linear(regs->ds, (uint16_t)(regs->dx + i)),
+                        path + i, 1) != UC_ERR_OK)
+            return false;
+        if (path[i] == '\0')
+            return true;
+    }
+    return false;
+}
+
+static void dos_open(Dos *dos, uc_engine *cpu, DosRegs *regs)
+{
+    unsigned handle = 5;
+    while (handle < DOS_FILE_HANDLES && dos->files[handle])
+        ++handle;
+    if (handle == DOS_FILE_HANDLES) {
+        fail(regs, 4);
+        return;
+    }
+
+    char path[128];
+    int file = read_guest_path(cpu, regs, path) ? open_file(dos->root, path) : -1;
+    if (file < 0) {
+        fail(regs, 2);
+        return;
+    }
+    struct stat status;
+    FILE *stream = NULL;
+    if (fstat(file, &status) == 0 && S_ISREG(status.st_mode))
+        stream = fdopen(file, "rb");
+    if (!stream) {
+        close(file);
+        fail(regs, 5);
+        return;
+    }
+    dos->files[handle] = stream;
+    regs->ax = (uint16_t)handle;
+}
+
+static bool dos_file(Dos *dos, uc_engine *cpu, DosRegs *regs, unsigned function)
+{
+    if (regs->bx >= DOS_FILE_HANDLES || !dos->files[regs->bx]) {
+        fail(regs, 6);
+        return true;
+    }
+    FILE *file = dos->files[regs->bx];
+    if (function == 0x3e) {
+        dos->files[regs->bx] = NULL;
+        if (fclose(file))
+            fail(regs, 5);
+        return true;
+    }
+    if (function == 0x42) {
+        unsigned whence = regs->ax & 0xff;
+        int32_t offset = (int32_t)(((uint32_t)regs->cx << 16) | regs->dx);
+        long position = -1;
+        if (whence <= 2 && fseek(file, offset, (int[]){SEEK_SET, SEEK_CUR, SEEK_END}[whence]) == 0)
+            position = ftell(file);
+        if (position < 0 || (unsigned long)position > UINT32_MAX) {
+            fail(regs, 1);
+        } else {
+            regs->ax = (uint16_t)position;
+            regs->dx = (uint16_t)((unsigned long)position >> 16);
+        }
+        return true;
+    }
+
+    uint8_t buffer[4096];
+    unsigned remaining = regs->cx;
+    if (remaining > 0x10000u - regs->dx)
+        remaining = 0x10000u - regs->dx;
+    uint32_t address = linear(regs->ds, regs->dx);
+    regs->ax = 0;
+    while (remaining) {
+        size_t count = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+        size_t actual = fread(buffer, 1, count, file);
+        if (actual && uc_mem_write(cpu, address, buffer, actual) != UC_ERR_OK)
+            return false;
+        regs->ax += (uint16_t)actual;
+        if (actual < count)
+            break;
+        remaining -= (unsigned)actual;
+        address += (uint32_t)actual;
+    }
+    if (ferror(file))
+        fail(regs, 5);
+    return true;
+}
+
+static bool dos_vector(uc_engine *cpu, DosRegs *regs, unsigned function)
+{
+    unsigned address = (regs->ax & 0xff) * 4;
+    if (function == 0x25) {
+        uint8_t vector[] = { (uint8_t)regs->dx, (uint8_t)(regs->dx >> 8),
+                             (uint8_t)regs->ds, (uint8_t)(regs->ds >> 8) };
+        return uc_mem_write(cpu, address, vector, sizeof(vector)) == UC_ERR_OK;
+    }
+
+    uint8_t vector[4];
+    if (uc_mem_read(cpu, address, vector, sizeof(vector)) != UC_ERR_OK)
+        return false;
+    regs->bx = (uint16_t)(vector[0] | (vector[1] << 8));
+    regs->es = (uint16_t)(vector[2] | (vector[3] << 8));
+    return true;
+}
+
+bool dos_interrupt(Dos *dos, uc_engine *cpu, DosRegs *regs)
+{
+    unsigned function = regs->ax >> 8;
+    regs->flags &= ~1u;
+    switch (function) {
+    case 0x0e:
+        if ((regs->dx & 0xff) == 2)
+            dos->drive = 2;
+        regs->ax = (regs->ax & 0xff00) | 3;
+        return true;
+    case 0x19:
+        regs->ax = (regs->ax & 0xff00) | dos->drive;
+        return true;
+    case 0x1a:
+        dos->dta = linear(regs->ds, regs->dx);
+        return true;
+    case 0x25:
+    case 0x35:
+        return dos_vector(cpu, regs, function);
+    case 0x36: {
+        struct statvfs space;
+        unsigned drive = regs->dx & 0xff;
+        if ((drive != 0 && drive != 3) || fstatvfs(dos->root, &space) != 0) {
+            regs->ax = 0xffff;
+            return true;
+        }
+        uint64_t unit = space.f_frsize;
+        uint64_t available = unit * space.f_bavail / 4096;
+        uint64_t total = unit * space.f_blocks / 4096;
+        regs->ax = 8;
+        regs->bx = available > UINT16_MAX ? UINT16_MAX : (uint16_t)available;
+        regs->cx = 512;
+        regs->dx = total > UINT16_MAX ? UINT16_MAX : (uint16_t)total;
+        return true;
+    }
+    case 0x39:
+        fail(regs, 5); /* The startup probe mounts the archive read-only. */
+        return true;
+    case 0x3d:
+        if ((regs->ax & 3) == 0)
+            dos_open(dos, cpu, regs);
+        else
+            fail(regs, 5);
+        return true;
+    case 0x3e:
+    case 0x3f:
+    case 0x42:
+        return dos_file(dos, cpu, regs, function);
+    case 0x48:
+        if (regs->bx > dos->end - dos->next_segment) {
+            regs->bx = dos->end - dos->next_segment;
+            fail(regs, 8);
+        } else {
+            regs->ax = dos->next_segment;
+            dos->next_segment += regs->bx;
+        }
+        return true;
+    case 0x4a:
+        if (regs->es != dos->psp || regs->bx > dos->end - dos->psp) {
+            fail(regs, 8);
+        } else {
+            dos->next_segment = (uint16_t)(dos->psp + regs->bx);
+        }
+        return true;
+    case 0x4e: {
+        char path[128];
+        if (!read_guest_path(cpu, regs, path) || strcmp(path, "pilots"))
+            return false;
+        struct stat status;
+        if (!(regs->cx & 0x10) ||
+            fstatat(dos->root, "PILOTS", &status, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !S_ISDIR(status.st_mode)) {
+            fail(regs, 18);
+            return true;
+        }
+        uint8_t result[43] = {0};
+        result[21] = 0x10;
+        memcpy(result + 30, "PILOTS", sizeof("PILOTS"));
+        return uc_mem_write(cpu, dos->dta, result, sizeof(result)) == UC_ERR_OK;
+    }
+    case 0x58:
+        switch (regs->ax & 0xff) {
+        case 0: regs->ax = dos->strategy; return true;
+        case 1: dos->strategy = regs->bx; return true;
+        case 2: regs->ax = dos->umb; return true;
+        case 3: dos->umb = regs->bx; return true;
+        default: return false;
+        }
+    default:
+        return false;
+    }
+}
+
+void dos_close_files(Dos *dos)
+{
+    for (size_t i = 0; i < DOS_FILE_HANDLES; ++i) {
+        if (dos->files[i])
+            fclose(dos->files[i]);
+    }
+}

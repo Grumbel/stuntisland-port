@@ -67,7 +67,7 @@
           };
           frame-viewer = mkNative "stunt-frame-viewer" "frame-viewer.c video.c"
             [ pkgs.sdl3 ] "sdl3";
-          startup-probe = mkNative "stunt-startup-probe" "startup-probe.c mz.c"
+          startup-probe = mkNative "stunt-startup-probe" "startup-probe.c mz.c dos.c"
             [ pkgs.sdl3 pkgs.unicorn ] "sdl3 unicorn";
           capture-reference = pkgs.stdenv.mkDerivation {
             pname = "stunt-island-reference-capture";
@@ -111,7 +111,7 @@
           startup-probe = {
             type = "app";
             program = nixpkgs.lib.getExe self.packages.${system}.startup-probe;
-            meta.description = "Trace the first interrupt in the original executable";
+            meta.description = "Trace the original executable through video initialization";
           };
           frame-viewer = {
             type = "app";
