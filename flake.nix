@@ -1,0 +1,87 @@
+{
+  description = "Stunt Island reference launchers and capture tooling";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+
+  outputs = { self, nixpkgs }:
+    let
+      forLinux = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ];
+    in {
+      packages = forLinux (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          mkLauncher = name: executable: pkgs.writeShellApplication {
+            inherit name;
+            runtimeInputs = [ pkgs.dosbox-x ];
+            text = ''
+              if [[ "''${1:-}" == --help ]]; then
+                printf 'Usage: %s [game-directory [DOS arguments...]]\n' "${name}"
+                exit 0
+              fi
+
+              game_dir="''${1:-StuntIsl}"
+              if (( $# )); then
+                shift
+              fi
+              if [[ ! -d "$game_dir" || ! -f "$game_dir/${executable}" ]]; then
+                printf '%s: expected %s in %s\n' "${name}" "${executable}" "$game_dir" >&2
+                exit 1
+              fi
+
+              command="${executable}"
+              for argument in "$@"; do
+                if [[ ! "$argument" =~ ^[a-zA-Z0-9_./\\-]+$ ]]; then
+                  printf '%s: unsupported DOS argument %q\n' "${name}" "$argument" >&2
+                  exit 2
+                fi
+                command+=" $argument"
+              done
+
+              cd -- "$game_dir"
+              exec dosbox-x -defaultconf -fastlaunch -exit \
+                -c 'mount c .' -c 'c:' -c "$command"
+            '';
+          };
+          stunt = mkLauncher "stunt" "STUNT.EXE";
+          playone = mkLauncher "playone" "PLAYONE.EXE";
+          makeone = mkLauncher "makeone" "MAKEONE.EXE";
+          capture-reference = pkgs.stdenv.mkDerivation {
+            pname = "stunt-island-reference-capture";
+            version = "0.1.0";
+            src = ./tools;
+            strictDeps = true;
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.sdl2-compat ];
+            buildPhase = ''
+              runHook preBuild
+              "$CC" -Wall -Wextra -shared -fPIC $(pkg-config --cflags sdl2) \
+                -o capture.so capture-reference.c $(pkg-config --libs sdl2) -ldl
+              runHook postBuild
+            '';
+            installPhase = ''
+              runHook preInstall
+              install -Dm755 capture.so "$out/lib/capture.so"
+              install -Dm644 reference.conf "$out/share/stunt-island/reference.conf"
+              runHook postInstall
+            '';
+          };
+        in {
+          inherit stunt playone makeone capture-reference;
+          default = pkgs.symlinkJoin {
+            name = "stunt-island-reference";
+            paths = [ stunt playone makeone capture-reference ];
+            meta.mainProgram = "stunt";
+          };
+        });
+
+      apps = forLinux (system:
+        let
+          packages = nixpkgs.lib.genAttrs [ "stunt" "playone" "makeone" ]
+            (name: {
+              type = "app";
+              program = nixpkgs.lib.getExe self.packages.${system}.${name};
+              meta.description = "Run ${name} from the original DOS release";
+            });
+        in packages // { default = packages.stunt; });
+    };
+}

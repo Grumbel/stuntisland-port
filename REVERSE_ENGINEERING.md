@@ -87,7 +87,7 @@ linked SDL2 DOSBox-X build.
 repo="$PWD"
 run="$(mktemp -d)"
 cc -shared -fPIC $(pkg-config --cflags sdl2) \
-    -o "$run/capture.so" tools/capture-reference.c -ldl
+    -o "$run/capture.so" tools/capture-reference.c $(pkg-config --libs sdl2) -ldl
 unzip -q ../Stunt_Island_1992.zip -d "$run"
 cd "$run"
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy LD_PRELOAD="$run/capture.so" \
@@ -99,3 +99,26 @@ For the Escape run, add `STUNT_REFERENCE_ESCAPE=1` to the environment
 and use a fresh scratch directory for the frames. This injects Escape
 at seven seconds of host time. The precise captured frames can vary
 with host timing.
+
+## Nix build and launchers
+
+`nix build` builds the capture library and all three reference launchers.
+`nix build .#capture-reference` builds just the library and its DOSBox-X
+configuration. The launchers start the original executables in DOSBox-X.
+The game files are supplied at runtime and stay outside the Nix store.
+
+From the repository root, extract the archive to a writable directory,
+then pass the extracted `StuntIsl` directory to the chosen app.
+
+```sh
+run="$(mktemp -d)"
+unzip -q ../Stunt_Island_1992.zip -d "$run"
+nix run . -- "$run/StuntIsl"
+nix run .#playone -- "$run/StuntIsl"
+nix run .#makeone -- "$run/StuntIsl"
+```
+
+`nix run .#stunt` is also available. All three apps default to
+`./StuntIsl` when no directory is given. Arguments after the directory
+are passed to the DOS executable as simple DOS tokens. Use a persistent
+extraction directory to keep changes made by the game or film tools.
