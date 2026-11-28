@@ -33,3 +33,69 @@ The startup path also accesses the interrupt vector table and checks free
 disk space. The keyboard dispatch loop is the first confirmed post-startup
 entry. Its per-iteration call at `1000:a189` and the graphics setup still
 need identification. No runtime trace was used to validate this map.
+
+## Startup reference run
+
+DOSBox-X 2026.05.02 ran the packed executable with the archive's original
+configuration and host audio muted. It displayed the Disney Intro Reel
+countdown and then played the 3D intro. In a second run, Escape during
+the countdown reached the island menu with the original manual-question
+dialog. The run stopped at that dialog.
+
+The DOSBox-X file and video log showed the following order.
+
+1. Open `GAME.CFG`, look up `PILOTS`, and read `GAME.VAR` and `PFONT.BIN`.
+2. Switch to VGA mode 13h and enumerate `RES\*.RES`.
+3. Inspect and load resources, including `DRIVER1.BIN`, the `.XMM` music
+   files, and the `.SMP` sample banks. Host audio muting still exercises
+   these paths.
+4. Open `VAULT\INTRO.FLM` and display the intro countdown and film.
+
+The following locations come from disassembly. The reference log
+confirmed the mode switch, and the remaining locations were identified
+by their instructions.
+
+| Ghidra address | Observed behavior |
+| --- | --- |
+| `1000:e6cb` | Sets `AX=0013h` and invokes BIOS video interrupt `10h`. |
+| `1000:e6e1` | Swaps two buffer pointers, compares 64,000 bytes, and copies changed runs to VGA segment `A000h`. |
+| `1000:eec5` | Selects DAC index zero via port `3C8h`, waits on retrace via `3DAh`, and streams palette bytes to `3C9h`. |
+| `1000:a189` | Checks two state words and uses a table of indirect callbacks when either is active. Callback roles still need confirmation. |
+
+The countdown is the first screen to use as a video fixture. It
+exercises the 320×200 indexed framebuffer before the intro starts
+rendering 3D. The current log covers selected file and video events.
+An instruction trace and runtime breakpoints at the VGA routines would
+tie those routines to individual frames.
+
+Alberto Marnetto traced the detail multiplier through `CS:680Ch` and a
+render-time consumer near `CS:76E8h`. Those are useful landmarks for the
+flight milestone. His write-up also identifies a later executable
+variant, so match instruction signatures before reusing offsets across
+releases. The reference run used the unmodified archive.
+[800% detail](https://marnetto.net/2024/11/20/tweaking-stunt-island)
+
+### Reproduce the reference capture
+
+From the repository root, compile the SDL2 capture shim, extract the
+archive into a scratch directory, and run DOSBox-X there. The shim
+samples the emulator's software window surface twice per second and
+writes BMPs. It requires SDL2 development headers and a dynamically
+linked SDL2 DOSBox-X build.
+
+```sh
+repo="$PWD"
+run="$(mktemp -d)"
+cc -shared -fPIC $(pkg-config --cflags sdl2) \
+    -o "$run/capture.so" tools/capture-reference.c -ldl
+unzip -q ../Stunt_Island_1992.zip -d "$run"
+cd "$run"
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy LD_PRELOAD="$run/capture.so" \
+    dosbox-x -conf "$repo/tools/reference.conf" -fastlaunch -nomenu \
+    -time-limit 35 > startup.log 2>&1
+```
+
+For the Escape run, add `STUNT_REFERENCE_ESCAPE=1` to the environment
+and use a fresh scratch directory for the frames. This injects Escape
+at seven seconds of host time. The precise captured frames can vary
+with host timing.
