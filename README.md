@@ -2,8 +2,8 @@
 
 An SDL3 host for the original 1992 DOS release of Stunt Island. Unicorn
 runs the original x86 code while the host provides Linux file access,
-SDL3 video, mouse and gamepad input, and Sound Blaster PCM playback.
-MIDI music and some DOS services are still pending.
+SDL3 video, mouse and gamepad input, Sound Blaster PCM, and MPU-401
+MIDI playback. Some DOS services are still pending.
 
 You’ll need an extracted copy of the original game. Use a writable
 directory for game settings and saves. The executable and game assets
@@ -42,6 +42,10 @@ hyphen.
 visible 320×200 frame from a bounded run of up to five seconds. Set
 `SDL_VIDEODRIVER=dummy` when there is no display server. Set
 `STUNT_TRACE=1` to log startup registers and guest interrupts.
+Set `STUNT_SOUNDFONT=/path/to/soundfont.sf2` to replace the default
+GeneralUser GS bank, or `STUNT_SOUNDFONT=` to mute MIDI music. The game’s
+original Roland driver sends notes to FluidSynth, which uses SoundFont
+instruments and does not reproduce the MT-32's custom timbre messages.
 
 ```sh
 nix run .#stunt-sdl3 -- --lod8 /path/to/StuntIsl/STUNT.EXE

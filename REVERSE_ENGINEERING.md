@@ -177,8 +177,12 @@ capture. The game uses relative mouse motion to move its own cursor,
 including in menus.
 
 The host delivers PIT interrupts and plays 8-bit mono Sound Blaster PCM
-through SDL3 using port `220h`, IRQ 7, and DMA channel 1. MIDI music
-output is still pending.
+through SDL3 using port `220h`, IRQ 7, and DMA channel 1. The Roland
+music driver uses MPU-401 UART ports `330h` and `331h`. The trace showed
+reset and UART commands (`FFh` and `3Fh`) and channel MIDI messages.
+The host acknowledges the commands and mixes FluidSynth output through
+SDL3. The default GeneralUser GS bank approximates the original music.
+MT-32 custom timbres and AdLib synthesis are outside this path.
 
 Set `STUNT_TRACE=1` to log software interrupts. For a bounded headless
 smoke test, supply a BMP path to capture the last visible frame.

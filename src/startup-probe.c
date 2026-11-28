@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "dos.h"
 #include "mz.h"
+#include "midi.h"
 #include "sound.h"
 #include "video.h"
 
@@ -49,6 +50,8 @@ typedef struct {
     unsigned pending_irq;
     bool divide_pending;
     StuntSound sound;
+    MidiState midi;
+    MidiOutput *midi_output;
     uint64_t sound_resume;
     uint64_t last_block;
     bool retrace, palette_changed, log_interrupts;
@@ -88,6 +91,8 @@ static void toggle_speed(Trace *trace)
     trace->clock_real = now;
     trace->speed = trace->speed == 1 ? 4 : 1;
     trace->sound.muted = trace->speed != 1;
+    trace->midi.muted = trace->sound.muted;
+    stunt_midi_restore(&trace->midi, trace->midi_output);
     if (trace->sound.stream)
         SDL_ClearAudioStream(trace->sound.stream);
     set_title(trace);
@@ -178,6 +183,8 @@ static uint32_t read_port(uc_engine *cpu, uint32_t port, int size, void *user)
     (void)size;
     Trace *trace = user;
     trace->last_input = port;
+    if (port == 0x330 || port == 0x331)
+        return stunt_midi_read(&trace->midi, port);
     if (port == 0x201)
         return read_joystick(trace);
     if (port == 0x3da || port == 0x3ba) {
@@ -193,7 +200,9 @@ static void write_port(uc_engine *cpu, uint32_t port, int size, uint32_t value,
     (void)cpu;
     (void)size;
     Trace *trace = user;
-    if (port == 0x201) {
+    if (port == 0x330 || port == 0x331) {
+        stunt_midi_write(&trace->midi, trace->midi_output, port, (uint8_t)value);
+    } else if (port == 0x201) {
         charge_joystick(trace);
     } else if (port == 0x43 && (value & 0xf0) == 0x30) {
         trace->pit_high = false;
@@ -428,6 +437,7 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
     if (!trace->mode13)
         return;
 
+    stunt_midi_update(&trace->midi, &trace->midi_output);
     SDL_Event event;
     bool redraw = false;
     while (SDL_PollEvent(&event)) {
@@ -717,6 +727,7 @@ static void quick_save(QuickSlot **slot, uc_engine *cpu, const Trace *trace)
     }
     save->guest.clock_guest = guest_time(trace, SDL_GetTicksNS());
     save->guest.sound.stream = NULL;
+    save->guest.midi_output = NULL;
 
     quick_free(*slot);
     *slot = save;
@@ -743,12 +754,15 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     }
 
     SDL_Gamepad *gamepad = trace->gamepad;
+    MidiOutput *midi_output = trace->midi_output;
     SDL_AudioStream *stream = trace->sound.stream;
     bool audio_attempted = trace->sound.audio_attempted;
     dos_close_files(&trace->dos);
     *trace = save->guest;
     trace->dos = restored;
     trace->gamepad = gamepad;
+    trace->midi_output = midi_output;
+    stunt_midi_restore(&trace->midi, midi_output);
     trace->sound.stream = stream;
     trace->sound.audio_attempted = audio_attempted;
     if (stream)
@@ -806,6 +820,7 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
             .dta = (uint32_t)psp_address + 0x80
         }
     };
+    stunt_midi_reset(&trace.midi, NULL);
     open_gamepad(&trace);
     trace.dos.gamepad_config = trace.gamepad != NULL;
     uc_hook interrupt_hook, input_hook, output_hook, block_hook;
@@ -880,6 +895,7 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
 
     if (trace.gamepad)
         SDL_CloseGamepad(trace.gamepad);
+    stunt_midi_close(trace.midi_output);
     stunt_sound_destroy(&trace.sound);
     stunt_video_destroy(&trace.video);
     SDL_DestroyRenderer(trace.renderer);
@@ -923,6 +939,7 @@ static void print_help(void)
          "  --            Treat all remaining arguments as paths.\n"
          "\n"
          "Set STUNT_TRACE=1 to log guest interrupts and CPU startup state.\n"
+         "Set STUNT_SOUNDFONT to a SoundFont path or an empty value to mute MIDI.\n"
          "Use SDL_VIDEODRIVER=dummy with an output path on headless systems.\n"
          "See README.md for launcher examples and CONTROLS.md for shortcuts.");
 }

@@ -85,8 +85,14 @@ HELP
           };
           frame-viewer = mkNative "stunt-frame-viewer" "frame-viewer.c video.c"
             [ pkgs.sdl3 ] "sdl3";
-          stunt-sdl3 = mkNative "stunt-sdl3" "startup-probe.c mz.c dos.c video.c sound.c"
-            [ pkgs.sdl3 pkgs.unicorn ] "sdl3 unicorn";
+          stunt-sdl3 = (mkNative "stunt-sdl3" "startup-probe.c mz.c dos.c video.c sound.c midi.c"
+            [ pkgs.sdl3 pkgs.unicorn pkgs.fluidsynth ] "sdl3 unicorn fluidsynth").overrideAttrs (old: {
+              nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.makeWrapper ];
+              postInstall = ''
+                wrapProgram "$out/bin/stunt-sdl3" --set-default STUNT_SOUNDFONT \
+                  "${pkgs.soundfont-generaluser-gs}/share/soundfonts/GeneralUser-GS.sf2"
+              '';
+            });
           capture-reference = pkgs.stdenv.mkDerivation {
             pname = "stunt-island-reference-capture";
             version = "0.1.0";
