@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "dos.h"
 #include "mz.h"
+#include "sound.h"
 #include "video.h"
 
 #include <SDL3/SDL.h>
@@ -37,8 +38,8 @@ typedef struct {
     uint8_t pit_low;
     bool pit_high;
     unsigned pending_irq;
-    uint64_t dsp_deadline;
-    unsigned dsp_bytes, dsp_length, dsp_command, dsp_rate;
+    StuntSound sound;
+    uint64_t sound_resume;
     uint64_t last_block;
     bool retrace, palette_changed, log_interrupts;
     uint8_t palette[STUNT_PALETTE_BYTES], indices[STUNT_FRAME_BYTES];
@@ -81,7 +82,7 @@ static uint32_t read_port(uc_engine *cpu, uint32_t port, int size, void *user)
         trace->retrace = !trace->retrace;
         return trace->retrace ? 9 : 0;
     }
-    return 0;
+    return stunt_sound_in(&trace->sound, port);
 }
 
 static void write_port(uc_engine *cpu, uint32_t port, int size, uint32_t value,
@@ -101,35 +102,14 @@ static void write_port(uc_engine *cpu, uint32_t port, int size, uint32_t value,
             trace->pit_low = (uint8_t)value;
         }
         trace->pit_high = !trace->pit_high;
-    } else if (port == 0x226 && value == 1) {
-        trace->dsp_bytes = 0;
-        trace->dsp_deadline = 0;
-    } else if (port == 0x22c) {
-        /* Complete single-cycle 8-bit DMA silently, then signal IRQ 7. */
-        if (trace->dsp_bytes) {
-            if (trace->dsp_command == 0x40) {
-                trace->dsp_rate = 1000000 / (256 - (value & 255));
-            } else if (trace->dsp_bytes == 2) {
-                trace->dsp_length = value & 255;
-            } else {
-                unsigned samples = 1 + trace->dsp_length + ((value & 255) << 8);
-                trace->dsp_deadline = SDL_GetTicksNS() +
-                                      samples * UINT64_C(1000000000) / trace->dsp_rate;
-            }
-            --trace->dsp_bytes;
-        } else {
-            trace->dsp_command = value & 255;
-            if (trace->dsp_command == 0x14)
-                trace->dsp_bytes = 2;
-            else if (trace->dsp_command == 0x40)
-                trace->dsp_bytes = 1;
-        }
     } else if (port == 0x3c8) {
         trace->dac_write = (value & 255) * 3;
     } else if (port == 0x3c9) {
         trace->palette[trace->dac_write] = value & 63;
         trace->dac_write = (trace->dac_write + 1) % STUNT_PALETTE_BYTES;
         trace->palette_changed = true;
+    } else {
+        stunt_sound_out(&trace->sound, cpu, port, (uint8_t)value);
     }
 }
 
@@ -221,11 +201,15 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
     (void)size;
     Trace *trace = user;
     trace->last_block = address;
+    if (trace->sound_resume && address == trace->sound_resume) {
+        trace->sound_resume = 0;
+        stunt_sound_repeat(&trace->sound, cpu);
+    }
     if (!trace->mode13 || ++trace->blocks % 2048)
         return;
 
     uint64_t now = SDL_GetTicksNS();
-    bool dsp_ready = trace->dsp_deadline && now >= trace->dsp_deadline;
+    bool dsp_ready = trace->sound.deadline && now >= trace->sound.deadline;
     bool pit_ready = trace->pit_period && now >= trace->pit_deadline;
     if (dsp_ready || pit_ready) {
         uint32_t flags;
@@ -233,10 +217,13 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
         if (trace->error != UC_ERR_OK || (flags & 0x200)) {
             if (trace->error == UC_ERR_OK) {
                 trace->pending_irq = dsp_ready ? 0x0f : 0x08;
-                if (dsp_ready)
-                    trace->dsp_deadline = 0;
-                else
+                if (dsp_ready) {
+                    trace->sound.deadline = 0;
+                    if (trace->sound.repeat)
+                        trace->sound_resume = address;
+                } else {
                     trace->pit_deadline = now + trace->pit_period;
+                }
             }
             uc_emu_stop(cpu);
             return;
@@ -475,7 +462,7 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
     };
     Trace trace = {
         .snapshot = snapshot,
-        .dsp_rate = 11025,
+        .sound = { .rate = 11025, .block_samples = 1 },
         .mouse_x = STUNT_WIDTH / 2,
         .mouse_y = STUNT_HEIGHT / 2,
         .started_at = SDL_GetTicks(),
@@ -538,6 +525,7 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
         fprintf(stderr, "Guest reached the execution limit at linear %05llx, last input port %04x\n",
                 (unsigned long long)trace.last_block, trace.last_input);
 
+    stunt_sound_destroy(&trace.sound);
     stunt_video_destroy(&trace.video);
     SDL_DestroyRenderer(trace.renderer);
     SDL_DestroyWindow(trace.window);

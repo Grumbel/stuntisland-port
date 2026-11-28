@@ -166,10 +166,11 @@ presents the guest's mode 13h framebuffer and VGA DAC writes.
 
 The original executable displays the Disney Intro Reel countdown and
 plays the intro after it expires. Press Escape during the countdown to
-reach the island menu and the original manual question. The host
-delivers PIT interrupts and signals completion of the original
-configuration's Sound Blaster transfers at port `220h`, IRQ 7.
-Audio output is silent.
+reach the island menu. The original release asks the manual question
+there. SDL3 mouse motion and buttons drive the game's DOS mouse input.
+The host delivers PIT interrupts and plays 8-bit mono Sound Blaster PCM
+through SDL3 using port `220h`, IRQ 7, and DMA channel 1. MIDI music
+output is still pending.
 
 Set `STUNT_TRACE=1` to log software interrupts. For a bounded headless
 smoke test, supply a BMP path to capture the last visible frame.
@@ -195,3 +196,7 @@ update's self-extracting archives directly on Linux.
 nix run .#patch3 -- /path/to/StuntIsl /path/to/SIPatch.zip /path/to/StuntIsl-patch3
 nix run .#stunt-sdl3 -- /path/to/StuntIsl-patch3/STUNT.EXE
 ```
+
+The original archive's Sound Blaster configuration works with both
+executables. The updated driver uses auto-initialized 8-bit transfers,
+while the original driver submits single-cycle buffers.

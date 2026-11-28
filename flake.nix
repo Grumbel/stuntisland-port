@@ -72,7 +72,7 @@
           };
           frame-viewer = mkNative "stunt-frame-viewer" "frame-viewer.c video.c"
             [ pkgs.sdl3 ] "sdl3";
-          stunt-sdl3 = mkNative "stunt-sdl3" "startup-probe.c mz.c dos.c video.c"
+          stunt-sdl3 = mkNative "stunt-sdl3" "startup-probe.c mz.c dos.c video.c sound.c"
             [ pkgs.sdl3 pkgs.unicorn ] "sdl3 unicorn";
           capture-reference = pkgs.stdenv.mkDerivation {
             pname = "stunt-island-reference-capture";
