@@ -160,14 +160,16 @@ nix run .#stunt-sdl3 -- /path/to/StuntIsl/STUNT.EXE
 
 The host loads and relocates the LZEXE 0.91 image at segment `1000h`.
 Unicorn executes the original 16-bit code. Linux handles early DOS
-memory and read-only file services, including resource searches. SDL3
+memory and file services, including resource searches. Use a writable
+extraction directory so the game can save changes to `GAME.VAR`. SDL3
 presents the guest's mode 13h framebuffer and VGA DAC writes.
 
-The original executable displays the Disney Intro Reel countdown.
-Press Escape to reach the island menu and the original manual question.
-The host still lacks the guest timer interrupt, so the intro does not
-advance automatically. Audio output and gameplay are outside this
-startup check.
+The original executable displays the Disney Intro Reel countdown and
+plays the intro after it expires. Press Escape during the countdown to
+reach the island menu and the original manual question. The host
+delivers PIT interrupts and signals completion of the original
+configuration's Sound Blaster transfers at port `220h`, IRQ 7.
+Audio output is silent.
 
 Set `STUNT_TRACE=1` to log software interrupts. For a bounded headless
 smoke test, supply a BMP path to capture the last visible frame.

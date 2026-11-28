@@ -30,6 +30,12 @@ typedef struct {
     uint16_t keys[16];
     unsigned key_front, key_count;
     uint64_t started_at;
+    uint64_t pit_period, pit_deadline;
+    uint8_t pit_low;
+    bool pit_high;
+    unsigned pending_irq;
+    uint64_t dsp_deadline;
+    unsigned dsp_bytes, dsp_length, dsp_command, dsp_rate;
     uint64_t last_block;
     bool retrace, palette_changed, log_interrupts;
     uint8_t palette[STUNT_PALETTE_BYTES], indices[STUNT_FRAME_BYTES];
@@ -79,7 +85,41 @@ static void write_port(uc_engine *cpu, uint32_t port, int size, uint32_t value,
     (void)cpu;
     (void)size;
     Trace *trace = user;
-    if (port == 0x3c8) {
+    if (port == 0x43 && (value & 0xf0) == 0x30) {
+        trace->pit_high = false;
+    } else if (port == 0x40) {
+        if (trace->pit_high) {
+            unsigned divisor = trace->pit_low | ((value & 255) << 8);
+            trace->pit_period = (divisor ? divisor : 65536) * UINT64_C(1000000000) / 1193182;
+            trace->pit_deadline = SDL_GetTicksNS() + trace->pit_period;
+        } else {
+            trace->pit_low = (uint8_t)value;
+        }
+        trace->pit_high = !trace->pit_high;
+    } else if (port == 0x226 && value == 1) {
+        trace->dsp_bytes = 0;
+        trace->dsp_deadline = 0;
+    } else if (port == 0x22c) {
+        /* Complete single-cycle 8-bit DMA silently, then signal IRQ 7. */
+        if (trace->dsp_bytes) {
+            if (trace->dsp_command == 0x40) {
+                trace->dsp_rate = 1000000 / (256 - (value & 255));
+            } else if (trace->dsp_bytes == 2) {
+                trace->dsp_length = value & 255;
+            } else {
+                unsigned samples = 1 + trace->dsp_length + ((value & 255) << 8);
+                trace->dsp_deadline = SDL_GetTicksNS() +
+                                      samples * UINT64_C(1000000000) / trace->dsp_rate;
+            }
+            --trace->dsp_bytes;
+        } else {
+            trace->dsp_command = value & 255;
+            if (trace->dsp_command == 0x14)
+                trace->dsp_bytes = 2;
+            else if (trace->dsp_command == 0x40)
+                trace->dsp_bytes = 1;
+        }
+    } else if (port == 0x3c8) {
         trace->dac_write = (value & 255) * 3;
     } else if (port == 0x3c9) {
         trace->palette[trace->dac_write] = value & 63;
@@ -109,6 +149,25 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
     trace->last_block = address;
     if (!trace->mode13 || ++trace->blocks % 2048)
         return;
+
+    uint64_t now = SDL_GetTicksNS();
+    bool dsp_ready = trace->dsp_deadline && now >= trace->dsp_deadline;
+    bool pit_ready = trace->pit_period && now >= trace->pit_deadline;
+    if (dsp_ready || pit_ready) {
+        uint32_t flags;
+        trace->error = uc_reg_read(cpu, UC_X86_REG_EFLAGS, &flags);
+        if (trace->error != UC_ERR_OK || (flags & 0x200)) {
+            if (trace->error == UC_ERR_OK) {
+                trace->pending_irq = dsp_ready ? 0x0f : 0x08;
+                if (dsp_ready)
+                    trace->dsp_deadline = 0;
+                else
+                    trace->pit_deadline = now + trace->pit_period;
+            }
+            uc_emu_stop(cpu);
+            return;
+        }
+    }
 
     uint32_t ticks = (uint32_t)((SDL_GetTicks() - trace->started_at) * 1193182 /
                                 (65536 * UINT64_C(1000)));
@@ -251,6 +310,9 @@ static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
                 r.ax = 0xffff;
                 r.bx = 2;
                 handled = true;
+            } else if (r.ax == 6 || r.ax == 0x0b) {
+                r.ax = r.bx = r.cx = r.dx = 0;
+                handled = true;
             }
             break;
         case 0x67:
@@ -278,6 +340,39 @@ static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
         trace->error = stop;
 }
 
+static uc_err enter_irq(uc_engine *cpu, unsigned interrupt, uint64_t return_address,
+                        uint64_t *start)
+{
+    uint16_t cs, ss, sp;
+    uint32_t flags;
+    int registers[] = { UC_X86_REG_CS, UC_X86_REG_SS, UC_X86_REG_SP, UC_X86_REG_EFLAGS };
+    void *values[] = { &cs, &ss, &sp, &flags };
+    uc_err error = uc_reg_read_batch(cpu, registers, values, SDL_arraysize(registers));
+    if (error != UC_ERR_OK)
+        return error;
+
+    uint8_t vector[4];
+    error = uc_mem_read(cpu, interrupt * 4, vector, sizeof(vector));
+    if (error != UC_ERR_OK)
+        return error;
+
+    uint16_t ip = (uint16_t)(return_address - (uint32_t)cs * 16);
+    uint16_t words[] = { (uint16_t)flags, cs, ip };
+    for (size_t word = 0; word < SDL_arraysize(words); ++word) {
+        sp -= 2;
+        uint8_t bytes[] = { (uint8_t)words[word], (uint8_t)(words[word] >> 8) };
+        error = uc_mem_write(cpu, (uint32_t)ss * 16 + sp, bytes, sizeof(bytes));
+        if (error != UC_ERR_OK)
+            return error;
+    }
+
+    cs = (uint16_t)(vector[2] | (vector[3] << 8));
+    ip = (uint16_t)(vector[0] | (vector[1] << 8));
+    flags &= ~0x300u;
+    *start = (uint32_t)cs * 16 + ip;
+    return uc_reg_write_batch(cpu, registers, values, SDL_arraysize(registers));
+}
+
 static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const char *snapshot)
 {
     uc_engine *cpu = NULL;
@@ -290,6 +385,8 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
     uint64_t image_address = LOAD_SEGMENT * 16;
     uint64_t psp_address = (uint64_t)entry->psp * 16;
     uint64_t start = (uint64_t)entry->cs * 16 + entry->ip;
+    const uint8_t firmware_timer_vector[] = { 0, 0, 0, 0xf0 };
+    const uint8_t firmware_iret = 0xcf;
     const uint8_t crtc_base[] = { 0xd4, 0x03 };
     uint8_t psp[256] = { 0xcd, 0x20, CONVENTIONAL_END & 0xff, CONVENTIONAL_END >> 8 };
     psp[0x81] = '\r';
@@ -305,6 +402,7 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
     };
     Trace trace = {
         .snapshot = snapshot,
+        .dsp_rate = 11025,
         .started_at = SDL_GetTicks(),
         .log_interrupts = getenv("STUNT_TRACE") != NULL,
         .dos = {
@@ -316,6 +414,10 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
     uc_hook interrupt_hook, input_hook, output_hook, block_hook;
 
     error = uc_mem_map(cpu, 0, REAL_MODE_SIZE, UC_PROT_ALL);
+    if (error == UC_ERR_OK)
+        error = uc_mem_write(cpu, 0x20, firmware_timer_vector, sizeof(firmware_timer_vector));
+    if (error == UC_ERR_OK)
+        error = uc_mem_write(cpu, 0xf0000, &firmware_iret, 1);
     if (error == UC_ERR_OK)
         error = uc_mem_write(cpu, 0x463, crtc_base, sizeof(crtc_base));
     if (error == UC_ERR_OK)
@@ -334,11 +436,22 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
                             UC_X86_INS_OUT);
     if (error == UC_ERR_OK)
         error = uc_hook_add(cpu, &block_hook, UC_HOOK_BLOCK, present_frame, &trace, 1, 0);
-    if (error == UC_ERR_OK)
-        error = uc_emu_start(cpu, start, REAL_MODE_SIZE, snapshot ? 5000000 : 0,
+    uint64_t deadline = SDL_GetTicksNS() + UINT64_C(5000000000);
+    while (error == UC_ERR_OK) {
+        uint64_t now = SDL_GetTicksNS();
+        if (snapshot && now >= deadline)
+            break;
+        trace.pending_irq = 0;
+        error = uc_emu_start(cpu, start, REAL_MODE_SIZE,
+                             snapshot ? (deadline - now) / 1000 + 1 : 0,
                              snapshot ? SNAPSHOT_INSTRUCTION_LIMIT : 0);
-    if (error == UC_ERR_OK)
-        error = trace.error;
+        if (error == UC_ERR_OK)
+            error = trace.error;
+        if (error != UC_ERR_OK || !trace.pending_irq)
+            break;
+        /* The block hook stopped before the next guest block executed. */
+        error = enter_irq(cpu, trace.pending_irq, trace.last_block, &start);
+    }
     dos_close_files(&trace.dos);
     uc_close(cpu);
 
