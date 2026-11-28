@@ -35,7 +35,7 @@ static bool save_frame(SDL_Renderer *renderer, const char *path)
     return saved;
 }
 
-static bool display_frame(StuntVideo *video, SDL_Renderer *renderer,
+static bool display_frame(StuntVideo *video, SDL_Renderer *renderer, SDL_Window *window,
                           const Uint8 *indices)
 {
     if (!stunt_video_draw(video, renderer, indices) || !SDL_RenderPresent(renderer))
@@ -46,6 +46,10 @@ static bool display_frame(StuntVideo *video, SDL_Renderer *renderer,
         if (event.type == SDL_EVENT_QUIT ||
             (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE))
             return true;
+
+        if (event.type == SDL_EVENT_KEY_DOWN &&
+            stunt_video_fullscreen_key(window, &event.key))
+            continue;
 
         if (event.type == SDL_EVENT_WINDOW_EXPOSED ||
             event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
@@ -75,21 +79,22 @@ int main(int argc, char **argv)
 
     bool snapshot = argc == 3;
     int scale = snapshot ? 1 : 2;
+    int display_height = snapshot ? STUNT_HEIGHT : STUNT_DISPLAY_HEIGHT;
     SDL_Window *window = NULL;
     SDL_Renderer *renderer = NULL;
     StuntVideo video = {0};
 
-    bool ok = SDL_CreateWindowAndRenderer("Stunt Island framebuffer",
-                                          STUNT_WIDTH * scale, STUNT_HEIGHT * scale,
+    bool ok = SDL_CreateWindowAndRenderer("Stunt Island framebuffer [Alt+Enter fullscreen]",
+                                          STUNT_WIDTH * scale, display_height * scale,
                                           snapshot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE,
                                           &window, &renderer) &&
-              stunt_video_init(&video, renderer) &&
+              stunt_video_init(&video, renderer, display_height) &&
               stunt_video_set_palette(&video, palette);
     if (ok) {
         if (snapshot)
             ok = stunt_video_draw(&video, renderer, indices) && save_frame(renderer, argv[2]);
         else
-            ok = display_frame(&video, renderer, indices);
+            ok = display_frame(&video, renderer, window, indices);
     }
     if (!ok)
         fprintf(stderr, "%s\n", SDL_GetError());

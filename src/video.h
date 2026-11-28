@@ -8,6 +8,7 @@
 enum {
     STUNT_WIDTH = 320,
     STUNT_HEIGHT = 200,
+    STUNT_DISPLAY_HEIGHT = 240,
     STUNT_FRAME_BYTES = STUNT_WIDTH * STUNT_HEIGHT,
     STUNT_PALETTE_BYTES = 256 * 3
 };
@@ -17,7 +18,8 @@ typedef struct {
     Uint32 colors[256];
 } StuntVideo;
 
-bool stunt_video_init(StuntVideo *video, SDL_Renderer *renderer);
+bool stunt_video_init(StuntVideo *video, SDL_Renderer *renderer, int display_height);
+bool stunt_video_fullscreen_key(SDL_Window *window, const SDL_KeyboardEvent *key);
 bool stunt_video_set_palette(StuntVideo *video, const Uint8 *rgb6);
 bool stunt_video_draw(StuntVideo *video, SDL_Renderer *renderer,
                       const Uint8 *indices);

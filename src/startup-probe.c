@@ -50,7 +50,7 @@ typedef struct {
     uc_err error;
 } Trace;
 
-static const char mouse_released_title[] = "Stunt Island [F12 to capture mouse]";
+static const char mouse_released_title[] = "Stunt Island [F12 to capture mouse | Alt+Enter fullscreen]";
 
 static void set_mouse_capture(Trace *trace, bool capture)
 {
@@ -64,7 +64,7 @@ static void set_mouse_capture(Trace *trace, bool capture)
         return;
     }
     SDL_SetWindowTitle(trace->window, capture ?
-                       "Stunt Island [F12 to release mouse]" : mouse_released_title);
+                       "Stunt Island [F12 to release mouse | Alt+Enter fullscreen]" : mouse_released_title);
 }
 
 static bool start_video(Trace *trace, uc_engine *cpu)
@@ -73,11 +73,12 @@ static bool start_video(Trace *trace, uc_engine *cpu)
     if (trace->renderer)
         return true;
     int scale = trace->snapshot ? 1 : 2;
+    int display_height = trace->snapshot ? STUNT_HEIGHT : STUNT_DISPLAY_HEIGHT;
     SDL_WindowFlags flags = trace->snapshot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE;
     if (!SDL_CreateWindowAndRenderer(mouse_released_title, STUNT_WIDTH * scale,
-                                     STUNT_HEIGHT * scale, flags,
+                                     display_height * scale, flags,
                                      &trace->window, &trace->renderer) ||
-        !stunt_video_init(&trace->video, trace->renderer)) {
+        !stunt_video_init(&trace->video, trace->renderer, display_height)) {
         trace->video_failed = true;
         return false;
     }
@@ -148,9 +149,10 @@ static void mouse_event(Trace *trace, SDL_Event *event)
         if (!SDL_ConvertEventToRenderCoordinates(trace->renderer, event))
             return;
         trace->mouse_dx += event->motion.xrel;
-        trace->mouse_dy += event->motion.yrel;
+        const float vertical_scale = (float)STUNT_HEIGHT / STUNT_DISPLAY_HEIGHT;
+        trace->mouse_dy += event->motion.yrel * vertical_scale;
         trace->mouse_x = SDL_clamp(event->motion.x, 0, STUNT_WIDTH - 1);
-        trace->mouse_y = SDL_clamp(event->motion.y, 0, STUNT_HEIGHT - 1);
+        trace->mouse_y = SDL_clamp(event->motion.y * vertical_scale, 0, STUNT_HEIGHT - 1);
         return;
     }
 
@@ -266,6 +268,9 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
             uc_emu_stop(cpu);
             return;
         }
+        if (event.type == SDL_EVENT_KEY_DOWN && !trace->snapshot &&
+            stunt_video_fullscreen_key(trace->window, &event.key))
+            continue;
         if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F12) {
             if (!trace->snapshot && !event.key.repeat)
                 set_mouse_capture(trace, !SDL_GetWindowRelativeMouseMode(trace->window));

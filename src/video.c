@@ -2,7 +2,7 @@
 
 #include "video.h"
 
-bool stunt_video_init(StuntVideo *video, SDL_Renderer *renderer)
+bool stunt_video_init(StuntVideo *video, SDL_Renderer *renderer, int display_height)
 {
     video->texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
                                        SDL_TEXTUREACCESS_STREAMING,
@@ -11,8 +11,20 @@ bool stunt_video_init(StuntVideo *video, SDL_Renderer *renderer)
         return false;
 
     return SDL_SetTextureScaleMode(video->texture, SDL_SCALEMODE_NEAREST) &&
-           SDL_SetRenderLogicalPresentation(renderer, STUNT_WIDTH, STUNT_HEIGHT,
+           SDL_SetRenderLogicalPresentation(renderer, STUNT_WIDTH, display_height,
                                             SDL_LOGICAL_PRESENTATION_LETTERBOX);
+}
+
+bool stunt_video_fullscreen_key(SDL_Window *window, const SDL_KeyboardEvent *key)
+{
+    if (!(key->mod & SDL_KMOD_ALT) ||
+        (key->key != SDLK_RETURN && key->key != SDLK_KP_ENTER))
+        return false;
+
+    bool fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+    if (!key->repeat && !SDL_SetWindowFullscreen(window, !fullscreen))
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Fullscreen: %s", SDL_GetError());
+    return true;
 }
 
 static Uint32 expand_dac(Uint8 component)

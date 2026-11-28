@@ -128,7 +128,8 @@ extraction directory to keep changes made by the game or film tools.
 `nix build .#frame-viewer` builds the native framebuffer viewer.
 It accepts a 64,768-byte file with 64,000 row-major pixel indices
 followed by 256 RGB triples of 6-bit VGA DAC values. The viewer uses
-nearest-neighbor scaling and opens at 640×400. With an output path
+nearest-neighbor scaling and opens at 640×480 for the original 4:3
+display aspect. Press Alt+Enter to toggle fullscreen. With an output path
 it renders directly to a 320×200 BMP.
 
 To compare with a reference BMP from the DOSBox-X capture, sample it
@@ -168,7 +169,8 @@ The original executable displays the Disney Intro Reel countdown and
 plays the intro after it expires. Press Escape during the countdown to
 reach the island menu. The original release asks the manual question
 there. Press F12 to capture or release the mouse. The window title
-shows the current shortcut action. Switching to another window releases
+shows the current shortcut action. Alt+Enter toggles fullscreen while
+keeping the 4:3 aspect ratio. Switching to another window releases
 capture. The game uses relative mouse motion to move its own cursor,
 including in menus.
 
