@@ -152,6 +152,8 @@ host still needs to supply framebuffer and DAC writes at runtime.
 
 ## SDL3 startup host
 
+See [Controls](CONTROLS.md) for keyboard shortcuts and gamepad mappings.
+
 From the repository root, run the original executable from an extracted
 copy of the archive.
 

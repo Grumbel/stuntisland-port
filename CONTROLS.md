@@ -1,0 +1,96 @@
+# Stunt Island controls
+
+These controls apply to the Linux SDL3 launcher. Game commands depend on
+the current screen and on which parts of the DOS game the host supports.
+Disney's reference is [Appendix F of the Stunt Island manual](https://armknechted.com/sicentral/sidocs/stuntisle.pdf#page=165).
+
+## SDL3 window
+
+| Keyboard | Action |
+| --- | --- |
+| F12 | Capture or release the mouse. Switching to another window releases it. |
+| Alt+Enter | Toggle fullscreen. |
+| Escape | Close the standalone framebuffer viewer. In the game, Escape goes to the guest. |
+
+## Game shortcuts
+
+| Keyboard | Action |
+| --- | --- |
+| Escape | Skip the intro countdown or back out of the current activity. |
+| Enter | First button or confirm a dialog. |
+| / | Second button. |
+| Tab | Return control to the cursor or center the flight control. |
+| Alt+D | Open the file deletion dialog. |
+| Alt+J | Open joystick calibration. |
+| Alt+P | Open Preferences. |
+| Ctrl+Escape | Quit if Quick Exit is enabled in Preferences. |
+| Digits, Backspace, Enter | Enter or correct a numeric answer in the original game's manual prompt. |
+| Arrow keys | Move the cursor in the original keyboard mode. |
+| Page Up, Page Down | Move through a file list one page at a time. |
+| A–Z | Jump to names beginning with that letter in a file list. |
+| Delete | Delete a character in an editable field. |
+| C | Restart joystick calibration while it is open. |
+
+### Flight
+
+| Keyboard | Action |
+| --- | --- |
+| A, B | Toggle autopilot or brakes, respectively. |
+| E | Eject. |
+| F, G | Toggle flaps or landing gear, respectively. |
+| P | Pause. |
+| R | Record or end a take, depending on the flight mode. |
+| T | Change the time of day. |
+| W | Cycle the equipped weapon. |
+| X | Trigger the explosion effect. |
+| Enter | Fire the selected weapon. |
+| Backspace | Cut power. |
+| −, + | Lower or raise power in two-percent steps. |
+| 1–9, 0 | Set power from 10–90%, or 100% with 0. |
+| F1–F4 | Look forward, left, right, or back from the aircraft. |
+| F5, F6 | Switch to the spotter aircraft view, or adjust it. |
+| F7 | Switch to the bomb targeting view. |
+| F9 | Toggle cockpit instruments in the forward view. |
+| Ctrl+F1–F8 | Select stunt camera 1–8. Cameras 3–8 require the corresponding prop slots. |
+
+### Editing room and theatre
+
+| Screen | Keyboard | Action |
+| --- | --- | --- |
+| Editing room | D, E, F | Delete the marked clip, exit, or open effects. |
+| Editing room | L, P | Open the load dialog or save the loaded footage. |
+| Editing room | R, U | Record the marked clip or undo the last edit. |
+| Editing room | 1–8 | Select the corresponding deck. |
+| Theatre | E, F, L | Exit, toggle the theatre view, or open the load dialog. |
+
+## SDL3 gamepad
+
+Connect an SDL-mapped gamepad before launch to enable DOS joystick
+mode. The host selects the first mapped controller and uses joystick
+mode in memory while leaving `GAME.CFG` on disk intact. If you connect a
+controller after launch, button shortcuts are available immediately.
+Restart with the controller connected to enable the analog stick.
+Use Alt+J or the right shoulder button to run the game's calibration.
+Follow the upper-left, center, and lower-right prompts and press A or B
+at each position.
+
+Button labels below use the Xbox layout. For other controllers, use
+the same physical positions.
+
+| Gamepad | Action or keyboard equivalent |
+| --- | --- |
+| Left stick | Analog DOS joystick X/Y. |
+| A / south | DOS joystick button 1. |
+| B / east | DOS joystick button 2. |
+| X / west | Escape. |
+| Y / north | Enter. |
+| View / Back | F12. |
+| Menu / Start | Alt+Enter. |
+| Left shoulder | Alt+P. |
+| Right shoulder | Alt+J. |
+| Left stick click | Tab. |
+| Right stick click | P. |
+| D-pad up | G. |
+| D-pad down | B. |
+| D-pad left | F. |
+| D-pad right | W. |

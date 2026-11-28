@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -99,6 +100,7 @@ static void dos_open(Dos *dos, uc_engine *cpu, DosRegs *regs, bool create)
         return;
     }
     dos->files[handle] = stream;
+    dos->config_handles[handle] = !create && !strcasecmp(path, "GAME.CFG");
     regs->ax = (uint16_t)handle;
 }
 
@@ -154,7 +156,11 @@ static bool dos_file(Dos *dos, uc_engine *cpu, DosRegs *regs, unsigned function)
                 return false;
             actual = fwrite(buffer, 1, count, file);
         } else {
+            bool config_start = dos->gamepad_config && dos->config_handles[regs->bx] &&
+                                ftell(file) == 0;
             actual = fread(buffer, 1, count, file);
+            if (config_start && actual && (buffer[0] == 1 || buffer[0] == 2))
+                buffer[0] = 0;
             if (actual && uc_mem_write(cpu, address, buffer, actual) != UC_ERR_OK)
                 return false;
         }

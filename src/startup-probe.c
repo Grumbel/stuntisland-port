@@ -30,6 +30,10 @@ typedef struct {
     uint32_t bios_ticks;
     uint16_t keys[16];
     unsigned key_front, key_count;
+    SDL_Gamepad *gamepad;
+    unsigned joystick_reads, joystick_axis[2];
+    uint64_t joystick_at;
+    uint8_t joystick_buttons;
     uint16_t mouse_buttons, mouse_clicks;
     float mouse_dx, mouse_dy, mouse_x, mouse_y;
     uint16_t mouse_presses[3], mouse_releases[3];
@@ -88,12 +92,57 @@ static bool start_video(Trace *trace, uc_engine *cpu)
     return trace->error == UC_ERR_OK;
 }
 
+static void open_gamepad(Trace *trace)
+{
+    int count;
+    SDL_JoystickID *devices = SDL_GetGamepads(&count);
+    for (int index = 0; devices && index < count && !trace->gamepad; ++index)
+        trace->gamepad = SDL_OpenGamepad(devices[index]);
+    SDL_free(devices);
+}
+
+static void charge_joystick(Trace *trace)
+{
+    trace->joystick_reads = 0;
+    trace->joystick_at = SDL_GetTicksNS();
+    for (int axis = 0; axis < 2; ++axis) {
+        int position = trace->gamepad ?
+                       SDL_GetGamepadAxis(trace->gamepad, axis == 0 ?
+                                          SDL_GAMEPAD_AXIS_LEFTX : SDL_GAMEPAD_AXIS_LEFTY) : 0;
+        trace->joystick_axis[axis] = 100 + (unsigned)(position + 32768) * 600 / 65535;
+    }
+    trace->joystick_buttons = 0;
+    if (trace->gamepad && SDL_GetGamepadButton(trace->gamepad, SDL_GAMEPAD_BUTTON_SOUTH))
+        trace->joystick_buttons |= 0x10;
+    if (trace->gamepad && SDL_GetGamepadButton(trace->gamepad, SDL_GAMEPAD_BUTTON_EAST))
+        trace->joystick_buttons |= 0x20;
+}
+
+static uint8_t read_joystick(Trace *trace)
+{
+    if (!trace->gamepad && !trace->dos.gamepad_config)
+        return 0xff;
+
+    uint8_t value = (uint8_t)(0xfc & ~trace->joystick_buttons);
+    /* The game measures the pulse in port reads. Expire it also for detection. */
+    if (SDL_GetTicksNS() - trace->joystick_at < SDL_NS_PER_MS * 10) {
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            if (trace->joystick_reads < trace->joystick_axis[axis])
+                value |= (uint8_t)(1u << axis);
+        }
+        ++trace->joystick_reads;
+    }
+    return value;
+}
+
 static uint32_t read_port(uc_engine *cpu, uint32_t port, int size, void *user)
 {
     (void)cpu;
     (void)size;
     Trace *trace = user;
     trace->last_input = port;
+    if (port == 0x201)
+        return read_joystick(trace);
     if (port == 0x3da || port == 0x3ba) {
         trace->retrace = !trace->retrace;
         return trace->retrace ? 9 : 0;
@@ -107,7 +156,9 @@ static void write_port(uc_engine *cpu, uint32_t port, int size, uint32_t value,
     (void)cpu;
     (void)size;
     Trace *trace = user;
-    if (port == 0x43 && (value & 0xf0) == 0x30) {
+    if (port == 0x201) {
+        charge_joystick(trace);
+    } else if (port == 0x43 && (value & 0xf0) == 0x30) {
         trace->pit_high = false;
     } else if (port == 0x40) {
         if (trace->pit_high) {
@@ -129,17 +180,93 @@ static void write_port(uc_engine *cpu, uint32_t port, int size, uint32_t value,
     }
 }
 
-static uint16_t bios_key(SDL_Keycode key)
+static uint16_t bios_key(SDL_Keycode key, SDL_Keymod modifiers)
 {
     if (key >= SDLK_1 && key <= SDLK_9)
         return (uint16_t)(((key - SDLK_1 + 2) << 8) | key);
+    if (key >= SDLK_A && key <= SDLK_Z) {
+        static const uint8_t scans[] = {
+            0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17,
+            0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13,
+            0x1f, 0x14, 0x16, 0x2f, 0x11, 0x2d, 0x15, 0x2c
+        };
+        unsigned letter = key - SDLK_A;
+        unsigned ascii = modifiers & SDL_KMOD_SHIFT ? 'A' + letter : 'a' + letter;
+        if (modifiers & SDL_KMOD_ALT)
+            ascii = 0;
+        else if (modifiers & SDL_KMOD_CTRL)
+            ascii = letter + 1;
+        return (uint16_t)((scans[letter] << 8) | ascii);
+    }
+    if (key >= SDLK_F1 && key <= SDLK_F10) {
+        unsigned first = 0x3b;
+        if (modifiers & SDL_KMOD_ALT)
+            first = 0x68;
+        else if (modifiers & SDL_KMOD_CTRL)
+            first = 0x5e;
+        else if (modifiers & SDL_KMOD_SHIFT)
+            first = 0x54;
+        return (uint16_t)((first + key - SDLK_F1) << 8);
+    }
     switch (key) {
+    case SDLK_TAB: return modifiers & SDL_KMOD_SHIFT ? 0x0f00 : 0x0f09;
+    case SDLK_SPACE: return 0x3920;
+    case SDLK_SLASH: return 0x352f;
+    case SDLK_MINUS: return 0x0c2d;
+    case SDLK_EQUALS: return modifiers & SDL_KMOD_SHIFT ? 0x0d2b : 0x0d3d;
+    case SDLK_PLUS: return 0x0d2b;
+    case SDLK_KP_PLUS: return 0x4e2b;
+    case SDLK_KP_MINUS: return 0x4a2d;
+    case SDLK_UP: return 0x4800;
+    case SDLK_DOWN: return 0x5000;
+    case SDLK_LEFT: return 0x4b00;
+    case SDLK_RIGHT: return 0x4d00;
+    case SDLK_PAGEUP: return 0x4900;
+    case SDLK_PAGEDOWN: return 0x5100;
+    case SDLK_DELETE: return 0x5300;
     case SDLK_0: return 0x0b30;
     case SDLK_ESCAPE: return 0x011b;
     case SDLK_BACKSPACE: return 0x0e08;
     case SDLK_RETURN:
     case SDLK_KP_ENTER: return 0x1c0d;
     default: return 0;
+    }
+}
+
+static void queue_key(Trace *trace, uint16_t key)
+{
+    if (key && trace->key_count < SDL_arraysize(trace->keys)) {
+        unsigned back = (trace->key_front + trace->key_count) % SDL_arraysize(trace->keys);
+        trace->keys[back] = key;
+        ++trace->key_count;
+    }
+}
+
+static void gamepad_shortcut(Trace *trace, SDL_GamepadButton button)
+{
+    switch (button) {
+    case SDL_GAMEPAD_BUTTON_WEST: queue_key(trace, bios_key(SDLK_ESCAPE, 0)); break;
+    case SDL_GAMEPAD_BUTTON_NORTH: queue_key(trace, bios_key(SDLK_RETURN, 0)); break;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: queue_key(trace, bios_key(SDLK_P, SDL_KMOD_ALT)); break;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: queue_key(trace, bios_key(SDLK_J, SDL_KMOD_ALT)); break;
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: queue_key(trace, bios_key(SDLK_TAB, 0)); break;
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK: queue_key(trace, bios_key(SDLK_P, 0)); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: queue_key(trace, bios_key(SDLK_G, 0)); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: queue_key(trace, bios_key(SDLK_B, 0)); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: queue_key(trace, bios_key(SDLK_F, 0)); break;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: queue_key(trace, bios_key(SDLK_W, 0)); break;
+    case SDL_GAMEPAD_BUTTON_BACK:
+        if (!trace->snapshot)
+            set_mouse_capture(trace, !SDL_GetWindowRelativeMouseMode(trace->window));
+        break;
+    case SDL_GAMEPAD_BUTTON_START:
+        if (!trace->snapshot) {
+            SDL_KeyboardEvent key = { .key = SDLK_RETURN, .mod = SDL_KMOD_ALT };
+            stunt_video_fullscreen_key(trace->window, &key);
+        }
+        break;
+    default:
+        break;
     }
 }
 
@@ -222,7 +349,7 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
         trace->sound_resume = 0;
         stunt_sound_repeat(&trace->sound, cpu);
     }
-    if (!trace->mode13 || ++trace->blocks % 2048)
+    if (++trace->blocks % 2048)
         return;
 
     uint64_t now = SDL_GetTicksNS();
@@ -260,6 +387,9 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
         trace->bios_ticks = ticks;
     }
 
+    if (!trace->mode13)
+        return;
+
     SDL_Event event;
     bool redraw = false;
     while (SDL_PollEvent(&event)) {
@@ -276,15 +406,18 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
                 set_mouse_capture(trace, !SDL_GetWindowRelativeMouseMode(trace->window));
             continue;
         }
-        if (event.type == SDL_EVENT_KEY_DOWN &&
-            trace->key_count < SDL_arraysize(trace->keys)) {
-            uint16_t key = bios_key(event.key.key);
-            if (key) {
-                unsigned back = (trace->key_front + trace->key_count) %
-                                SDL_arraysize(trace->keys);
-                trace->keys[back] = key;
-                ++trace->key_count;
-            }
+        if (event.type == SDL_EVENT_KEY_DOWN)
+            queue_key(trace, bios_key(event.key.key, event.key.mod));
+        if (event.type == SDL_EVENT_GAMEPAD_REMOVED && trace->gamepad &&
+            event.gdevice.which == SDL_GetGamepadID(trace->gamepad)) {
+            SDL_CloseGamepad(trace->gamepad);
+            trace->gamepad = NULL;
+            open_gamepad(trace);
+        } else if (event.type == SDL_EVENT_GAMEPAD_ADDED && !trace->gamepad) {
+            open_gamepad(trace);
+        } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && trace->gamepad &&
+                   event.gbutton.which == SDL_GetGamepadID(trace->gamepad)) {
+            gamepad_shortcut(trace, (SDL_GamepadButton)event.gbutton.button);
         }
         if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST && !trace->snapshot) {
             set_mouse_capture(trace, false);
@@ -361,6 +494,14 @@ static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
                 r.ax = 0x0020;
             } else if (r.ax == 0x0003) {
                 trace->mode13 = false;
+                handled = true;
+            }
+            break;
+        case 0x15:
+            if ((r.ax >> 8) == 0x84 && r.dx == 0xf0) {
+                /* Patch #3 probes an optional BIOS extension before using port 201h. */
+                r.ax = 0x8600;
+                r.flags |= 1;
                 handled = true;
             }
             break;
@@ -500,6 +641,8 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
             .dta = (uint32_t)psp_address + 0x80
         }
     };
+    open_gamepad(&trace);
+    trace.dos.gamepad_config = trace.gamepad != NULL;
     uc_hook interrupt_hook, input_hook, output_hook, block_hook;
 
     error = uc_mem_map(cpu, 0, REAL_MODE_SIZE, UC_PROT_ALL);
@@ -552,6 +695,8 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
         fprintf(stderr, "Guest reached the execution limit at linear %05llx, last input port %04x\n",
                 (unsigned long long)trace.last_block, trace.last_input);
 
+    if (trace.gamepad)
+        SDL_CloseGamepad(trace.gamepad);
     stunt_sound_destroy(&trace.sound);
     stunt_video_destroy(&trace.video);
     SDL_DestroyRenderer(trace.renderer);
@@ -598,7 +743,7 @@ int main(int argc, char **argv)
         if (root < 0) {
             perror("Game directory");
         } else {
-            if (SDL_Init(SDL_INIT_VIDEO)) {
+            if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
                 ok = run_game(image, &entry, root, argc == 3 ? argv[2] : NULL);
                 SDL_Quit();
             } else {

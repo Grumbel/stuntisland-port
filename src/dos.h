@@ -25,6 +25,7 @@ typedef struct {
     char pattern[13];
     uint16_t search_attributes;
     FILE *files[DOS_FILE_HANDLES];
+    bool gamepad_config, config_handles[DOS_FILE_HANDLES];
 } Dos;
 
 bool dos_interrupt(Dos *dos, uc_engine *cpu, DosRegs *regs);
