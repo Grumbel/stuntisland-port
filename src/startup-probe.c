@@ -46,6 +46,7 @@ typedef struct {
     uint8_t pit_low;
     bool pit_high;
     unsigned pending_irq;
+    bool divide_pending;
     StuntSound sound;
     uint64_t sound_resume;
     uint64_t last_block;
@@ -428,7 +429,7 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
     SDL_Event event;
     bool redraw = false;
     while (SDL_PollEvent(&event)) {
-        if (event.type == SDL_EVENT_QUIT) {
+        if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
             trace->quit = true;
             uc_emu_stop(cpu);
             return;
@@ -534,6 +535,29 @@ static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
     trace->error = uc_reg_read_batch(cpu, registers, values, SDL_arraysize(registers));
     bool handled = false;
     if (trace->error == UC_ERR_OK) {
+        if (vector == 0) {
+            uint8_t handler[4];
+            trace->error = uc_mem_read(cpu, 0, handler, sizeof(handler));
+            if (trace->error == UC_ERR_OK) {
+                uint16_t offset = (uint16_t)(handler[0] | (handler[1] << 8));
+                uint16_t segment = (uint16_t)(handler[2] | (handler[3] << 8));
+                /* The renderer installs a same-segment handler with a recovery
+                   jump. Its other-segment fallback would retry a faulting DIV. */
+                if (offset && segment == r.cs) {
+                    trace->last_block = (uint32_t)r.cs * 16 + r.ip;
+                    trace->divide_pending = true;
+                    if (trace->log_interrupts)
+                        printf("Divide fault at %04x:%04x routed to %04x:%04x\n",
+                               r.cs, r.ip, segment, offset);
+                } else {
+                    fprintf(stderr, "Unhandled divide fault at %04x:%04x AX=%04x DX=%04x (vector %04x:%04x)\n",
+                            r.cs, r.ip, r.ax, r.dx, segment, offset);
+                    trace->stopped = true;
+                }
+                trace->error = uc_emu_stop(cpu);
+                return;
+            }
+        }
         if (trace->log_interrupts && (vector != 0x16 || (r.ax >> 8) != 1))
             printf("INT %02x at %04x:%04x AX=%04x BX=%04x DS:DX=%04x:%04x\n",
                    (unsigned)vector, r.cs, (uint16_t)(r.ip - 2), r.ax, r.bx, r.ds, r.dx);
@@ -812,6 +836,7 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
         if (snapshot && now >= deadline)
             break;
         trace.pending_irq = 0;
+        trace.divide_pending = false;
         trace.quick_action = QUICK_NONE;
         error = uc_emu_start(cpu, start, REAL_MODE_SIZE,
                              snapshot ? (deadline - now) / 1000 + 1 : 0,
@@ -820,8 +845,10 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
             error = trace.error;
         if (error != UC_ERR_OK)
             break;
-        /* The block hook stopped before the next guest block executed. */
-        if (trace.quick_action == QUICK_SAVE) {
+        /* A divide fault supplies its faulting PC. Other events stop at a block boundary. */
+        if (trace.divide_pending) {
+            error = enter_irq(cpu, 0, trace.last_block, &start);
+        } else if (trace.quick_action == QUICK_SAVE) {
             quick_save(&slot, cpu, &trace);
             start = trace.last_block;
         } else if (trace.quick_action == QUICK_LOAD) {

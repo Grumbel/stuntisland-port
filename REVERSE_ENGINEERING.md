@@ -220,3 +220,12 @@ complex scenes. [Marnetto's write-up](https://marnetto.net/2024/11/20/tweaking-s
 ```sh
 nix run .#stunt-sdl3 -- --lod8 /path/to/StuntIsl/STUNT.EXE
 ```
+
+### Renderer divide recovery
+
+The original game installs interrupt vector 0 at `1f59:03cc` with
+the current load segment. For faults in its own segment, the handler
+jumps to a continuation the renderer set before the calculation.
+Forcing a zero divisor at `1f59:2058` resumed at the renderer's
+recovery path and allowed the intro to keep rendering. This is a
+CPU fault, so the interrupt frame contains the faulting IP itself.
