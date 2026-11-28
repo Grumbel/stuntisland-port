@@ -64,16 +64,41 @@ static bool display_frame(StuntVideo *video, SDL_Renderer *renderer, SDL_Window 
 
 int main(int argc, char **argv)
 {
-    bool help = argc == 2 && strcmp(argv[1], "--help") == 0;
-    if (help || (argc != 2 && argc != 3)) {
-        fprintf(help ? stdout : stderr, "Usage: %s FRAME [OUTPUT.bmp]\n", argv[0]);
-        return help ? 0 : 2;
+    if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+        puts("Display a captured VGA framebuffer.\n\n"
+             "Usage: stunt-frame-viewer [--] FRAME [OUTPUT.bmp]\n\n"
+             "  FRAME        64,000 pixel indices followed by 768 VGA palette bytes.\n"
+             "  OUTPUT.bmp   Render a 320x200 BMP instead of opening a visible window.\n"
+             "  -h, --help   Show this help and exit.\n"
+             "  --           Treat all remaining arguments as paths.\n\n"
+             "Press Escape to close the window or Alt+Enter to toggle fullscreen.");
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "--")) {
+        --argc;
+        ++argv;
+    } else {
+        for (int index = 1; index < argc; ++index) {
+            if (argv[index][0] == '-') {
+                fprintf(stderr, "stunt-frame-viewer: unknown option '%s'. See --help.\n",
+                        argv[index]);
+                return 2;
+            }
+        }
+    }
+    if (argc != 2 && argc != 3) {
+        fprintf(stderr, "stunt-frame-viewer: expected FRAME and optional OUTPUT.bmp. See --help.\n");
+        return 2;
     }
 
     Uint8 indices[STUNT_FRAME_BYTES];
     Uint8 palette[STUNT_PALETTE_BYTES];
-    if (!load_frame(argv[1], indices, palette) || !SDL_Init(SDL_INIT_VIDEO)) {
-        fprintf(stderr, "%s\n", SDL_GetError());
+    if (!load_frame(argv[1], indices, palette)) {
+        fprintf(stderr, "stunt-frame-viewer: could not read '%s': %s\n", argv[1], SDL_GetError());
+        return 1;
+    }
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        fprintf(stderr, "stunt-frame-viewer: could not initialize SDL3 video: %s\n", SDL_GetError());
         return 1;
     }
 
@@ -97,7 +122,7 @@ int main(int argc, char **argv)
             ok = display_frame(&video, renderer, window, indices);
     }
     if (!ok)
-        fprintf(stderr, "%s\n", SDL_GetError());
+        fprintf(stderr, "stunt-frame-viewer: could not render '%s': %s\n", argv[1], SDL_GetError());
 
     stunt_video_destroy(&video);
     SDL_DestroyRenderer(renderer);

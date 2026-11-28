@@ -14,10 +14,23 @@
             inherit name;
             runtimeInputs = [ pkgs.dosbox-x ];
             text = ''
-              if [[ "''${1:-}" == --help ]]; then
-                printf 'Usage: %s [game-directory [DOS arguments...]]\n' "${name}"
-                exit 0
-              fi
+              case ''${1:-} in
+                -h|--help)
+                  cat <<'HELP'
+Run ${executable} in DOSBox-X.
+
+Usage: ${name} [--] [GAME_DIRECTORY [DOS_ARGUMENTS...]]
+
+  GAME_DIRECTORY   Extracted game directory. Defaults to ./StuntIsl.
+  DOS_ARGUMENTS    Additional simple DOS argument tokens.
+  -h, --help       Show this help and exit.
+  --               Treat the next argument as the game directory.
+HELP
+                  exit 0
+                  ;;
+                --) shift ;;
+                -*) printf '%s: unknown option %q. See --help.\n' "${name}" "$1" >&2; exit 2 ;;
+              esac
 
               game_dir="''${1:-StuntIsl}"
               if (( $# )); then

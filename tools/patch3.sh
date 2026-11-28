@@ -1,16 +1,38 @@
 # SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com>
 
+case ${1:-} in
+    -h|--help)
+        cat <<'HELP'
+Install Disney Patch #3 into a separate copy of the game.
+
+Usage: stunt-patch3 [--] GAME_DIRECTORY SIPatch.zip NEW_GAME_DIRECTORY
+
+  GAME_DIRECTORY      Extracted game directory containing STUNT.EXE and RES.
+  SIPatch.zip         Disney's official Patch #3 archive.
+  NEW_GAME_DIRECTORY  Destination that does not exist. Its parent must exist.
+  -h, --help          Show this help and exit.
+  --                  Treat all remaining arguments as paths.
+HELP
+        exit 0
+        ;;
+    --) shift ;;
+    -*) printf 'stunt-patch3: unknown option %q. See --help.\n' "$1" >&2; exit 2 ;;
+esac
+
 if (( $# != 3 )); then
-    printf 'Usage: %s GAME_DIRECTORY SIPatch.zip NEW_GAME_DIRECTORY\n' "$0" >&2
+    printf 'stunt-patch3: expected a game directory, patch ZIP, and destination. See --help.\n' >&2
     exit 2
 fi
 
 source_dir=$(realpath -e -- "$1")
 archive=$(realpath -e -- "$2")
 destination=$(realpath -m -- "$(dirname -- "$3")")/$(basename -- "$3")
-if [[ ! -f "$source_dir/STUNT.EXE" || ! -d "$source_dir/RES" ||
-      -L "$source_dir/RES" || -e "$destination" || -L "$destination" ]]; then
-    printf 'Expected an extracted Stunt Island directory and a new destination.\n' >&2
+if [[ ! -f "$source_dir/STUNT.EXE" || ! -d "$source_dir/RES" || -L "$source_dir/RES" ]]; then
+    printf 'stunt-patch3: expected STUNT.EXE and a RES directory under %q.\n' "$source_dir" >&2
+    exit 1
+fi
+if [[ -e "$destination" || -L "$destination" ]]; then
+    printf 'stunt-patch3: destination already exists: %q\n' "$destination" >&2
     exit 1
 fi
 if [[ "$destination" == "$source_dir/"* ]]; then

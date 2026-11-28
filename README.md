@@ -1,0 +1,79 @@
+# Stunt Island on Linux
+
+An SDL3 host for the original 1992 DOS release of Stunt Island. Unicorn
+runs the original x86 code while the host provides Linux file access,
+SDL3 video, mouse and gamepad input, and Sound Blaster PCM playback.
+MIDI music and some DOS services are still pending.
+
+You’ll need an extracted copy of the original game. Use a writable
+directory for game settings and saves. The executable and game assets
+come from your copy.
+
+## Run and build
+
+```sh
+nix run .#stunt-sdl3 -- /path/to/StuntIsl/STUNT.EXE
+nix run .#stunt-sdl3 -- --help
+nix build .#stunt-sdl3
+```
+
+See [Controls](CONTROLS.md) for keyboard shortcuts and gamepad mappings.
+[Reverse-engineering notes](REVERSE_ENGINEERING.md) cover the startup
+trace, original executable, and reference capture workflow.
+
+## Command-line reference
+
+Everything after the first `--` in a `nix run` command goes to the app.
+Use `-h` or `--help` for application help. The app itself also accepts
+`--` to end option parsing, which lets you pass paths beginning with a
+hyphen.
+
+| Nix app | Arguments |
+| --- | --- |
+| `stunt-sdl3` | `[--lod8] STUNT.EXE [OUTPUT.bmp]`. Supply the path to the executable inside the extracted game directory. |
+| `startup-probe` | Alias for `stunt-sdl3`, with the same arguments. |
+| `patch3` | `GAME_DIRECTORY SIPatch.zip NEW_GAME_DIRECTORY`. Install Disney's official update into a new copy. The destination's parent must exist. |
+| `frame-viewer` | `FRAME [OUTPUT.bmp]`. Display an indexed VGA frame or export a 320×200 BMP. See the [frame format](REVERSE_ENGINEERING.md#native-sdl3-video). |
+| `stunt`, `playone`, `makeone` | `[GAME_DIRECTORY [DOS_ARGUMENTS...]]`. Run the corresponding original executable through DOSBox-X. The directory defaults to `./StuntIsl`. Additional arguments are simple DOS tokens containing letters, digits, underscores, periods, slashes, backslashes, or hyphens. |
+| Default (`nix run .`) | Alias for the DOSBox-X `stunt` app. |
+
+`--lod8` enables the optional 8× level-of-detail patch in memory.
+`OUTPUT.bmp` puts the SDL3 game in capture mode and saves the last
+visible 320×200 frame from a bounded run of up to five seconds. Set
+`SDL_VIDEODRIVER=dummy` when there is no display server. Set
+`STUNT_TRACE=1` to log startup registers and guest interrupts.
+
+```sh
+nix run .#stunt-sdl3 -- --lod8 /path/to/StuntIsl/STUNT.EXE
+SDL_VIDEODRIVER=dummy STUNT_TRACE=1 nix run .#stunt-sdl3 -- \
+  /path/to/StuntIsl/STUNT.EXE startup.bmp
+nix run .#frame-viewer -- capture.frame
+```
+
+For the official release without the manual question, download
+[SIPatch.zip](https://armknechted.com/sicentral/sifiles/SIPatch.zip)
+and run:
+
+```sh
+nix run .#patch3 -- /path/to/StuntIsl /path/to/SIPatch.zip /path/to/StuntIsl-patch3
+nix run .#stunt-sdl3 -- /path/to/StuntIsl-patch3/STUNT.EXE
+```
+
+`nix build .#capture-reference` builds the DOSBox-X capture shim.
+The [reference capture instructions](REVERSE_ENGINEERING.md#reproduce-the-reference-capture)
+document the emulator flags and the optional `STUNT_REFERENCE_ESCAPE`
+environment variable. Run `python3 tools/pack-vga-frame.py --help` for the
+capture converter.
+
+## Credits and related work
+
+- Alberto Marnetto traced the renderer's level-of-detail calculation in
+  Ghidra and DOSBox and developed the original 8× detail patch used by
+  `--lod8`. [800% detail: Tweaking Stunt Island’s 30-year-old 3D engine](https://marnetto.net/2024/11/20/tweaking-stunt-island)
+- Fabien Sanglard interviewed Stunt Island co-programmer Adrian Stephens
+  about the game's development, rendering engine, and tools. [The Making of Stunt Island](https://www.fabiensanglard.net/stunt_island/index.html)
+- Doug Armknecht's Stunt Island Central collects manuals, maps, films,
+  official updates, and community research. [Document archive](https://www.armknechted.com/sicentral/sidocs/index.html) · [Files and Patch #3](https://armknechted.com/sicentral/sifiles/index.html)
+- The community's research includes Chris Phillips's SODParse tools,
+  Neil Halelamien's SET format notes, and Rich Nagel's MIDI extraction.
+  [Hacking Stunt Island](https://armknechted.com/sicentral/newpage/hacksi.html)

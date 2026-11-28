@@ -9,6 +9,7 @@
 #include <SDL3/SDL.h>
 #include <unicorn/unicorn.h>
 
+#include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
 #include <stdio.h>
@@ -56,6 +57,7 @@ typedef struct {
     SDL_Renderer *renderer;
     StuntVideo video;
     const char *snapshot;
+    bool snapshot_failed;
     uc_err error;
 } Trace;
 
@@ -504,8 +506,10 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
 
     if (trace->snapshot && visible) {
         SDL_Surface *surface = SDL_RenderReadPixels(trace->renderer, NULL);
-        if (!surface || !SDL_SaveBMP(surface, trace->snapshot))
+        if (!surface || !SDL_SaveBMP(surface, trace->snapshot)) {
+            trace->snapshot_failed = true;
             trace->video_failed = true;
+        }
         SDL_DestroySurface(surface);
     }
     if (trace->video_failed || !SDL_RenderPresent(trace->renderer)) {
@@ -766,7 +770,7 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
     uc_engine *cpu = NULL;
     uc_err error = uc_open(UC_ARCH_X86, UC_MODE_16, &cpu);
     if (error != UC_ERR_OK) {
-        fprintf(stderr, "Unicorn: %s\n", uc_strerror(error));
+        fprintf(stderr, "stunt-sdl3: x86 execution failed: %s\n", uc_strerror(error));
         return false;
     }
 
@@ -865,9 +869,11 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
     uc_close(cpu);
 
     if (error != UC_ERR_OK)
-        fprintf(stderr, "Unicorn: %s\n", uc_strerror(error));
+        fprintf(stderr, "stunt-sdl3: x86 execution failed: %s\n", uc_strerror(error));
+    else if (trace.snapshot_failed)
+        fprintf(stderr, "stunt-sdl3: could not capture '%s': %s\n", snapshot, SDL_GetError());
     else if (trace.video_failed)
-        fprintf(stderr, "SDL3: %s\n", SDL_GetError());
+        fprintf(stderr, "stunt-sdl3: SDL3 video failed: %s\n", SDL_GetError());
     else if (!trace.stopped && !trace.quit && !(snapshot && trace.visible_frame))
         fprintf(stderr, "Guest reached the execution limit at linear %05llx, last input port %04x\n",
                 (unsigned long long)trace.last_block, trace.last_input);
@@ -902,23 +908,61 @@ static bool enable_lod8(uint8_t *image, size_t size)
     return true;
 }
 
+static void print_help(void)
+{
+    puts("Run the original Stunt Island DOS executable with the Linux SDL3 host.\n"
+         "\n"
+         "Usage: stunt-sdl3 [OPTIONS] STUNT.EXE [OUTPUT.bmp]\n"
+         "\n"
+         "  STUNT.EXE     Executable in a writable, extracted game directory.\n"
+         "  OUTPUT.bmp    Run headlessly and save the last visible 320x200 frame.\n"
+         "\n"
+         "Options:\n"
+         "  -h, --help    Show this help and exit.\n"
+         "  --lod8        Enable the 8x renderer detail patch in memory.\n"
+         "  --            Treat all remaining arguments as paths.\n"
+         "\n"
+         "Set STUNT_TRACE=1 to log guest interrupts and CPU startup state.\n"
+         "Use SDL_VIDEODRIVER=dummy with an output path on headless systems.\n"
+         "See README.md for launcher examples and CONTROLS.md for shortcuts.");
+}
+
 int main(int argc, char **argv)
 {
-    const char *program = argv[0];
-    bool lod8 = argc > 1 && !strcmp(argv[1], "--lod8");
-    if (lod8) {
-        --argc;
-        ++argv;
+    const char *paths[2];
+    unsigned count = 0;
+    bool lod8 = false;
+    bool options = true;
+    for (int index = 1; index < argc; ++index) {
+        const char *argument = argv[index];
+        if (options && !strcmp(argument, "--")) {
+            options = false;
+        } else if (options && (!strcmp(argument, "-h") || !strcmp(argument, "--help"))) {
+            print_help();
+            return 0;
+        } else if (options && !strcmp(argument, "--lod8")) {
+            lod8 = true;
+        } else if (options && argument[0] == '-') {
+            fprintf(stderr, "stunt-sdl3: unknown option '%s'. See --help.\n", argument);
+            return 2;
+        } else if (count < SDL_arraysize(paths)) {
+            paths[count++] = argument;
+        } else {
+            fprintf(stderr, "stunt-sdl3: unexpected argument '%s'. See --help.\n", argument);
+            return 2;
+        }
     }
-    if (argc != 2 && argc != 3) {
-        fprintf(stderr, "Usage: %s [--lod8] STUNT.EXE [OUTPUT.bmp]\n", program);
+    if (!count) {
+        fprintf(stderr, "stunt-sdl3: expected a path to STUNT.EXE. See --help.\n");
         return 2;
     }
 
+    const char *executable = paths[0];
+    const char *output = count == 2 ? paths[1] : NULL;
     size_t file_size;
-    uint8_t *file = SDL_LoadFile(argv[1], &file_size);
+    uint8_t *file = SDL_LoadFile(executable, &file_size);
     if (!file) {
-        fprintf(stderr, "%s\n", SDL_GetError());
+        fprintf(stderr, "stunt-sdl3: could not read '%s': %s\n", executable, SDL_GetError());
         return 1;
     }
 
@@ -926,7 +970,7 @@ int main(int argc, char **argv)
     uint8_t *image = malloc(capacity);
     if (!image) {
         SDL_free(file);
-        fprintf(stderr, "Could not allocate the load image\n");
+        fprintf(stderr, "stunt-sdl3: could not allocate the guest load image\n");
         return 1;
     }
     MzEntry entry;
@@ -935,31 +979,41 @@ int main(int argc, char **argv)
 
     bool ok = false;
     if (error) {
-        fprintf(stderr, "%s\n", error);
+        fprintf(stderr, "stunt-sdl3: could not load '%s': %s\n", executable, error);
     } else if (lod8 && !enable_lod8(image, entry.image_size)) {
-        fprintf(stderr, "The 8x LOD patch requires one matching renderer routine.\n");
+        fprintf(stderr, "stunt-sdl3: --lod8 requires one matching renderer routine in '%s'\n",
+                executable);
     } else {
-        if (lod8)
-            puts("8x LOD enabled");
-        printf("%zu bytes, %zu relocations, entry %04x:%04x, stack %04x:%04x, PSP %04x\n",
-               entry.image_size, entry.relocations, entry.cs, entry.ip,
-               entry.ss, entry.sp, entry.psp);
-        char *path = SDL_strdup(argv[1]);
-        int root = path ? open(dirname(path), O_RDONLY | O_DIRECTORY) : -1;
-        SDL_free(path);
-        if (root < 0) {
-            perror("Game directory");
+        printf("Loaded '%s'%s\n", executable, lod8 ? " with 8x renderer detail" : "");
+        if (getenv("STUNT_TRACE"))
+            printf("Guest image: %zu bytes, %zu relocations, entry %04x:%04x, stack %04x:%04x, PSP %04x\n",
+                   entry.image_size, entry.relocations, entry.cs, entry.ip,
+                   entry.ss, entry.sp, entry.psp);
+
+        char *path = SDL_strdup(executable);
+        if (!path) {
+            fprintf(stderr, "stunt-sdl3: could not allocate the game directory path\n");
         } else {
-            if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-                ok = run_game(image, &entry, root, argc == 3 ? argv[2] : NULL);
-                SDL_Quit();
+            const char *directory = dirname(path);
+            int root = open(directory, O_RDONLY | O_DIRECTORY);
+            if (root < 0) {
+                fprintf(stderr, "stunt-sdl3: could not open game directory '%s': %s\n",
+                        directory, strerror(errno));
             } else {
-                fprintf(stderr, "SDL3: %s\n", SDL_GetError());
+                if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+                    ok = run_game(image, &entry, root, output);
+                    SDL_Quit();
+                } else {
+                    fprintf(stderr, "stunt-sdl3: could not initialize SDL3: %s\n", SDL_GetError());
+                }
+                close(root);
             }
-            close(root);
+            SDL_free(path);
         }
     }
 
     free(image);
+    if (ok && output)
+        printf("Saved frame to '%s'\n", output);
     return ok ? 0 : 1;
 }
