@@ -779,7 +779,8 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     return UC_ERR_OK;
 }
 
-static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const char *snapshot)
+static bool run_game(const uint8_t *image, const MzEntry *entry, int root,
+                     int config_root, int state_root, const char *snapshot)
 {
     uc_engine *cpu = NULL;
     uc_err error = uc_open(UC_ARCH_X86, UC_MODE_16, &cpu);
@@ -815,7 +816,8 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
         .speed = 1,
         .log_interrupts = getenv("STUNT_TRACE") != NULL,
         .dos = {
-            .root = root, .psp = entry->psp, .end = CONVENTIONAL_END,
+            .root = root, .config_root = config_root, .state_root = state_root,
+            .psp = entry->psp, .end = CONVENTIONAL_END,
             .next_segment = CONVENTIONAL_END, .drive = 2,
             .dta = (uint32_t)psp_address + 0x80
         }
@@ -1017,11 +1019,17 @@ int main(int argc, char **argv)
                 fprintf(stderr, "stunt-sdl3: could not open game directory '%s': %s\n",
                         directory, strerror(errno));
             } else {
-                if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-                    ok = run_game(image, &entry, root, output);
-                    SDL_Quit();
-                } else {
-                    fprintf(stderr, "stunt-sdl3: could not initialize SDL3: %s\n", SDL_GetError());
+                int config_root, state_root;
+                if (dos_open_user_dirs(&config_root, &state_root)) {
+                    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+                        ok = run_game(image, &entry, root, config_root, state_root, output);
+                        SDL_Quit();
+                    } else {
+                        fprintf(stderr, "stunt-sdl3: could not initialize SDL3: %s\n",
+                                SDL_GetError());
+                    }
+                    close(state_root);
+                    close(config_root);
                 }
                 close(root);
             }

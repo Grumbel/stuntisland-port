@@ -5,9 +5,20 @@ runs the original x86 code while the host provides Linux file access,
 SDL3 video, mouse and gamepad input, Sound Blaster PCM, and MPU-401
 MIDI playback. Some DOS services are still pending.
 
-You’ll need an extracted copy of the original game. Use a writable
-directory for game settings and saves. The executable and game assets
-come from your copy.
+You’ll need an extracted copy of the original game. The SDL3 host reads
+the executable and assets from that copy, which can be read-only.
+
+| SDL3 host files | Directory | Default directory |
+| --- | --- | --- |
+| Settings (`GAME.CFG` and `GAME.VAR`) | `$XDG_CONFIG_HOME/stunt-island` | `~/.config/stunt-island` |
+| Savegames, pilots, and other files written by the game | `$XDG_STATE_HOME/stunt-island` | `~/.local/state/stunt-island` |
+
+Unset, empty, or relative XDG home paths use the defaults above.
+The host uses existing settings and saves from the extracted game when
+there is no user copy. Settings can also come from
+`stunt-island` in `$XDG_CONFIG_DIRS` (default `/etc/xdg`), in search
+order before the extracted game. The DOSBox-X launchers use the
+original game directory for settings and saves.
 
 ## Run and build
 

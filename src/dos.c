@@ -1,23 +1,90 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 
-#define _XOPEN_SOURCE 700
+#define _GNU_SOURCE
 #include "dos.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <fnmatch.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+static int make_directories(char *path)
+{
+    for (char *end = path + 1; *end; ++end) {
+        if (*end != '/')
+            continue;
+        *end = '\0';
+        int result = mkdir(path, 0700);
+        *end = '/';
+        if (result < 0 && errno != EEXIST)
+            return -1;
+    }
+    if (mkdir(path, 0700) < 0 && errno != EEXIST)
+        return -1;
+    return open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+
+static int open_user_dir(const char *variable, const char *fallback)
+{
+    const char *base = getenv(variable);
+    if (!base || *base != '/') {
+        base = getenv("HOME");
+    } else {
+        fallback = "";
+    }
+    if (!base || *base != '/') {
+        fprintf(stderr, "stunt-sdl3: %s and HOME do not specify an absolute directory\n",
+                variable);
+        return -1;
+    }
+
+    size_t length = strlen(base) + strlen(fallback) + 1;
+    char *path = malloc(length);
+    if (!path) {
+        fprintf(stderr, "stunt-sdl3: could not allocate the %s path\n", variable);
+        return -1;
+    }
+    snprintf(path, length, "%s%s", base, fallback);
+    int parent = make_directories(path);
+    int directory = -1;
+    if (parent >= 0) {
+        if (mkdirat(parent, "stunt-island", 0700) == 0 || errno == EEXIST)
+            directory = openat(parent, "stunt-island",
+                               O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int error = errno;
+        close(parent);
+        errno = error;
+    }
+    if (directory < 0)
+        fprintf(stderr, "stunt-sdl3: could not open storage under '%s': %s\n",
+                path, strerror(errno));
+    free(path);
+    return directory;
+}
+
+bool dos_open_user_dirs(int *config, int *state)
+{
+    *config = open_user_dir("XDG_CONFIG_HOME", "/.config");
+    if (*config < 0)
+        return false;
+    *state = open_user_dir("XDG_STATE_HOME", "/.local/state");
+    if (*state >= 0)
+        return true;
+    close(*config);
+    return false;
+}
+
 static uint32_t linear(uint16_t segment, uint16_t offset)
 {
     return (uint32_t)segment * 16 + offset;
 }
 
-/* The extracted game directory is the root of the only mounted drive, C:. */
+/* The assets and user directories share the mounted drive C:. */
 static char *mounted_path(char *path)
 {
     if (*path && path[1] == ':') {
@@ -49,25 +116,178 @@ static bool dos_name(const char *path, size_t length, char name[13])
     return strcmp(name, ".") && strcmp(name, "..");
 }
 
-static int open_file(int root, const char *path, int flags)
+static bool config_path(const char *path)
 {
-    /* Resolve each DOS path component below the extracted game directory. */
-    char name[13];
+    return !strcasecmp(path, "GAME.CFG") || !strcasecmp(path, "GAME.VAR");
+}
+
+static int open_parent(int root, const char *path, char name[13], bool create)
+{
     size_t length = strcspn(path, "\\/");
     if (!dos_name(path, length, name)) {
         errno = EINVAL;
         return -1;
     }
+    if (!path[length])
+        return openat(root, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 
-    if (path[length] == '\0')
-        return openat(root, name, flags | O_NOFOLLOW | O_NONBLOCK, 0666);
-
-    int directory = openat(root, name, O_RDONLY | O_NOFOLLOW | O_DIRECTORY);
+    if (create && mkdirat(root, name, 0700) < 0 && errno != EEXIST)
+        return -1;
+    int directory = openat(root, name, O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
     if (directory < 0)
         return -1;
-    int file = open_file(directory, path + length + 1, flags);
+    int parent = open_parent(directory, path + length + 1, name, create);
     int error = errno;
     close(directory);
+    errno = error;
+    return parent;
+}
+
+static int open_file(int root, const char *path, int flags)
+{
+    char name[13];
+    int parent = open_parent(root, path, name, false);
+    if (parent < 0)
+        return -1;
+    int file = openat(parent, name, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+    int error = errno;
+    close(parent);
+    errno = error;
+    return file;
+}
+
+static int open_config_default(const char *path)
+{
+    const char *dirs = getenv("XDG_CONFIG_DIRS");
+    if (!dirs || !*dirs)
+        dirs = "/etc/xdg";
+    while (*dirs) {
+        size_t length = strcspn(dirs, ":");
+        if (*dirs == '/') {
+            char *base = strndup(dirs, length);
+            if (!base)
+                return -1;
+            int parent = open(base, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            free(base);
+            if (parent >= 0) {
+                int directory = openat(parent, "stunt-island",
+                                       O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                close(parent);
+                if (directory >= 0) {
+                    int file = open_file(directory, path, O_RDONLY);
+                    close(directory);
+                    if (file >= 0) {
+                        struct stat status;
+                        if (fstat(file, &status) == 0 && S_ISREG(status.st_mode))
+                            return file;
+                        close(file);
+                    }
+                }
+            }
+        }
+        dirs += length;
+        if (*dirs)
+            ++dirs;
+    }
+    errno = ENOENT;
+    return -1;
+}
+
+static int open_default(const Dos *dos, const char *path)
+{
+    if (config_path(path)) {
+        int file = open_config_default(path);
+        if (file >= 0 || errno != ENOENT)
+            return file;
+    }
+    return open_file(dos->root, path, O_RDONLY);
+}
+
+/* Publish a complete copy without replacing another process's user file. */
+static int copy_default(int source, int parent, const char *name)
+{
+    struct stat status;
+    if (fstat(source, &status) < 0)
+        return -1;
+    if (!S_ISREG(status.st_mode)) {
+        errno = EACCES;
+        return -1;
+    }
+
+    char temporary[64];
+    snprintf(temporary, sizeof(temporary), "/proc/self/fd/%d/.stunt-XXXXXX", parent);
+    int file = mkstemp(temporary);
+    if (file < 0)
+        return -1;
+    int result = 0;
+    char buffer[4096];
+    ssize_t count;
+    int error;
+    while ((count = read(source, buffer, sizeof(buffer))) > 0) {
+        for (ssize_t offset = 0; offset < count;) {
+            ssize_t written = write(file, buffer + offset, (size_t)(count - offset));
+            if (written < 0) {
+                result = -1;
+                goto done;
+            }
+            offset += written;
+        }
+    }
+    result = count < 0 ? -1 : 0;
+done:
+    error = errno;
+    if (close(file) < 0 && result == 0) {
+        result = -1;
+        error = errno;
+    }
+    if (result == 0) {
+        if (renameat2(AT_FDCWD, temporary, parent, name, RENAME_NOREPLACE) == 0)
+            return 0;
+        error = errno;
+        if (error != EEXIST)
+            result = -1;
+    }
+    unlink(temporary);
+    errno = error;
+    return result;
+}
+
+static int open_user_parent(const Dos *dos, int root, const char *path, char name[13])
+{
+    int parent = open_parent(root, path, name, false);
+    if (parent >= 0 || errno != ENOENT)
+        return parent;
+
+    /* Mirror an existing asset directory when first writing into it. */
+    int legacy = open_parent(dos->root, path, name, false);
+    if (legacy < 0)
+        return -1;
+    close(legacy);
+    return open_parent(root, path, name, true);
+}
+
+static int open_writable(const Dos *dos, int root, const char *path, int flags, bool create)
+{
+    char name[13];
+    int parent = open_user_parent(dos, root, path, name);
+    if (parent < 0)
+        return -1;
+
+    flags |= O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
+    int file = openat(parent, name, flags | (create ? O_CREAT : 0), 0600);
+    if (file < 0 && errno == ENOENT && !create) {
+        int source = open_default(dos, path);
+        if (source >= 0) {
+            int result = copy_default(source, parent, name);
+            int error = errno;
+            close(source);
+            errno = error;
+            if (result == 0)
+                file = openat(parent, name, flags);
+        }
+    }
+    int error = errno;
+    close(parent);
     errno = error;
     return file;
 }
@@ -135,7 +355,12 @@ static void dos_open(Dos *dos, uc_engine *cpu, DosRegs *regs, bool create)
     const int access_flags[] = { O_RDONLY, O_WRONLY, O_RDWR };
     const char *const modes[] = { "rb", "wb", "r+b" };
     const char *operation = create ? "create" : access ? "open for writing" : "open";
-    int file = open_file(dos->root, relative, access_flags[access] | (create ? O_CREAT : 0));
+    bool config = config_path(relative);
+    int root = config ? dos->config_root : dos->state_root;
+    int file = access ? open_writable(dos, root, relative, access_flags[access], create)
+                      : open_file(root, relative, O_RDONLY);
+    if (!access && file < 0 && (errno == ENOENT || (config && errno == EACCES)))
+        file = open_default(dos, relative);
     if (file < 0) {
         file_error(regs, operation, path, errno);
         return;
@@ -173,38 +398,21 @@ static void dos_mkdir(Dos *dos, uc_engine *cpu, DosRegs *regs)
         fail(regs, 15);
         return;
     }
-    char *leaf = relative;
-    for (char *part = relative; *part; ++part) {
-        if (*part == '\\' || *part == '/')
-            leaf = part + 1;
-    }
     char name[13];
-    if (!dos_name(leaf, strlen(leaf), name)) {
-        file_error(regs, "create directory", path, EINVAL);
+    int parent = open_user_parent(dos, dos->state_root, relative, name);
+    if (parent < 0) {
+        file_error(regs, "open parent directory of", path, errno);
         return;
     }
 
-    int parent = dos->root;
-    if (leaf != relative) {
-        char separator = leaf[-1];
-        leaf[-1] = '\0';
-        parent = open_file(dos->root, relative, O_RDONLY | O_DIRECTORY);
-        leaf[-1] = separator;
-        if (parent < 0) {
-            file_error(regs, "open parent directory of", path, errno);
-            return;
-        }
-    }
-
-    if (mkdirat(parent, name, 0777) != 0) {
+    if (mkdirat(parent, name, 0700) != 0) {
         int error = errno;
         if (error == EEXIST)
             fail(regs, 5); /* Stunt Island probes and attempts mkdir on an existing PILOTS. */
         else
             file_error(regs, "create directory", path, error);
     }
-    if (parent != dos->root)
-        close(parent);
+    close(parent);
 }
 
 static bool dos_file(Dos *dos, uc_engine *cpu, DosRegs *regs, unsigned function)
@@ -296,28 +504,47 @@ static bool dos_vector(uc_engine *cpu, DosRegs *regs, unsigned function)
     return true;
 }
 
+static void close_search(Dos *dos)
+{
+    for (size_t i = 0; i < DOS_SEARCH_ROOTS; ++i) {
+        if (dos->search[i])
+            closedir(dos->search[i]);
+        dos->search[i] = NULL;
+    }
+}
+
 static bool dos_find_next(Dos *dos, uc_engine *cpu, DosRegs *regs)
 {
-    struct dirent *item;
-    while (dos->search && (item = readdir(dos->search))) {
-        const char *name = item->d_name;
-        if (*name == '.' || strlen(name) > 12 || fnmatch(dos->pattern, name, 0))
-            continue;
+    for (size_t i = 0; i < DOS_SEARCH_ROOTS; ++i) {
+        DIR *search = dos->search[i];
+        struct dirent *item;
+        while (search && (item = readdir(search))) {
+            const char *name = item->d_name;
+            if (*name == '.' || strlen(name) > 12 || fnmatch(dos->pattern, name, 0))
+                continue;
+            bool config = dos->search_at_root && config_path(name);
+            if ((i == 0 && !config) || (i == 1 && config))
+                continue;
 
-        struct stat status;
-        if (fstatat(dirfd(dos->search), name, &status, AT_SYMLINK_NOFOLLOW) != 0)
-            continue;
-        bool directory = S_ISDIR(status.st_mode);
-        if (directory ? !(dos->search_attributes & 0x10) : !S_ISREG(status.st_mode))
-            continue;
+            struct stat status;
+            DIR *overlay = dos->search[config ? 0 : 1];
+            if (i == 2 && overlay &&
+                fstatat(dirfd(overlay), name, &status, AT_SYMLINK_NOFOLLOW) == 0)
+                continue;
+            if (fstatat(dirfd(search), name, &status, AT_SYMLINK_NOFOLLOW) != 0)
+                continue;
+            bool directory = S_ISDIR(status.st_mode);
+            if (directory ? !(dos->search_attributes & 0x10) : !S_ISREG(status.st_mode))
+                continue;
 
-        uint8_t result[43] = {0};
-        result[21] = directory ? 0x10 : 0x20;
-        uint32_t size = (uint32_t)status.st_size;
-        for (unsigned byte = 0; byte < 4; ++byte)
-            result[26 + byte] = (uint8_t)(size >> (8 * byte));
-        memcpy(result + 30, name, strlen(name) + 1);
-        return uc_mem_write(cpu, dos->dta, result, sizeof(result)) == UC_ERR_OK;
+            uint8_t result[43] = {0};
+            result[21] = directory ? 0x10 : 0x20;
+            uint32_t size = (uint32_t)status.st_size;
+            for (unsigned byte = 0; byte < 4; ++byte)
+                result[26 + byte] = (uint8_t)(size >> (8 * byte));
+            memcpy(result + 30, name, strlen(name) + 1);
+            return uc_mem_write(cpu, dos->dta, result, sizeof(result)) == UC_ERR_OK;
+        }
     }
 
     fail(regs, 18);
@@ -326,10 +553,7 @@ static bool dos_find_next(Dos *dos, uc_engine *cpu, DosRegs *regs)
 
 static bool dos_find_first(Dos *dos, uc_engine *cpu, DosRegs *regs)
 {
-    if (dos->search) {
-        closedir(dos->search);
-        dos->search = NULL;
-    }
+    close_search(dos);
 
     char path[128];
     if (!read_guest_path(cpu, regs, path))
@@ -347,26 +571,26 @@ static bool dos_find_first(Dos *dos, uc_engine *cpu, DosRegs *regs)
     }
 
     char *pattern = strrchr(relative, '\\');
-    int directory;
-    if (pattern) {
+    dos->search_at_root = !pattern;
+    if (pattern)
         *pattern++ = '\0';
-        directory = open_file(dos->root, relative, O_RDONLY | O_DIRECTORY);
-    } else {
+    else
         pattern = relative;
-        directory = openat(dos->root, ".", O_RDONLY | O_DIRECTORY);
-    }
-    if (directory < 0 || strlen(pattern) >= sizeof(dos->pattern)) {
-        if (directory >= 0)
-            close(directory);
+    if (strlen(pattern) >= sizeof(dos->pattern)) {
         fail(regs, 18);
         return true;
     }
 
-    dos->search = fdopendir(directory);
-    if (!dos->search) {
-        close(directory);
-        fail(regs, 18);
-        return true;
+    const int roots[] = { dos->config_root, dos->state_root, dos->root };
+    for (size_t i = dos->search_at_root ? 0 : 1; i < DOS_SEARCH_ROOTS; ++i) {
+        int directory = dos->search_at_root
+                        ? openat(roots[i], ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+                        : open_file(roots[i], relative, O_RDONLY | O_DIRECTORY);
+        if (directory < 0)
+            continue;
+        dos->search[i] = fdopendir(directory);
+        if (!dos->search[i])
+            close(directory);
     }
     strcpy(dos->pattern, !strcmp(pattern, "*.*") ? "*" : pattern);
     dos->search_attributes = regs->cx;
@@ -395,7 +619,7 @@ bool dos_interrupt(Dos *dos, uc_engine *cpu, DosRegs *regs)
     case 0x36: {
         struct statvfs space;
         unsigned drive = regs->dx & 0xff;
-        if ((drive != 0 && drive != 3) || fstatvfs(dos->root, &space) != 0) {
+        if ((drive != 0 && drive != 3) || fstatvfs(dos->state_root, &space) != 0) {
             regs->ax = 0xffff;
             return true;
         }
@@ -472,7 +696,7 @@ bool dos_clone_readonly(const Dos *source, Dos *destination)
 {
     *destination = *source;
     memset(destination->files, 0, sizeof(destination->files));
-    destination->search = NULL;
+    memset(destination->search, 0, sizeof(destination->search));
 
     for (size_t i = 0; i < DOS_FILE_HANDLES; ++i) {
         FILE *file = source->files[i];
@@ -496,19 +720,22 @@ bool dos_clone_readonly(const Dos *source, Dos *destination)
             goto failed;
     }
 
-    if (source->search) {
-        long position = telldir(source->search);
+    for (size_t i = 0; i < DOS_SEARCH_ROOTS; ++i) {
+        DIR *search = source->search[i];
+        if (!search)
+            continue;
+        long position = telldir(search);
         if (position < 0)
             goto failed;
-        int fd = openat(dirfd(source->search), ".", O_RDONLY | O_DIRECTORY);
+        int fd = openat(dirfd(search), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (fd < 0)
             goto failed;
-        destination->search = fdopendir(fd);
-        if (!destination->search) {
+        destination->search[i] = fdopendir(fd);
+        if (!destination->search[i]) {
             close(fd);
             goto failed;
         }
-        seekdir(destination->search, position);
+        seekdir(destination->search[i], position);
     }
 
     return true;
@@ -520,8 +747,7 @@ failed:
 
 void dos_close_files(Dos *dos)
 {
-    if (dos->search)
-        closedir(dos->search);
+    close_search(dos);
     for (size_t i = 0; i < DOS_FILE_HANDLES; ++i) {
         if (dos->files[i])
             fclose(dos->files[i]);

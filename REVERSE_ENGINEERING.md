@@ -163,9 +163,10 @@ nix run .#stunt-sdl3 -- /path/to/StuntIsl/STUNT.EXE
 
 The host loads and relocates the LZEXE 0.91 image at segment `1000h`.
 Unicorn executes the original 16-bit code. Linux handles early DOS
-memory and file services, including resource searches. Use a writable
-extraction directory so the game can save changes to `GAME.VAR`. SDL3
-presents the guest's mode 13h framebuffer and VGA DAC writes.
+memory and file services, including resource searches. The SDL3 host
+writes `GAME.VAR` to the XDG configuration directory described in the
+[README](README.md). SDL3 presents the guest's mode 13h framebuffer and
+VGA DAC writes.
 
 The original executable displays the Disney Intro Reel countdown and
 plays the intro after it expires. Press Escape during the countdown to
