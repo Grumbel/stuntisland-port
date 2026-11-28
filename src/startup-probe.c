@@ -23,8 +23,11 @@ enum {
     SNAPSHOT_INSTRUCTION_LIMIT = 150000000
 };
 
+typedef enum { QUICK_NONE, QUICK_SAVE, QUICK_LOAD } QuickAction;
+
 typedef struct {
     Dos dos;
+    QuickAction quick_action;
     bool stopped, mode13, quit, visible_frame, video_failed;
     unsigned blocks, dac_write, last_input;
     uint32_t bios_ticks;
@@ -54,6 +57,12 @@ typedef struct {
     const char *snapshot;
     uc_err error;
 } Trace;
+
+typedef struct {
+    Trace guest;
+    uc_context *cpu;
+    uint8_t memory[REAL_MODE_SIZE];
+} QuickSlot;
 
 static uint64_t guest_time(const Trace *trace, uint64_t now)
 {
@@ -427,6 +436,16 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
         if (event.type == SDL_EVENT_KEY_DOWN && !trace->snapshot &&
             stunt_video_fullscreen_key(trace->window, &event.key))
             continue;
+        if (event.type == SDL_EVENT_KEY_DOWN &&
+            (event.key.mod & SDL_KMOD_SHIFT) &&
+            (event.key.key == SDLK_F5 || event.key.key == SDLK_F8)) {
+            if (!event.key.repeat) {
+                trace->quick_action = event.key.key == SDLK_F5 ? QUICK_SAVE : QUICK_LOAD;
+                uc_emu_stop(cpu);
+                return;
+            }
+            continue;
+        }
         if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F11) {
             if (!event.key.repeat)
                 toggle_speed(trace);
@@ -632,6 +651,92 @@ static uc_err enter_irq(uc_engine *cpu, unsigned interrupt, uint64_t return_addr
     return uc_reg_write_batch(cpu, registers, values, SDL_arraysize(registers));
 }
 
+static void quick_free(QuickSlot *slot)
+{
+    if (!slot)
+        return;
+    if (slot->cpu)
+        uc_context_free(slot->cpu);
+    dos_close_files(&slot->guest.dos);
+    free(slot);
+}
+
+static void quick_save(QuickSlot **slot, uc_engine *cpu, const Trace *trace)
+{
+    QuickSlot *save = malloc(sizeof(*save));
+    if (!save) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Quicksave: out of memory");
+        return;
+    }
+
+    save->guest = *trace;
+    save->cpu = NULL;
+    if (!dos_clone_readonly(&trace->dos, &save->guest.dos)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Quicksave: DOS files could not be saved");
+        free(save);
+        return;
+    }
+
+    uc_err error = uc_context_alloc(cpu, &save->cpu);
+    if (error == UC_ERR_OK)
+        error = uc_context_save(cpu, save->cpu);
+    if (error == UC_ERR_OK)
+        error = uc_mem_read(cpu, 0, save->memory, sizeof(save->memory));
+    if (error != UC_ERR_OK) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Quicksave: %s", uc_strerror(error));
+        quick_free(save);
+        return;
+    }
+    save->guest.clock_guest = guest_time(trace, SDL_GetTicksNS());
+    save->guest.sound.stream = NULL;
+
+    quick_free(*slot);
+    *slot = save;
+    SDL_Log("Quicksave stored");
+}
+
+static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
+{
+    Dos restored;
+    if (!save || !dos_clone_readonly(&save->guest.dos, &restored)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Quickload: %s",
+                    save ? "DOS files could not be restored" : "no quicksave in this session");
+        return UC_ERR_OK;
+    }
+
+    uc_err error = uc_mem_write(cpu, 0, save->memory, sizeof(save->memory));
+    if (error == UC_ERR_OK)
+        error = uc_ctl_flush_tb(cpu);
+    if (error == UC_ERR_OK)
+        error = uc_context_restore(cpu, save->cpu);
+    if (error != UC_ERR_OK) {
+        dos_close_files(&restored);
+        return error;
+    }
+
+    SDL_Gamepad *gamepad = trace->gamepad;
+    SDL_AudioStream *stream = trace->sound.stream;
+    bool audio_attempted = trace->sound.audio_attempted;
+    dos_close_files(&trace->dos);
+    *trace = save->guest;
+    trace->dos = restored;
+    trace->gamepad = gamepad;
+    trace->sound.stream = stream;
+    trace->sound.audio_attempted = audio_attempted;
+    if (stream)
+        SDL_ClearAudioStream(stream);
+    trace->clock_real = SDL_GetTicksNS();
+    trace->key_count = 0;
+    trace->mouse_buttons = trace->mouse_clicks = 0;
+    trace->mouse_dx = trace->mouse_dy = 0;
+    SDL_zeroa(trace->mouse_presses);
+    SDL_zeroa(trace->mouse_releases);
+    trace->palette_changed = true;
+    set_title(trace);
+    SDL_Log("Quicksave restored");
+    return UC_ERR_OK;
+}
+
 static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const char *snapshot)
 {
     uc_engine *cpu = NULL;
@@ -701,21 +806,34 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
     if (error == UC_ERR_OK)
         error = uc_hook_add(cpu, &block_hook, UC_HOOK_BLOCK, present_frame, &trace, 1, 0);
     uint64_t deadline = SDL_GetTicksNS() + UINT64_C(5000000000);
+    QuickSlot *slot = NULL;
     while (error == UC_ERR_OK) {
         uint64_t now = SDL_GetTicksNS();
         if (snapshot && now >= deadline)
             break;
         trace.pending_irq = 0;
+        trace.quick_action = QUICK_NONE;
         error = uc_emu_start(cpu, start, REAL_MODE_SIZE,
                              snapshot ? (deadline - now) / 1000 + 1 : 0,
                              snapshot ? SNAPSHOT_INSTRUCTION_LIMIT : 0);
         if (error == UC_ERR_OK)
             error = trace.error;
-        if (error != UC_ERR_OK || !trace.pending_irq)
+        if (error != UC_ERR_OK)
             break;
         /* The block hook stopped before the next guest block executed. */
-        error = enter_irq(cpu, trace.pending_irq, trace.last_block, &start);
+        if (trace.quick_action == QUICK_SAVE) {
+            quick_save(&slot, cpu, &trace);
+            start = trace.last_block;
+        } else if (trace.quick_action == QUICK_LOAD) {
+            error = quick_load(slot, cpu, &trace);
+            start = trace.last_block;
+        } else if (trace.pending_irq) {
+            error = enter_irq(cpu, trace.pending_irq, trace.last_block, &start);
+        } else {
+            break;
+        }
     }
+    quick_free(slot);
     dos_close_files(&trace.dos);
     uc_close(cpu);
 

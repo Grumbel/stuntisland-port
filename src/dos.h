@@ -29,6 +29,7 @@ typedef struct {
 } Dos;
 
 bool dos_interrupt(Dos *dos, uc_engine *cpu, DosRegs *regs);
+bool dos_clone_readonly(const Dos *source, Dos *destination);
 void dos_close_files(Dos *dos);
 
 #endif

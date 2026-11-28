@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #include "dos.h"
 
 #include <errno.h>
@@ -384,6 +384,56 @@ bool dos_interrupt(Dos *dos, uc_engine *cpu, DosRegs *regs)
     default:
         return false;
     }
+}
+
+bool dos_clone_readonly(const Dos *source, Dos *destination)
+{
+    *destination = *source;
+    memset(destination->files, 0, sizeof(destination->files));
+    destination->search = NULL;
+
+    for (size_t i = 0; i < DOS_FILE_HANDLES; ++i) {
+        FILE *file = source->files[i];
+        if (!file)
+            continue;
+
+        int fd = fileno(file);
+        int flags = fcntl(fd, F_GETFL);
+        long position = ftell(file);
+        if (flags < 0 || (flags & O_ACCMODE) != O_RDONLY || position < 0)
+            goto failed;
+
+        /* Opening the descriptor path retains the file with an independent offset. */
+        char path[64];
+        snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+        FILE *copy = fopen(path, "rb");
+        if (!copy)
+            goto failed;
+        destination->files[i] = copy;
+        if (fseek(copy, position, SEEK_SET))
+            goto failed;
+    }
+
+    if (source->search) {
+        long position = telldir(source->search);
+        if (position < 0)
+            goto failed;
+        int fd = openat(dirfd(source->search), ".", O_RDONLY | O_DIRECTORY);
+        if (fd < 0)
+            goto failed;
+        destination->search = fdopendir(fd);
+        if (!destination->search) {
+            close(fd);
+            goto failed;
+        }
+        seekdir(destination->search, position);
+    }
+
+    return true;
+
+failed:
+    dos_close_files(destination);
+    return false;
 }
 
 void dos_close_files(Dos *dos)
