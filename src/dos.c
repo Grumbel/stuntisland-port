@@ -17,6 +17,20 @@ static uint32_t linear(uint16_t segment, uint16_t offset)
     return (uint32_t)segment * 16 + offset;
 }
 
+/* The extracted game directory is the root of the only mounted drive, C:. */
+static char *mounted_path(char *path)
+{
+    if (*path && path[1] == ':') {
+        if (*path != 'C' && *path != 'c')
+            return NULL;
+        path += 2;
+    }
+
+    while (*path == '\\' || *path == '/')
+        ++path;
+    return path;
+}
+
 static int open_file(int root, const char *path, int flags)
 {
     /* Resolve each DOS path component below the extracted game directory. */
@@ -82,9 +96,14 @@ static void dos_open(Dos *dos, uc_engine *cpu, DosRegs *regs, bool create)
         fail(regs, 3);
         return;
     }
+    char *relative = mounted_path(path);
+    if (!relative) {
+        fail(regs, 15);
+        return;
+    }
     errno = 0;
     int flags = create ? O_CREAT | O_RDWR : O_RDONLY;
-    int file = open_file(dos->root, path, flags);
+    int file = open_file(dos->root, relative, flags);
     if (file < 0) {
         fail(regs, errno == ENOENT ? 2 : 5);
         return;
@@ -100,7 +119,7 @@ static void dos_open(Dos *dos, uc_engine *cpu, DosRegs *regs, bool create)
         return;
     }
     dos->files[handle] = stream;
-    dos->config_handles[handle] = !create && !strcasecmp(path, "GAME.CFG");
+    dos->config_handles[handle] = !create && !strcasecmp(relative, "GAME.CFG");
     regs->ax = (uint16_t)handle;
 }
 
@@ -230,18 +249,25 @@ static bool dos_find_first(Dos *dos, uc_engine *cpu, DosRegs *regs)
     char path[128];
     if (!read_guest_path(cpu, regs, path))
         return false;
-    for (char *character = path; *character; ++character) {
+    char *relative = mounted_path(path);
+    if (!relative) {
+        fail(regs, 15);
+        return true;
+    }
+    for (char *character = relative; *character; ++character) {
         if (*character >= 'a' && *character <= 'z')
             *character -= 'a' - 'A';
+        else if (*character == '/')
+            *character = '\\';
     }
 
-    char *pattern = strrchr(path, '\\');
+    char *pattern = strrchr(relative, '\\');
     int directory;
     if (pattern) {
         *pattern++ = '\0';
-        directory = open_file(dos->root, path, O_RDONLY | O_DIRECTORY);
+        directory = open_file(dos->root, relative, O_RDONLY | O_DIRECTORY);
     } else {
-        pattern = path;
+        pattern = relative;
         directory = openat(dos->root, ".", O_RDONLY | O_DIRECTORY);
     }
     if (directory < 0 || strlen(pattern) >= sizeof(dos->pattern)) {
@@ -314,6 +340,19 @@ bool dos_interrupt(Dos *dos, uc_engine *cpu, DosRegs *regs)
     case 0x40:
     case 0x42:
         return dos_file(dos, cpu, regs, function);
+    case 0x47: {
+        unsigned drive = regs->dx & 0xff;
+        if (drive != 0 && drive != 3) {
+            fail(regs, 15);
+            return true;
+        }
+        uint16_t offset;
+        if (uc_reg_read(cpu, UC_X86_REG_SI, &offset) != UC_ERR_OK)
+            return false;
+        const uint8_t root = 0;
+        regs->ax = 0x0100;
+        return uc_mem_write(cpu, linear(regs->ds, offset), &root, sizeof(root)) == UC_ERR_OK;
+    }
     case 0x48:
         if (regs->bx > dos->end - dos->next_segment) {
             regs->bx = dos->end - dos->next_segment;
