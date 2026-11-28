@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "dos.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <string.h>
@@ -15,11 +16,8 @@ static uint32_t linear(uint16_t segment, uint16_t offset)
     return (uint32_t)segment * 16 + offset;
 }
 
-static int open_file(int root, const char *path)
+static int open_file(int root, const char *path, int flags)
 {
-    if (*path == '\0')
-        return -1;
-
     /* Resolve each DOS path component below the extracted game directory. */
     char name[13];
     size_t length = strcspn(path, "\\/");
@@ -40,12 +38,12 @@ static int open_file(int root, const char *path)
         return -1;
 
     if (path[length] == '\0')
-        return openat(root, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+        return openat(root, name, flags | O_NOFOLLOW | O_NONBLOCK, 0666);
 
     int directory = openat(root, name, O_RDONLY | O_NOFOLLOW | O_DIRECTORY);
     if (directory < 0)
         return -1;
-    int file = open_file(directory, path + length + 1);
+    int file = open_file(directory, path + length + 1, flags);
     close(directory);
     return file;
 }
@@ -68,7 +66,7 @@ static bool read_guest_path(uc_engine *cpu, const DosRegs *regs, char path[128])
     return false;
 }
 
-static void dos_open(Dos *dos, uc_engine *cpu, DosRegs *regs)
+static void dos_open(Dos *dos, uc_engine *cpu, DosRegs *regs, bool create)
 {
     unsigned handle = 5;
     while (handle < DOS_FILE_HANDLES && dos->files[handle])
@@ -79,15 +77,22 @@ static void dos_open(Dos *dos, uc_engine *cpu, DosRegs *regs)
     }
 
     char path[128];
-    int file = read_guest_path(cpu, regs, path) ? open_file(dos->root, path) : -1;
+    if (!read_guest_path(cpu, regs, path)) {
+        fail(regs, 3);
+        return;
+    }
+    errno = 0;
+    int flags = create ? O_CREAT | O_RDWR : O_RDONLY;
+    int file = open_file(dos->root, path, flags);
     if (file < 0) {
-        fail(regs, 2);
+        fail(regs, errno == ENOENT ? 2 : 5);
         return;
     }
     struct stat status;
     FILE *stream = NULL;
-    if (fstat(file, &status) == 0 && S_ISREG(status.st_mode))
-        stream = fdopen(file, "rb");
+    if (fstat(file, &status) == 0 && S_ISREG(status.st_mode) &&
+        (!create || (status.st_nlink == 1 && ftruncate(file, 0) == 0)))
+        stream = fdopen(file, create ? "r+b" : "rb");
     if (!stream) {
         close(file);
         fail(regs, 5);
@@ -125,6 +130,16 @@ static bool dos_file(Dos *dos, uc_engine *cpu, DosRegs *regs, unsigned function)
         return true;
     }
 
+    bool writing = function == 0x40;
+    if (writing && regs->cx == 0) {
+        long position = ftell(file);
+        if (position < 0 || fflush(file) != 0 || ftruncate(fileno(file), position) != 0)
+            fail(regs, 5);
+        else
+            regs->ax = 0;
+        return true;
+    }
+
     uint8_t buffer[4096];
     unsigned remaining = regs->cx;
     if (remaining > 0x10000u - regs->dx)
@@ -133,9 +148,16 @@ static bool dos_file(Dos *dos, uc_engine *cpu, DosRegs *regs, unsigned function)
     regs->ax = 0;
     while (remaining) {
         size_t count = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
-        size_t actual = fread(buffer, 1, count, file);
-        if (actual && uc_mem_write(cpu, address, buffer, actual) != UC_ERR_OK)
-            return false;
+        size_t actual;
+        if (writing) {
+            if (uc_mem_read(cpu, address, buffer, count) != UC_ERR_OK)
+                return false;
+            actual = fwrite(buffer, 1, count, file);
+        } else {
+            actual = fread(buffer, 1, count, file);
+            if (actual && uc_mem_write(cpu, address, buffer, actual) != UC_ERR_OK)
+                return false;
+        }
         regs->ax += (uint16_t)actual;
         if (actual < count)
             break;
@@ -211,7 +233,7 @@ static bool dos_find_first(Dos *dos, uc_engine *cpu, DosRegs *regs)
     int directory;
     if (pattern) {
         *pattern++ = '\0';
-        directory = open_file(dos->root, path);
+        directory = open_file(dos->root, path, O_RDONLY | O_DIRECTORY);
     } else {
         pattern = path;
         directory = openat(dos->root, ".", O_RDONLY | O_DIRECTORY);
@@ -270,16 +292,20 @@ bool dos_interrupt(Dos *dos, uc_engine *cpu, DosRegs *regs)
         return true;
     }
     case 0x39:
-        fail(regs, 5); /* The startup probe mounts the archive read-only. */
+        fail(regs, 5);
+        return true;
+    case 0x3c:
+        dos_open(dos, cpu, regs, true);
         return true;
     case 0x3d:
         if ((regs->ax & 3) == 0)
-            dos_open(dos, cpu, regs);
+            dos_open(dos, cpu, regs, false);
         else
             fail(regs, 5);
         return true;
     case 0x3e:
     case 0x3f:
+    case 0x40:
     case 0x42:
         return dos_file(dos, cpu, regs, function);
     case 0x48:
