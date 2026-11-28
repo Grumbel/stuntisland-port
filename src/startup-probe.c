@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "dos.h"
 #include "mz.h"
+#include "video.h"
 
 #include <SDL3/SDL.h>
 #include <unicorn/unicorn.h>
@@ -12,19 +13,174 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <string.h>
 
 enum {
     REAL_MODE_SIZE = 1024 * 1024,
     LOAD_SEGMENT = 0x1000,
     CONVENTIONAL_END = 0xa000,
-    INSTRUCTION_LIMIT = 2000000
+    SNAPSHOT_INSTRUCTION_LIMIT = 150000000
 };
 
 typedef struct {
     Dos dos;
-    bool stopped, mode13;
+    bool stopped, mode13, quit, visible_frame, video_failed;
+    unsigned blocks, dac_write, last_input;
+    uint32_t bios_ticks;
+    uint16_t keys[16];
+    unsigned key_front, key_count;
+    uint64_t started_at;
+    uint64_t last_block;
+    bool retrace, palette_changed, log_interrupts;
+    uint8_t palette[STUNT_PALETTE_BYTES], indices[STUNT_FRAME_BYTES];
+    SDL_Window *window;
+    SDL_Renderer *renderer;
+    StuntVideo video;
+    const char *snapshot;
     uc_err error;
 } Trace;
+
+static bool start_video(Trace *trace, uc_engine *cpu)
+{
+    trace->mode13 = true;
+    if (trace->renderer)
+        return true;
+    int scale = trace->snapshot ? 1 : 2;
+    SDL_WindowFlags flags = trace->snapshot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE;
+    if (!SDL_CreateWindowAndRenderer("Stunt Island", STUNT_WIDTH * scale,
+                                     STUNT_HEIGHT * scale, flags,
+                                     &trace->window, &trace->renderer) ||
+        !stunt_video_init(&trace->video, trace->renderer)) {
+        trace->video_failed = true;
+        return false;
+    }
+    uint8_t blank[STUNT_FRAME_BYTES] = {0};
+    trace->palette_changed = true;
+    trace->error = uc_mem_write(cpu, 0xa0000, blank, sizeof(blank));
+    return trace->error == UC_ERR_OK;
+}
+
+static uint32_t read_port(uc_engine *cpu, uint32_t port, int size, void *user)
+{
+    (void)cpu;
+    (void)size;
+    Trace *trace = user;
+    trace->last_input = port;
+    if (port == 0x3da || port == 0x3ba) {
+        trace->retrace = !trace->retrace;
+        return trace->retrace ? 9 : 0;
+    }
+    return 0;
+}
+
+static void write_port(uc_engine *cpu, uint32_t port, int size, uint32_t value,
+                       void *user)
+{
+    (void)cpu;
+    (void)size;
+    Trace *trace = user;
+    if (port == 0x3c8) {
+        trace->dac_write = (value & 255) * 3;
+    } else if (port == 0x3c9) {
+        trace->palette[trace->dac_write] = value & 63;
+        trace->dac_write = (trace->dac_write + 1) % STUNT_PALETTE_BYTES;
+        trace->palette_changed = true;
+    }
+}
+
+static uint16_t bios_key(SDL_Keycode key)
+{
+    if (key >= SDLK_1 && key <= SDLK_9)
+        return (uint16_t)(((key - SDLK_1 + 2) << 8) | key);
+    switch (key) {
+    case SDLK_0: return 0x0b30;
+    case SDLK_ESCAPE: return 0x011b;
+    case SDLK_BACKSPACE: return 0x0e08;
+    case SDLK_RETURN:
+    case SDLK_KP_ENTER: return 0x1c0d;
+    default: return 0;
+    }
+}
+
+static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void *user)
+{
+    (void)size;
+    Trace *trace = user;
+    trace->last_block = address;
+    if (!trace->mode13 || ++trace->blocks % 2048)
+        return;
+
+    uint32_t ticks = (uint32_t)((SDL_GetTicks() - trace->started_at) * 1193182 /
+                                (65536 * UINT64_C(1000)));
+    if (ticks != trace->bios_ticks) {
+        uint8_t bytes[4] = { (uint8_t)ticks, (uint8_t)(ticks >> 8),
+                             (uint8_t)(ticks >> 16), (uint8_t)(ticks >> 24) };
+        trace->error = uc_mem_write(cpu, 0x46c, bytes, sizeof(bytes));
+        if (trace->error != UC_ERR_OK) {
+            uc_emu_stop(cpu);
+            return;
+        }
+        trace->bios_ticks = ticks;
+    }
+
+    SDL_Event event;
+    bool redraw = false;
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_QUIT) {
+            trace->quit = true;
+            uc_emu_stop(cpu);
+            return;
+        }
+        if (event.type == SDL_EVENT_KEY_DOWN &&
+            trace->key_count < SDL_arraysize(trace->keys)) {
+            uint16_t key = bios_key(event.key.key);
+            if (key) {
+                unsigned back = (trace->key_front + trace->key_count) %
+                                SDL_arraysize(trace->keys);
+                trace->keys[back] = key;
+                ++trace->key_count;
+            }
+        }
+        redraw |= event.type == SDL_EVENT_WINDOW_EXPOSED ||
+                  event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED;
+    }
+
+    uint8_t indices[STUNT_FRAME_BYTES];
+    trace->error = uc_mem_read(cpu, 0xa0000, indices, sizeof(indices));
+    if (trace->error != UC_ERR_OK) {
+        uc_emu_stop(cpu);
+        return;
+    }
+    if (!trace->palette_changed && !redraw &&
+        memcmp(indices, trace->indices, sizeof(indices)) == 0)
+        return;
+
+    if (!stunt_video_set_palette(&trace->video, trace->palette) ||
+        !stunt_video_draw(&trace->video, trace->renderer, indices)) {
+        trace->video_failed = true;
+        uc_emu_stop(cpu);
+        return;
+    }
+    bool visible = false;
+    for (size_t pixel = 0; trace->snapshot && pixel < sizeof(indices) && !visible; ++pixel)
+        visible = (trace->video.colors[indices[pixel]] & 0xffffffu) != 0;
+
+    if (trace->snapshot && visible) {
+        SDL_Surface *surface = SDL_RenderReadPixels(trace->renderer, NULL);
+        if (!surface || !SDL_SaveBMP(surface, trace->snapshot))
+            trace->video_failed = true;
+        SDL_DestroySurface(surface);
+    }
+    if (trace->video_failed || !SDL_RenderPresent(trace->renderer)) {
+        trace->video_failed = true;
+        uc_emu_stop(cpu);
+        return;
+    }
+
+    memcpy(trace->indices, indices, sizeof(indices));
+    trace->palette_changed = false;
+    trace->visible_frame |= visible;
+}
 
 static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
 {
@@ -42,14 +198,53 @@ static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
     trace->error = uc_reg_read_batch(cpu, registers, values, SDL_arraysize(registers));
     bool handled = false;
     if (trace->error == UC_ERR_OK) {
-        printf("INT %02x at %04x:%04x AX=%04x BX=%04x\n",
-               (unsigned)vector, r.cs, (uint16_t)(r.ip - 2), r.ax, r.bx);
+        if (trace->log_interrupts && (vector != 0x16 || (r.ax >> 8) != 1))
+            printf("INT %02x at %04x:%04x AX=%04x BX=%04x DS:DX=%04x:%04x\n",
+                   (unsigned)vector, r.cs, (uint16_t)(r.ip - 2), r.ax, r.bx, r.ds, r.dx);
         switch (vector) {
         case 0x10:
-            trace->mode13 = r.ax == 0x0013;
+            if (r.ax == 0x0013) {
+                handled = start_video(trace, cpu);
+                r.ax = 0x0020;
+            } else if (r.ax == 0x0003) {
+                trace->mode13 = false;
+                handled = true;
+            }
+            break;
+        case 0x16:
+            if ((r.ax >> 8) == 1) {
+                if (trace->key_count) {
+                    r.flags &= ~0x40u;
+                    r.ax = trace->keys[trace->key_front];
+                } else {
+                    r.flags |= 0x40;
+                }
+                handled = true;
+            } else if ((r.ax >> 8) == 0 && trace->key_count) {
+                r.ax = trace->keys[trace->key_front];
+                trace->key_front = (trace->key_front + 1) % SDL_arraysize(trace->keys);
+                --trace->key_count;
+                handled = true;
+            } else if ((r.ax >> 8) == 2) {
+                SDL_Keymod modifiers = SDL_GetModState();
+                r.ax = (r.ax & 0xff00) |
+                       ((modifiers & SDL_KMOD_RSHIFT) ? 1 : 0) |
+                       ((modifiers & SDL_KMOD_LSHIFT) ? 2 : 0) |
+                       ((modifiers & SDL_KMOD_CTRL) ? 4 : 0) |
+                       ((modifiers & SDL_KMOD_ALT) ? 8 : 0);
+                handled = true;
+            }
             break;
         case 0x21:
+            if (r.ax == 0x4c00) {
+                trace->quit = true;
+                trace->error = uc_emu_stop(cpu);
+                return;
+            }
             handled = dos_interrupt(&trace->dos, cpu, &r);
+            break;
+        case 0x2f:
+            handled = r.ax == 0x4300; /* No XMS driver installed. */
             break;
         case 0x33:
             if (r.ax == 0) {
@@ -65,6 +260,9 @@ static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
             }
             break;
         }
+        if (!handled)
+            fprintf(stderr, "Unhandled INT %02x AX=%04x at %04x:%04x\n",
+                    (unsigned)vector, r.ax, r.cs, (uint16_t)(r.ip - 2));
         if (handled) {
             /* Leave CS and IP to Unicorn so it can finish the interrupt hook. */
             registers[6] = UC_X86_REG_EFLAGS;
@@ -80,7 +278,7 @@ static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
         trace->error = stop;
 }
 
-static bool run_to_interrupt(const uint8_t *image, const MzEntry *entry, int root)
+static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const char *snapshot)
 {
     uc_engine *cpu = NULL;
     uc_err error = uc_open(UC_ARCH_X86, UC_MODE_16, &cpu);
@@ -92,6 +290,7 @@ static bool run_to_interrupt(const uint8_t *image, const MzEntry *entry, int roo
     uint64_t image_address = LOAD_SEGMENT * 16;
     uint64_t psp_address = (uint64_t)entry->psp * 16;
     uint64_t start = (uint64_t)entry->cs * 16 + entry->ip;
+    const uint8_t crtc_base[] = { 0xd4, 0x03 };
     uint8_t psp[256] = { 0xcd, 0x20, CONVENTIONAL_END & 0xff, CONVENTIONAL_END >> 8 };
     psp[0x81] = '\r';
 
@@ -104,14 +303,21 @@ static bool run_to_interrupt(const uint8_t *image, const MzEntry *entry, int roo
         (void *)&entry->cs, (void *)&entry->ip, (void *)&entry->ss, (void *)&entry->sp,
         (void *)&entry->psp, (void *)&entry->psp, &flags
     };
-    Trace trace = { .dos = {
-        .root = root, .psp = entry->psp, .end = CONVENTIONAL_END,
-        .next_segment = CONVENTIONAL_END, .drive = 2,
-        .dta = (uint32_t)psp_address + 0x80
-    } };
-    uc_hook hook;
+    Trace trace = {
+        .snapshot = snapshot,
+        .started_at = SDL_GetTicks(),
+        .log_interrupts = getenv("STUNT_TRACE") != NULL,
+        .dos = {
+            .root = root, .psp = entry->psp, .end = CONVENTIONAL_END,
+            .next_segment = CONVENTIONAL_END, .drive = 2,
+            .dta = (uint32_t)psp_address + 0x80
+        }
+    };
+    uc_hook interrupt_hook, input_hook, output_hook, block_hook;
 
     error = uc_mem_map(cpu, 0, REAL_MODE_SIZE, UC_PROT_ALL);
+    if (error == UC_ERR_OK)
+        error = uc_mem_write(cpu, 0x463, crtc_base, sizeof(crtc_base));
     if (error == UC_ERR_OK)
         error = uc_mem_write(cpu, psp_address, psp, sizeof(psp));
     if (error == UC_ERR_OK)
@@ -119,9 +325,18 @@ static bool run_to_interrupt(const uint8_t *image, const MzEntry *entry, int roo
     if (error == UC_ERR_OK)
         error = uc_reg_write_batch(cpu, registers, values, SDL_arraysize(registers));
     if (error == UC_ERR_OK)
-        error = uc_hook_add(cpu, &hook, UC_HOOK_INTR, trace_interrupt, &trace, 1, 0);
+        error = uc_hook_add(cpu, &interrupt_hook, UC_HOOK_INTR, trace_interrupt, &trace, 1, 0);
     if (error == UC_ERR_OK)
-        error = uc_emu_start(cpu, start, REAL_MODE_SIZE, 1000000, INSTRUCTION_LIMIT);
+        error = uc_hook_add(cpu, &input_hook, UC_HOOK_INSN, read_port, &trace, 1, 0,
+                            UC_X86_INS_IN);
+    if (error == UC_ERR_OK)
+        error = uc_hook_add(cpu, &output_hook, UC_HOOK_INSN, write_port, &trace, 1, 0,
+                            UC_X86_INS_OUT);
+    if (error == UC_ERR_OK)
+        error = uc_hook_add(cpu, &block_hook, UC_HOOK_BLOCK, present_frame, &trace, 1, 0);
+    if (error == UC_ERR_OK)
+        error = uc_emu_start(cpu, start, REAL_MODE_SIZE, snapshot ? 5000000 : 0,
+                             snapshot ? SNAPSHOT_INSTRUCTION_LIMIT : 0);
     if (error == UC_ERR_OK)
         error = trace.error;
     dos_close_files(&trace.dos);
@@ -129,18 +344,23 @@ static bool run_to_interrupt(const uint8_t *image, const MzEntry *entry, int roo
 
     if (error != UC_ERR_OK)
         fprintf(stderr, "Unicorn: %s\n", uc_strerror(error));
-    else if (!trace.stopped)
-        fprintf(stderr, "Guest reached the execution limit before video initialization\n");
-    else if (!trace.mode13)
-        fprintf(stderr, "Stopped at an unimplemented interrupt before video initialization\n");
+    else if (trace.video_failed)
+        fprintf(stderr, "SDL3: %s\n", SDL_GetError());
+    else if (!trace.stopped && !trace.quit && !(snapshot && trace.visible_frame))
+        fprintf(stderr, "Guest reached the execution limit at linear %05llx, last input port %04x\n",
+                (unsigned long long)trace.last_block, trace.last_input);
 
-    return error == UC_ERR_OK && trace.mode13;
+    stunt_video_destroy(&trace.video);
+    SDL_DestroyRenderer(trace.renderer);
+    SDL_DestroyWindow(trace.window);
+    return error == UC_ERR_OK && !trace.video_failed && !trace.stopped &&
+           (trace.quit || (snapshot && trace.visible_frame));
 }
 
 int main(int argc, char **argv)
 {
-    if (argc != 2) {
-        fprintf(stderr, "Usage: %s STUNT.EXE\n", argv[0]);
+    if (argc != 2 && argc != 3) {
+        fprintf(stderr, "Usage: %s STUNT.EXE [OUTPUT.bmp]\n", argv[0]);
         return 2;
     }
 
@@ -175,7 +395,12 @@ int main(int argc, char **argv)
         if (root < 0) {
             perror("Game directory");
         } else {
-            ok = run_to_interrupt(image, &entry, root);
+            if (SDL_Init(SDL_INIT_VIDEO)) {
+                ok = run_game(image, &entry, root, argc == 3 ? argv[2] : NULL);
+                SDL_Quit();
+            } else {
+                fprintf(stderr, "SDL3: %s\n", SDL_GetError());
+            }
             close(root);
         }
     }

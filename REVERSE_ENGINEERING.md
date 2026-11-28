@@ -149,23 +149,34 @@ Both the intro countdown and a 3D intro frame matched pixel-for-pixel.
 This verifies the SDL3 presentation path in isolation. The executable
 host still needs to supply framebuffer and DAC writes at runtime.
 
-## Native executable startup probe
+## SDL3 startup host
 
-The native loader reads the LZEXE 0.91 MZ file directly and applies the
-relocations at segment `1000h`. Unicorn executes the original 16-bit
-instructions with a minimal PSP and a read-only view of the extracted
-game directory. The probe has an instruction budget and a one-second
-execution limit.
+From the repository root, run the original executable from an extracted
+copy of the archive.
 
 ```sh
-nix run .#startup-probe -- /path/to/StuntIsl/STUNT.EXE
+nix run .#stunt-sdl3 -- /path/to/StuntIsl/STUNT.EXE
+```
+
+The host loads and relocates the LZEXE 0.91 image at segment `1000h`.
+Unicorn executes the original 16-bit code. Linux handles early DOS
+memory and read-only file services, including resource searches. SDL3
+presents the guest's mode 13h framebuffer and VGA DAC writes.
+
+The original executable displays the Disney Intro Reel countdown.
+Press Escape to reach the island menu and the original manual question.
+The host still lacks the guest timer interrupt, so the intro does not
+advance automatically. Audio output and gameplay are outside this
+startup check.
+
+Set `STUNT_TRACE=1` to log software interrupts. For a bounded headless
+smoke test, supply a BMP path to capture the last visible frame.
+
+```sh
+SDL_VIDEODRIVER=dummy nix run .#stunt-sdl3 -- \
+  /path/to/StuntIsl/STUNT.EXE startup.bmp
 ```
 
 The archive's executable produces 248,460 relocated bytes and 248
-relocations. It reaches `INT 21h` at `1000:61f3`, with `AH=4Ah` and
-`BX=3D39h`, confirming the startup memory resize in the static map.
-The host services the memory resize, allocation, read-only file
-operations, and the other startup calls needed to reach `INT 10h` at
-`1000:e6ce` with `AX=0013h`. The probe stops at this mode switch.
-Resource enumeration, later BIOS and hardware accesses, and live
-framebuffer presentation are still pending.
+relocations. It reaches `INT 21h` at `1000:61f3` with `AH=4Ah` and
+`BX=3D39h`, then `INT 10h` at `1000:e6ce` with `AX=0013h`.

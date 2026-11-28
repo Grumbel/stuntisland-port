@@ -67,7 +67,7 @@
           };
           frame-viewer = mkNative "stunt-frame-viewer" "frame-viewer.c video.c"
             [ pkgs.sdl3 ] "sdl3";
-          startup-probe = mkNative "stunt-startup-probe" "startup-probe.c mz.c dos.c"
+          stunt-sdl3 = mkNative "stunt-sdl3" "startup-probe.c mz.c dos.c video.c"
             [ pkgs.sdl3 pkgs.unicorn ] "sdl3 unicorn";
           capture-reference = pkgs.stdenv.mkDerivation {
             pname = "stunt-island-reference-capture";
@@ -90,10 +90,11 @@
             '';
           };
         in {
-          inherit stunt playone makeone capture-reference frame-viewer startup-probe;
+          inherit stunt playone makeone capture-reference frame-viewer stunt-sdl3;
+          startup-probe = stunt-sdl3;
           default = pkgs.symlinkJoin {
             name = "stunt-island-reference";
-            paths = [ stunt playone makeone capture-reference frame-viewer startup-probe ];
+            paths = [ stunt playone makeone capture-reference frame-viewer stunt-sdl3 ];
             meta.mainProgram = "stunt";
           };
         });
@@ -106,13 +107,15 @@
               program = nixpkgs.lib.getExe self.packages.${system}.${name};
               meta.description = "Run ${name} from the original DOS release";
             });
+          native = {
+            type = "app";
+            program = nixpkgs.lib.getExe self.packages.${system}.stunt-sdl3;
+            meta.description = "Run the original executable with the SDL3 startup host";
+          };
         in packages // {
           default = packages.stunt;
-          startup-probe = {
-            type = "app";
-            program = nixpkgs.lib.getExe self.packages.${system}.startup-probe;
-            meta.description = "Trace the original executable through video initialization";
-          };
+          stunt-sdl3 = native;
+          startup-probe = native;
           frame-viewer = {
             type = "app";
             program = nixpkgs.lib.getExe self.packages.${system}.frame-viewer;

@@ -4,6 +4,7 @@
 #include "dos.h"
 
 #include <fcntl.h>
+#include <fnmatch.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -163,6 +164,76 @@ static bool dos_vector(uc_engine *cpu, DosRegs *regs, unsigned function)
     return true;
 }
 
+static bool dos_find_next(Dos *dos, uc_engine *cpu, DosRegs *regs)
+{
+    struct dirent *item;
+    while (dos->search && (item = readdir(dos->search))) {
+        const char *name = item->d_name;
+        if (*name == '.' || strlen(name) > 12 || fnmatch(dos->pattern, name, 0))
+            continue;
+
+        struct stat status;
+        if (fstatat(dirfd(dos->search), name, &status, AT_SYMLINK_NOFOLLOW) != 0)
+            continue;
+        bool directory = S_ISDIR(status.st_mode);
+        if (directory ? !(dos->search_attributes & 0x10) : !S_ISREG(status.st_mode))
+            continue;
+
+        uint8_t result[43] = {0};
+        result[21] = directory ? 0x10 : 0x20;
+        uint32_t size = (uint32_t)status.st_size;
+        for (unsigned byte = 0; byte < 4; ++byte)
+            result[26 + byte] = (uint8_t)(size >> (8 * byte));
+        memcpy(result + 30, name, strlen(name) + 1);
+        return uc_mem_write(cpu, dos->dta, result, sizeof(result)) == UC_ERR_OK;
+    }
+
+    fail(regs, 18);
+    return true;
+}
+
+static bool dos_find_first(Dos *dos, uc_engine *cpu, DosRegs *regs)
+{
+    if (dos->search) {
+        closedir(dos->search);
+        dos->search = NULL;
+    }
+
+    char path[128];
+    if (!read_guest_path(cpu, regs, path))
+        return false;
+    for (char *character = path; *character; ++character) {
+        if (*character >= 'a' && *character <= 'z')
+            *character -= 'a' - 'A';
+    }
+
+    char *pattern = strrchr(path, '\\');
+    int directory;
+    if (pattern) {
+        *pattern++ = '\0';
+        directory = open_file(dos->root, path);
+    } else {
+        pattern = path;
+        directory = openat(dos->root, ".", O_RDONLY | O_DIRECTORY);
+    }
+    if (directory < 0 || strlen(pattern) >= sizeof(dos->pattern)) {
+        if (directory >= 0)
+            close(directory);
+        fail(regs, 18);
+        return true;
+    }
+
+    dos->search = fdopendir(directory);
+    if (!dos->search) {
+        close(directory);
+        fail(regs, 18);
+        return true;
+    }
+    strcpy(dos->pattern, !strcmp(pattern, "*.*") ? "*" : pattern);
+    dos->search_attributes = regs->cx;
+    return dos_find_next(dos, cpu, regs);
+}
+
 bool dos_interrupt(Dos *dos, uc_engine *cpu, DosRegs *regs)
 {
     unsigned function = regs->ax >> 8;
@@ -227,22 +298,10 @@ bool dos_interrupt(Dos *dos, uc_engine *cpu, DosRegs *regs)
             dos->next_segment = (uint16_t)(dos->psp + regs->bx);
         }
         return true;
-    case 0x4e: {
-        char path[128];
-        if (!read_guest_path(cpu, regs, path) || strcmp(path, "pilots"))
-            return false;
-        struct stat status;
-        if (!(regs->cx & 0x10) ||
-            fstatat(dos->root, "PILOTS", &status, AT_SYMLINK_NOFOLLOW) != 0 ||
-            !S_ISDIR(status.st_mode)) {
-            fail(regs, 18);
-            return true;
-        }
-        uint8_t result[43] = {0};
-        result[21] = 0x10;
-        memcpy(result + 30, "PILOTS", sizeof("PILOTS"));
-        return uc_mem_write(cpu, dos->dta, result, sizeof(result)) == UC_ERR_OK;
-    }
+    case 0x4e:
+        return dos_find_first(dos, cpu, regs);
+    case 0x4f:
+        return dos_find_next(dos, cpu, regs);
     case 0x58:
         switch (regs->ax & 0xff) {
         case 0: regs->ax = dos->strategy; return true;
@@ -258,6 +317,8 @@ bool dos_interrupt(Dos *dos, uc_engine *cpu, DosRegs *regs)
 
 void dos_close_files(Dos *dos)
 {
+    if (dos->search)
+        closedir(dos->search);
     for (size_t i = 0; i < DOS_FILE_HANDLES; ++i) {
         if (dos->files[i])
             fclose(dos->files[i]);

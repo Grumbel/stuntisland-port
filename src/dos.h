@@ -3,6 +3,7 @@
 #ifndef STUNT_DOS_H
 #define STUNT_DOS_H
 
+#include <dirent.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -20,6 +21,9 @@ typedef struct {
     uint16_t psp, end, next_segment, strategy, umb;
     uint8_t drive;
     uint32_t dta;
+    DIR *search;
+    char pattern[13];
+    uint16_t search_attributes;
     FILE *files[DOS_FILE_HANDLES];
 } Dos;
 
