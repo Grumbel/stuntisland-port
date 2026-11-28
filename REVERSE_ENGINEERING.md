@@ -167,7 +167,11 @@ presents the guest's mode 13h framebuffer and VGA DAC writes.
 The original executable displays the Disney Intro Reel countdown and
 plays the intro after it expires. Press Escape during the countdown to
 reach the island menu. The original release asks the manual question
-there. SDL3 mouse motion and buttons drive the game's DOS mouse input.
+there. Press F12 to capture or release the mouse. The window title
+shows the current shortcut action. Switching to another window releases
+capture. The game uses relative mouse motion to move its own cursor,
+including in menus.
+
 The host delivers PIT interrupts and plays 8-bit mono Sound Blaster PCM
 through SDL3 using port `220h`, IRQ 7, and DMA channel 1. MIDI music
 output is still pending.

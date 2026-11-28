@@ -50,6 +50,23 @@ typedef struct {
     uc_err error;
 } Trace;
 
+static const char mouse_released_title[] = "Stunt Island [F12 to capture mouse]";
+
+static void set_mouse_capture(Trace *trace, bool capture)
+{
+    trace->mouse_buttons = trace->mouse_clicks = 0;
+    trace->mouse_dx = trace->mouse_dy = 0;
+    SDL_zeroa(trace->mouse_presses);
+    SDL_zeroa(trace->mouse_releases);
+
+    if (!SDL_SetWindowRelativeMouseMode(trace->window, capture)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "Mouse capture: %s", SDL_GetError());
+        return;
+    }
+    SDL_SetWindowTitle(trace->window, capture ?
+                       "Stunt Island [F12 to release mouse]" : mouse_released_title);
+}
+
 static bool start_video(Trace *trace, uc_engine *cpu)
 {
     trace->mode13 = true;
@@ -57,15 +74,13 @@ static bool start_video(Trace *trace, uc_engine *cpu)
         return true;
     int scale = trace->snapshot ? 1 : 2;
     SDL_WindowFlags flags = trace->snapshot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE;
-    if (!SDL_CreateWindowAndRenderer("Stunt Island", STUNT_WIDTH * scale,
+    if (!SDL_CreateWindowAndRenderer(mouse_released_title, STUNT_WIDTH * scale,
                                      STUNT_HEIGHT * scale, flags,
                                      &trace->window, &trace->renderer) ||
         !stunt_video_init(&trace->video, trace->renderer)) {
         trace->video_failed = true;
         return false;
     }
-    if (!trace->snapshot)
-        SDL_HideCursor();
     uint8_t blank[STUNT_FRAME_BYTES] = {0};
     trace->palette_changed = true;
     trace->error = uc_mem_write(cpu, 0xa0000, blank, sizeof(blank));
@@ -251,6 +266,11 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
             uc_emu_stop(cpu);
             return;
         }
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F12) {
+            if (!trace->snapshot && !event.key.repeat)
+                set_mouse_capture(trace, !SDL_GetWindowRelativeMouseMode(trace->window));
+            continue;
+        }
         if (event.type == SDL_EVENT_KEY_DOWN &&
             trace->key_count < SDL_arraysize(trace->keys)) {
             uint16_t key = bios_key(event.key.key);
@@ -261,12 +281,14 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
                 ++trace->key_count;
             }
         }
-        if (event.type == SDL_EVENT_MOUSE_MOTION ||
-            event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
-            event.type == SDL_EVENT_MOUSE_BUTTON_UP)
+        if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST && !trace->snapshot) {
+            set_mouse_capture(trace, false);
+        } else if ((event.type == SDL_EVENT_MOUSE_MOTION ||
+                    event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                    event.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+                   SDL_GetWindowRelativeMouseMode(trace->window)) {
             mouse_event(trace, &event);
-        else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST)
-            trace->mouse_buttons = trace->mouse_clicks = 0;
+        }
         redraw |= event.type == SDL_EVENT_WINDOW_EXPOSED ||
                   event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED;
     }
