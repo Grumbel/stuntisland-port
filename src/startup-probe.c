@@ -29,6 +29,9 @@ typedef struct {
     uint32_t bios_ticks;
     uint16_t keys[16];
     unsigned key_front, key_count;
+    uint16_t mouse_buttons, mouse_clicks;
+    float mouse_dx, mouse_dy, mouse_x, mouse_y;
+    uint16_t mouse_presses[3], mouse_releases[3];
     uint64_t started_at;
     uint64_t pit_period, pit_deadline;
     uint8_t pit_low;
@@ -60,6 +63,8 @@ static bool start_video(Trace *trace, uc_engine *cpu)
         trace->video_failed = true;
         return false;
     }
+    if (!trace->snapshot)
+        SDL_HideCursor();
     uint8_t blank[STUNT_FRAME_BYTES] = {0};
     trace->palette_changed = true;
     trace->error = uc_mem_write(cpu, 0xa0000, blank, sizeof(blank));
@@ -142,6 +147,75 @@ static uint16_t bios_key(SDL_Keycode key)
     }
 }
 
+static void mouse_event(Trace *trace, SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_MOUSE_MOTION) {
+        if (!SDL_ConvertEventToRenderCoordinates(trace->renderer, event))
+            return;
+        trace->mouse_dx += event->motion.xrel;
+        trace->mouse_dy += event->motion.yrel;
+        trace->mouse_x = SDL_clamp(event->motion.x, 0, STUNT_WIDTH - 1);
+        trace->mouse_y = SDL_clamp(event->motion.y, 0, STUNT_HEIGHT - 1);
+        return;
+    }
+
+    unsigned button;
+    switch (event->button.button) {
+    case SDL_BUTTON_LEFT: button = 0; break;
+    case SDL_BUTTON_RIGHT: button = 1; break;
+    case SDL_BUTTON_MIDDLE: button = 2; break;
+    default: return;
+    }
+    uint16_t mask = (uint16_t)(1u << button);
+    if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        trace->mouse_buttons |= mask;
+        trace->mouse_clicks |= mask;
+        ++trace->mouse_presses[button];
+    } else {
+        trace->mouse_buttons &= (uint16_t)~mask;
+        ++trace->mouse_releases[button];
+    }
+}
+
+static bool mouse_interrupt(Trace *trace, DosRegs *r)
+{
+    switch (r->ax) {
+    case 0:
+        r->ax = 0xffff;
+        r->bx = 3;
+        return true;
+    case 3:
+        r->bx = trace->mouse_buttons;
+        break;
+    case 5:
+    case 6: {
+        unsigned button = r->bx;
+        unsigned function = r->ax;
+        r->ax = trace->mouse_buttons | trace->mouse_clicks;
+        trace->mouse_clicks = 0;
+        uint16_t *counts = function == 5 ? trace->mouse_presses : trace->mouse_releases;
+        r->bx = button < 3 ? counts[button] : 0;
+        if (button < 3)
+            counts[button] = 0;
+        break;
+    }
+    case 0x0b: {
+        int x = (int)SDL_clamp(trace->mouse_dx, INT16_MIN, INT16_MAX);
+        int y = (int)SDL_clamp(trace->mouse_dy, INT16_MIN, INT16_MAX);
+        r->cx = (uint16_t)x;
+        r->dx = (uint16_t)y;
+        trace->mouse_dx -= (float)x;
+        trace->mouse_dy -= (float)y;
+        return true;
+    }
+    default:
+        return false;
+    }
+    r->cx = (uint16_t)trace->mouse_x * 2;
+    r->dx = (uint16_t)trace->mouse_y;
+    return true;
+}
+
 static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void *user)
 {
     (void)size;
@@ -200,6 +274,12 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
                 ++trace->key_count;
             }
         }
+        if (event.type == SDL_EVENT_MOUSE_MOTION ||
+            event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+            event.type == SDL_EVENT_MOUSE_BUTTON_UP)
+            mouse_event(trace, &event);
+        else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+            trace->mouse_buttons = trace->mouse_clicks = 0;
         redraw |= event.type == SDL_EVENT_WINDOW_EXPOSED ||
                   event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED;
     }
@@ -306,14 +386,7 @@ static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
             handled = r.ax == 0x4300; /* No XMS driver installed. */
             break;
         case 0x33:
-            if (r.ax == 0) {
-                r.ax = 0xffff;
-                r.bx = 2;
-                handled = true;
-            } else if (r.ax == 6 || r.ax == 0x0b) {
-                r.ax = r.bx = r.cx = r.dx = 0;
-                handled = true;
-            }
+            handled = mouse_interrupt(trace, &r);
             break;
         case 0x67:
             if (r.ax == 0x4300) {
@@ -403,6 +476,8 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root, const
     Trace trace = {
         .snapshot = snapshot,
         .dsp_rate = 11025,
+        .mouse_x = STUNT_WIDTH / 2,
+        .mouse_y = STUNT_HEIGHT / 2,
         .started_at = SDL_GetTicks(),
         .log_interrupts = getenv("STUNT_TRACE") != NULL,
         .dos = {
