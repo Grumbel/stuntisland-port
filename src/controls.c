@@ -1,19 +1,12 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 
 #include "controls.h"
+#include "signature.h"
 
 #include <string.h>
 
-/* Byte signatures; -1 matches any byte. The offsets in the comments are
-   image offsets in the original release (segment 1000h). */
-typedef struct {
-    const short *bytes;
-    size_t count;
-} Signature;
-
-#define SIGNATURE(...) { (const short[]){ __VA_ARGS__ }, \
-                         sizeof((const short[]){ __VA_ARGS__ }) / sizeof(short) }
-#define ANY -1
+/* The offsets in the comments are image offsets in the original release
+   (segment 1000h). */
 
 /* 070e: INT 8 hook. Loads the data segment and calls the joystick sampler. */
 static const Signature timer_hook = SIGNATURE(
@@ -46,32 +39,6 @@ static const Signature flight = SIGNATURE(
     0x80, 0x3e, ANY, ANY, 0x00, 0x74, 0x08, 0xc1, 0xf8, 0x06, 0xa3, ANY, ANY,
     0xeb, 0x09, 0xc7, 0x06, ANY, ANY, 0x00, 0x00, 0xa3, ANY, ANY);
 
-static bool matches(const uint8_t *image, size_t size, size_t offset, const Signature *signature)
-{
-    if (offset > size || size - offset < signature->count)
-        return false;
-    for (size_t index = 0; index < signature->count; ++index) {
-        if (signature->bytes[index] != ANY && image[offset + index] != signature->bytes[index])
-            return false;
-    }
-    return true;
-}
-
-static bool find_unique(const uint8_t *image, size_t size, const Signature *signature,
-                        size_t *found)
-{
-    bool seen = false;
-    for (size_t offset = 0; offset + signature->count <= size; ++offset) {
-        if (matches(image, size, offset, signature)) {
-            if (seen)
-                return false;
-            *found = offset;
-            seen = true;
-        }
-    }
-    return seen;
-}
-
 static uint16_t word(const uint8_t *image, size_t offset)
 {
     return (uint16_t)(image[offset] | (image[offset + 1] << 8));
@@ -102,16 +69,16 @@ bool controls_patch(uint8_t *image, size_t size, Controls *controls)
         size = 0x10000;
 
     size_t hook, cave, input;
-    if (!find_unique(image, size, &timer_hook, &hook) ||
-        !find_unique(image, size, &calibration, &cave) ||
-        !find_unique(image, size, &flight, &input))
+    if (!signature_find_unique(image, size, &timer_hook, &hook) ||
+        !signature_find_unique(image, size, &calibration, &cave) ||
+        !signature_find_unique(image, size, &flight, &input))
         return false;
     size_t sample = near_target(image, hook + 7);
-    if (!matches(image, size, sample, &sampler))
+    if (!signature_matches(image, size, sample, &sampler))
         return false;
     size_t read = near_target(image, sample);
     size_t convert = near_target(image, sample + 16);
-    if (!matches(image, size, convert, &converter))
+    if (!signature_matches(image, size, convert, &converter))
         return false;
     uint16_t x_table = word(image, convert + 3);
     size_t scale = near_target(image, convert + 5);

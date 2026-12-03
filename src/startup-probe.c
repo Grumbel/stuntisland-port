@@ -5,6 +5,7 @@
 #include "dos.h"
 #include "mz.h"
 #include "midi.h"
+#include "render.h"
 #include "sound.h"
 #include "video.h"
 
@@ -38,6 +39,7 @@ typedef struct {
     unsigned key_front, key_count;
     SDL_Gamepad *gamepad;
     Controls controls;
+    Render render;
     unsigned joystick_reads, joystick_axis[4];
     uint64_t joystick_at, throttle_at;
     uint16_t throttle;
@@ -57,7 +59,8 @@ typedef struct {
     MidiOutput *midi_output;
     uint64_t sound_resume;
     uint64_t last_block;
-    bool retrace, palette_changed, log_interrupts;
+    bool retrace, palette_changed, redraw, log_interrupts;
+    uint64_t next_present;
     uint8_t palette[STUNT_PALETTE_BYTES], indices[STUNT_FRAME_BYTES];
     SDL_Window *window;
     SDL_Renderer *renderer;
@@ -440,6 +443,8 @@ static bool mouse_interrupt(Trace *trace, DosRegs *r)
     return true;
 }
 
+static void show_frame(Trace *trace, uc_engine *cpu);
+
 static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void *user)
 {
     (void)size;
@@ -492,7 +497,6 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
 
     stunt_midi_update(&trace->midi, &trace->midi_output);
     SDL_Event event;
-    bool redraw = false;
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
             trace->quit = true;
@@ -547,17 +551,38 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
                    SDL_GetWindowRelativeMouseMode(trace->window)) {
             mouse_event(trace, &event);
         }
-        redraw |= event.type == SDL_EVENT_WINDOW_EXPOSED ||
-                  event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED;
+        trace->redraw |= event.type == SDL_EVENT_WINDOW_EXPOSED ||
+                         event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED;
     }
 
+    /* Each flip presents its frame. Poll VGA memory for everything else, such
+     * as the mouse cursor and screens drawn without a flip, at most at the VGA
+     * refresh rate: each present blocks the guest for a time that grows with
+     * the window size. */
+    if (SDL_GetTicksNS() >= trace->next_present)
+        show_frame(trace, cpu);
+}
+
+/* Runs on the flip's final ret, when VGA memory holds the finished frame. */
+static void flip_done(uc_engine *cpu, uint64_t address, uint32_t size, void *user)
+{
+    (void)address;
+    (void)size;
+    Trace *trace = user;
+    if (trace->mode13 && trace->renderer)
+        show_frame(trace, cpu);
+}
+
+static void show_frame(Trace *trace, uc_engine *cpu)
+{
+    trace->next_present = SDL_GetTicksNS() + SDL_NS_PER_SECOND / 70;
     uint8_t indices[STUNT_FRAME_BYTES];
     trace->error = uc_mem_read(cpu, 0xa0000, indices, sizeof(indices));
     if (trace->error != UC_ERR_OK) {
         uc_emu_stop(cpu);
         return;
     }
-    if (!trace->palette_changed && !redraw &&
+    if (!trace->palette_changed && !trace->redraw &&
         memcmp(indices, trace->indices, sizeof(indices)) == 0)
         return;
 
@@ -587,6 +612,7 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
 
     memcpy(trace->indices, indices, sizeof(indices));
     trace->palette_changed = false;
+    trace->redraw = false;
     trace->visible_frame |= visible;
 }
 
@@ -919,7 +945,9 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
             fprintf(stderr, "stunt-sdl3: no matching joystick routines; rudder and throttle are unavailable\n");
         trace.dos.gamepad_throttle = trace.controls.active;
     }
-    uc_hook interrupt_hook, input_hook, output_hook, block_hook;
+    if (!render_find(image, entry->image_size, (uint32_t)image_address, &trace.render))
+        fprintf(stderr, "stunt-sdl3: no matching flip routine; frames are polled from VGA memory\n");
+    uc_hook interrupt_hook, input_hook, output_hook, block_hook, flip_hook;
 
     error = uc_mem_map(cpu, 0, REAL_MODE_SIZE, UC_PROT_ALL);
     if (error == UC_ERR_OK)
@@ -944,6 +972,9 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
                             UC_X86_INS_OUT);
     if (error == UC_ERR_OK)
         error = uc_hook_add(cpu, &block_hook, UC_HOOK_BLOCK, present_frame, &trace, 1, 0);
+    if (error == UC_ERR_OK && trace.render.active)
+        error = uc_hook_add(cpu, &flip_hook, UC_HOOK_CODE, flip_done, &trace,
+                            trace.render.flip_return, trace.render.flip_return);
     uint64_t deadline = SDL_GetTicksNS() + UINT64_C(5000000000);
     QuickSlot *slot = NULL;
     while (error == UC_ERR_OK) {

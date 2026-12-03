@@ -58,7 +58,7 @@ by their instructions.
 | Ghidra address | Observed behavior |
 | --- | --- |
 | `1000:e6cb` | Sets `AX=0013h` and invokes BIOS video interrupt `10h`. |
-| `1000:e6e1` | Swaps two buffer pointers, compares 64,000 bytes, and copies changed runs to VGA segment `A000h`. |
+| `1000:e6e1` | Swaps two buffer pointers, compares 64,000 bytes, and copies changed runs to VGA segment `A000h`. See [Video pipeline](#video-pipeline). |
 | `1000:eec5` | Selects DAC index zero via port `3C8h`, waits on retrace via `3DAh`, and streams palette bytes to `3C9h`. |
 | `1000:a189` | Checks two state words and uses a table of indirect callbacks when either is active. Callback roles still need confirmation. |
 
@@ -122,6 +122,117 @@ nix run .#makeone -- "$run/StuntIsl"
 `./StuntIsl` when no directory is given. Arguments after the directory
 are passed to the DOS executable as simple DOS tokens. Use a persistent
 extraction directory to keep changes made by the game or film tools.
+
+## Video pipeline
+
+Addresses are from the original release. They come from static
+disassembly and runtime probes of the 3D intro in the SDL3 host. The
+probes counted driver calls, histogrammed writes to the draw buffers
+by code address, and profiled basic blocks.
+
+### Buffers and frame boundary
+
+The game draws into two 64,000-byte RAM buffers, never into VGA
+memory. `2486:9218` holds the segment of the draw buffer and
+`2486:921a` holds the segment of the last presented frame. The
+initialization routine `1000:e685` allocates both and fills the row
+table at `2486:c86a` with `y × 320`.
+
+The flip `1000:e6e1` is the only frame boundary. It swaps the two
+segments, compares the finished frame with the previous one, and
+copies only the differing word runs to `A000h`. It then copies the
+dirty rectangles listed at `2486:c2d0` (count at `2486:2e20`) from the
+new front buffer into the new back buffer and sets `2486:91cd`. The
+game calls the flip from `1000:3ba5`, `3e22`, `4cc8`, and `8787`.
+
+The game never waits for vertical retrace before a flip. The only
+`3DAh` poll in the executable is in the palette upload. The game
+therefore runs unthrottled. Under the SDL3 host the intro countdown
+flips about 85 times per second and the 3D intro about 35 times per
+second.
+
+### Graphics driver table
+
+All 2D drawing goes through a table of 17 near pointers. Its template
+is at `2486:50a6`. The routine at `1000:9dd0` copies it to
+`2486:918f` and calls slot 0. Callers then use `call [918f + 2n]`.
+Replacing a slot in the active table, or hooking its target, gives a
+complete view of that operation.
+
+| Slot | Active pointer | Target | Role | Calls in 60 s of intro |
+| --- | --- | --- | --- | --- |
+| 0 | `918f` | `e685` | Allocate and clear buffers, build row table, set mode 13h | 1 |
+| 1 | `9191` | `e6e1` | Flip (see above) | 3,769 |
+| 2 | `9193` | `e866` | Bresenham line from (AX,BX) to (CX,DX), color AL | 140,634 |
+| 3 | `9195` | `e8c6` | Flat polygon fill from a span-list chain at DS:SI, color CL | 273,104 |
+| 4 | `9197` | `e8b6` | Pixel at (AX,BX), color CL | 4,403 |
+| 5 | `9199` | `ec0b` | Not observed | 0 |
+| 6 | `919b` | `ed18` | Mouse cursor: restore the old area from the front buffer, draw a 16×16 masked cursor directly into `A000h` | 1 |
+| 7 | `919d` | `ee36` | Direct `A000h` helper | 1 |
+| 8 | `919f` | `ee62` | Direct `A000h` helper | 1 |
+| 9 | `91a1` | `eec5` | Palette upload: waits on `3DAh`, writes DAC through `3C8h` and `3C9h` | 37 |
+| 10 | `91a3` | `ecc8` | Not observed | 0 |
+| 11 | `91a5` | `eee4` | Not observed | 0 |
+| 12 | `91a7` | `ef42` | Not observed | 0 |
+| 13 | `91a9` | `e772` | 8×8 font glyph | 9,272 |
+| 14 | `91ab` | `ef83` | Not observed | 0 |
+| 15 | `91ad` | `f107` | Convert a resource palette from 8-bit to 6-bit and upload it through slot 9 | 0 |
+| 16 | `91af` | `f13b` | Scaled transparent bitmap; color 0 is transparent (inner loop `f23d`–`f31a`) | 74 |
+
+The span list used by slot 3 has this layout: `+4` first row, `+6` last
+row, `+8` pointer to the next list (zero ends the chain), and then one
+`(x_left, x_right)` word pair per row. The fill clips X to the
+range at `2486:91e2`–`91e4`.
+
+Two far span fillers live outside the table. `1000:e930` fills
+Gouraud-shaded spans with an 8.8 fixed-point color ramp. It takes an
+unrolled path selected by `2486:2fed`. `1000:eb3a` is a second
+interpolated filler. Neither appears in the table.
+
+Only the driver writes to the draw buffers. During the intro, every
+write the probe saw came from `1000:e7ae`–`f290`. 27% of executed
+guest code was the span fill at `e900`–`e9ff`, and 8% was the flip
+comparison.
+
+### 3D pipeline
+
+The renderer is split across two segments. A basic-block profile of
+the 3D intro shows the stages:
+
+1. `1000:7000`–`7cff` traverses the scene, transforms geometry, and
+   selects LOD. Marnetto's detail consumer at `76e8` is in this range.
+   It calls into segment `1f59` through the far entries
+   `1f59:04e5`, `05d2`, `06b0`, `3c78`, and others.
+2. Segment `1f59` (data in its own DS) sets up primitives, clips
+   them, and rasterizes polygon edges with fixed-point DDA. It writes
+   span lists to `2486:c9fa`. For example, `1f59:08ad`–`090e` builds a
+   list and calls the fill.
+3. The far thunks in segment `1000` load `DS=2486` and dispatch to the
+   driver:
+
+| Thunk | Callers in `1f59` | Operation |
+| --- | --- | --- |
+| `1000:f365` | 30 | Flat polygon (slot 3) from the span list at `[1952]`, color `[41e8]` |
+| `1000:f395`, `f3be` | 2 | Flat polygon (slot 3) |
+| `1000:e930` | 3 | Gouraud span fill |
+| `1000:eb3a` | 2 | Interpolated span fill |
+| `1000:f327` | 2 | Line (slot 2) |
+| `1000:f350` | 3 | Pixel (slot 4) |
+| `1000:f3c8` | 2 | Scaled bitmap (slot 16), centered on X |
+
+When `2486:806c` is set, the thunks draw in color 0. This is
+probably the shadow or silhouette pass.
+
+The SDL3 host hooks the flip's final `ret` (located by signature in
+`src/render.c`) and presents each finished frame there. Polling VGA
+memory at up to 70 Hz remains as a fallback, for the mouse cursor and for
+screens drawn without a flip.
+
+At the driver boundary the geometry is already reduced to integer
+320×200 spans. A higher-resolution or stereo renderer therefore needs
+geometry from before stage 2: screen-space vertices with subpixel
+precision at the `1f59` entries, or camera-space vertices and the view
+transform in stage 1. That interface is not mapped yet.
 
 ## Native SDL3 video
 

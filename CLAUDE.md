@@ -42,7 +42,7 @@ STUNT_TRACE=1 ...                            # log startup registers and every g
 Environment variables: `STUNT_TRACE`, `STUNT_SOUNDFONT` (set it to empty
 to mute MIDI), and `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. For quick
 iteration without Nix, compile with the same command the flake uses:
-`cc -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 unicorn fluidsynth) -o stunt-sdl3 src/startup-probe.c src/mz.c src/dos.c src/video.c src/sound.c src/midi.c src/controls.c $(pkg-config --libs sdl3 unicorn fluidsynth)`.
+`cc -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 unicorn fluidsynth) -o stunt-sdl3 src/startup-probe.c src/mz.c src/dos.c src/video.c src/sound.c src/midi.c src/controls.c src/render.c src/signature.c $(pkg-config --libs sdl3 unicorn fluidsynth)`.
 When adding a source file, update the source list in `flake.nix` (`mkNative`).
 
 ## Architecture (`src/`)
@@ -56,8 +56,11 @@ When adding a source file, update the source list in `flake.nix` (`mkNative`).
   - `UC_HOOK_INSN` IN/OUT → `read_port` and `write_port`: VGA DAC and
     retrace, PIT, joystick port, and routing to `sound.c` and `midi.c`.
   - `UC_HOOK_BLOCK` → `present_frame`: called per basic block. It pumps
-    SDL events, presents the A000h framebuffer, paces guest time against
-    real time, and decides when hardware IRQs are due.
+    SDL events, paces guest time against real time, decides when hardware
+    IRQs are due, and polls the A000h framebuffer at up to 70 Hz.
+  - `UC_HOOK_CODE` on the final `ret` of the game's flip routine →
+    `flip_done`: presents each finished frame. `render.c` locates the
+    flip by signature; without a match the host polls only.
 - **Run loop (`run_game`)**: `uc_emu_start` runs until a hook calls
   `uc_emu_stop`. The loop then acts *outside* emulation: it injects a
   pending IRQ or the divide fault (`enter_irq` builds the real-mode
@@ -84,6 +87,9 @@ When adding a source file, update the source list in `flake.nix` (`mkNative`).
   (single-cycle and auto-init 8-bit PCM).
 - `midi.c` emulates MPU-401 UART at ports 330h and 331h and sends MIDI to
   FluidSynth.
+- `signature.c` matches byte signatures (with wildcards) in the unpacked
+  image. `controls.c` (joystick patches) and `render.c` (graphics driver
+  entry points) use it to locate game routines.
 - `--lod8` patches the unpacked image in memory after matching exactly one
   renderer instruction sequence (`enable_lod8`). The file on disk stays
   unchanged.
@@ -108,5 +114,7 @@ indexed `.frame` format).
 
 - C17. Every source file starts with
   `/* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */`.
+- Commit when a task is done and verified, without asking first. Split
+  unrelated changes into separate commits. Don't push.
 - Commit messages use an imperative subject line and a short wrapped body,
   followed by a `Co-authored-by:` trailer for the AI agent.
