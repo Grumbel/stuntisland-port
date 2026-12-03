@@ -8,7 +8,9 @@
 
 typedef struct {
     SDL_AudioStream *stream;
-    uint64_t deadline;
+    /* Guest times at which the DSP interrupt is due and the queued audio
+       ends; lead is the silence that starts each sound, in nanoseconds. */
+    uint64_t deadline, end, lead;
     unsigned rate, command, arguments, length, block_samples;
     uint16_t dma_address, dma_count;
     uint8_t dma_page, response[2];

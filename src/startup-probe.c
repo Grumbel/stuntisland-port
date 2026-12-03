@@ -870,6 +870,7 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     MidiOutput *midi_output = trace->midi_output;
     SDL_AudioStream *stream = trace->sound.stream;
     bool audio_attempted = trace->sound.audio_attempted;
+    uint64_t audio_lead = trace->sound.lead;
     dos_close_files(&trace->dos);
     *trace = save->guest;
     trace->dos = restored;
@@ -878,6 +879,8 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     stunt_midi_restore(&trace->midi, midi_output);
     trace->sound.stream = stream;
     trace->sound.audio_attempted = audio_attempted;
+    trace->sound.lead = audio_lead;
+    trace->sound.end = 0;
     if (stream)
         SDL_ClearAudioStream(stream);
     trace->clock_real = SDL_GetTicksNS();

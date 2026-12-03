@@ -2,7 +2,7 @@
 
 #include "sound.h"
 
-static void queue_dma(StuntSound *sound, uc_engine *cpu, unsigned samples)
+static void queue_dma(StuntSound *sound, uc_engine *cpu, unsigned samples, bool lead)
 {
     if (sound->muted)
         return;
@@ -13,9 +13,17 @@ static void queue_dma(StuntSound *sound, uc_engine *cpu, unsigned samples)
         if (SDL_InitSubSystem(SDL_INIT_AUDIO))
             sound->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
                                                        &format, NULL, NULL);
-        if (sound->stream)
+        if (sound->stream) {
+            /* Two device periods absorb the lateness of the interrupt that
+               starts the next block. */
+            SDL_AudioSpec device;
+            int frames;
+            if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(sound->stream),
+                                         &device, &frames) && device.freq > 0)
+                sound->lead = 2 * (uint64_t)frames * SDL_NS_PER_SECOND / (uint64_t)device.freq;
+            sound->lead = SDL_clamp(sound->lead, 20 * SDL_NS_PER_MS, 100 * SDL_NS_PER_MS);
             SDL_ResumeAudioStreamDevice(sound->stream);
-        else
+        } else
             SDL_LogWarn(SDL_LOG_CATEGORY_AUDIO, "Sound Blaster output unavailable: %s",
                         SDL_GetError());
     }
@@ -28,6 +36,16 @@ static void queue_dma(StuntSound *sound, uc_engine *cpu, unsigned samples)
         return;
 
     unsigned remaining = SDL_min(samples, (unsigned)sound->dma_count + 1);
+    if (lead) {
+        uint8_t silence[4096];
+        unsigned padding = (unsigned)(sound->lead * sound->rate / SDL_NS_PER_SECOND);
+        SDL_memset(silence, 0x80, sizeof(silence));
+        for (unsigned count; padding; padding -= count) {
+            count = SDL_min(padding, (unsigned)sizeof(silence));
+            if (!SDL_PutAudioStreamData(sound->stream, silence, (int)count))
+                return;
+        }
+    }
     uint16_t offset = sound->dma_address;
     uint32_t page = (uint32_t)sound->dma_page << 16;
     uint8_t buffer[4096];
@@ -44,8 +62,17 @@ static void queue_dma(StuntSound *sound, uc_engine *cpu, unsigned samples)
 
 static void start_dma(StuntSound *sound, uc_engine *cpu, unsigned samples, uint64_t now)
 {
-    queue_dma(sound, cpu, samples);
-    sound->deadline = now + samples * UINT64_C(1000000000) / sound->rate;
+    /* The game starts the next block from the interrupt for the previous
+       one, which the host delivers slightly late, and a block can be shorter
+       than a device period. A new sound therefore starts after a lead of
+       silence, and a block that continues the previous one counts from the
+       end of the queued audio, so playback stays that far ahead of the
+       device instead of falling behind on every block. */
+    bool continues = sound->end && now - SDL_min(now, sound->end) < sound->lead;
+    uint64_t start = continues ? sound->end : now;
+    queue_dma(sound, cpu, samples, !continues);
+    sound->end = start + samples * SDL_NS_PER_SECOND / sound->rate;
+    sound->deadline = sound->end;
 }
 
 void stunt_sound_repeat(StuntSound *sound, uc_engine *cpu, uint64_t now)
@@ -74,6 +101,7 @@ static void dsp_write(StuntSound *sound, uc_engine *cpu, uint8_t value, uint64_t
         case 0xd0:
             sound->paused = true;
             sound->deadline = 0;
+            sound->end = 0;
             if (sound->stream)
                 SDL_ClearAudioStream(sound->stream);
             break;
@@ -149,6 +177,7 @@ void stunt_sound_out(StuntSound *sound, uc_engine *cpu, unsigned port, uint8_t v
             sound->paused = false;
             sound->responses = 0;
             sound->deadline = 0;
+            sound->end = 0;
             if (sound->stream)
                 SDL_ClearAudioStream(sound->stream);
         } else if (sound->reset) {
