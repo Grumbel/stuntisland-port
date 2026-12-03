@@ -230,9 +230,131 @@ screens drawn without a flip.
 
 At the driver boundary the geometry is already reduced to integer
 320×200 spans. A higher-resolution or stereo renderer therefore needs
-geometry from before stage 2: screen-space vertices with subpixel
-precision at the `1f59` entries, or camera-space vertices and the view
-transform in stage 1. That interface is not mapped yet.
+geometry from before stage 2. The model interpreter below provides
+it.
+
+### Model interpreter
+
+All addresses in this section are in segment `1f59` with `DS=318b`,
+from the original release.
+
+Models are threaded bytecode. The far entry `0ec0` runs the program at
+ES:SI and dispatches with `lods ax,es:[si]; jmp ax`. A raw opcode N
+points to a 9-byte stub at `N×9`. The stub is
+`mov word es:[si-2],handler; jmp handler`, so the first execution
+patches the program to the handler's address. There are 108 stubs
+(`0000`–`03c3`), followed by the divide-fault handler at `03cc`.
+
+`0ec0` stores the light direction at `8072`–`8076` and the LOD shift
+at `806e`. It then selects three helpers by whether the object needs
+clipping:
+
+| Pointer | Unclipped | Clipped | Role |
+| --- | --- | --- | --- |
+| `[807e]` | `3994` | `3943` | Line setup and clip |
+| `[8080]` | `4794` | `42ce` | Polygon setup, clip, and edge walk |
+| `[8082]` | `1ab1` | `1afa` | Project a vertex range |
+
+Vertices are 12-byte records at `4450 + offset`:
+
+| Offset | Content |
+| --- | --- |
+| `+0`, `+2`, `+4` | x, y, z, rotated into camera orientation, relative to the object |
+| `+6`, `+8` | Screen x and y |
+| `+0a` | Outcode: 1 z ≤ 0, 2 x ≥ z, 4 x < −z, 8 y ≥ z, 10h y < −z |
+
+The object's camera-space translation is at `8084`, `8086`, and
+`8088`. The projection opcode (17, `1a9e`) takes a count and a start
+offset and calls `[8082]`, which computes
+
+```
+sx = ((x + [8084]) << 8) / (z + [8088]) + [41c8]
+sy = ((y + [8086]) << 8) / (z + [8088]) + [41ca]
+```
+
+with an integer divide. The focal length is 256 and the frustum is
+90° in both axes. The 2D clip rectangle is `41c0` (x min), `41c2`
+(x max), `41c4` (y min), and `41c6` (y max). Over 40 seconds of the
+intro, a float recomputation from the record and translation matched
+all 754,631 stored unclipped screen positions to within one pixel. The
+camera-space vertices therefore carry everything a renderer at
+higher resolution needs. Only the integer divide discards
+precision.
+
+The main primitive opcodes are listed below. A polygon operand list
+is a count N followed by N vertex offsets.
+
+| Opcode | Handler | Primitive |
+| --- | --- | --- |
+| 17 | `1a9e` | Project vertices |
+| 20 | `196a` | Set line color `41ea` |
+| 21 | `1456` | Line between two vertices through `[807e]`, then `1000:f327` |
+| 26, 27 | `190b`, `1938` | Flat polygon: `[8080]`, then `1000:f365` with color `41e8` |
+| 28 | `1b75` | Disc (spans built by `4cf9`) or a single pixel |
+| 29 | `1c7f` | Ellipse (spans built by `4edd`) |
+| 40, 78 | `171c`, `17e4` | Shaded polygon: flat with color base + shade, or Gouraud through `1000:e930`, selected by `806b` |
+| 41 | `18b4` | Gouraud polygon with explicit per-vertex colors |
+| 64, 65 | `1919`, `1947` | Build a span list into `[bx+423e]` and defer the fill |
+
+Helper opcodes 0–10 do vector arithmetic on vertices. 14 and 15 push
+and pop the translation, and 16 offsets it. 34 and 39 compute face
+normals, 38 computes lighting dot products into `7468`, and 48 and 49
+store facing flags in `7c68`. 42–44 branch or order sub-objects by
+those flags. 45, 46, and 47 are return, jump, and call. 88 (`19a5`)
+branches on depth for LOD.
+
+The polygon setup copies the projected (y, x) pairs to `4250` in
+vertex order, duplicated after the last entry for wraparound. The
+Gouraud opcodes then overwrite each x word (`4250 + 4i + 2`) with the
+vertex's 8.8 color, and `481d` walks the edges into the span list at
+`[1952]`. Shaded colors come from `7468[vertex]` plus the opcode's
+base color.
+
+Other far entries in `1f59`: `04e5` builds a 3×3 rotation matrix in
+1.15 fixed point from three angles (sine table `19aa` and cosine
+table `21aa`, 4096 steps per turn). `060a` multiplies matrices,
+`06b0` and `071d` transform vectors to 32 bits, and `078a` is atan2.
+`07dc` and `0a05` fill the sky and ground on either side of the
+horizon with colors `41b6` and `41b8`. `3ce3` draws terrain polygons.
+`3c78` fills a clipped 2D rectangle for the user interface.
+
+### Higher-resolution prototype
+
+A scratch build hooked the interpreter and replayed the 3D primitives
+at 4× (1280×800). The hooks are:
+
+- At `4794` and `42ce`: read the polygon's vertex offsets from ES:SI
+  and its records from `4450`.
+- At `3994` and `3943`: read the line's two vertex offsets from AX
+  and BX.
+- At `1000:f365`, `e930`, and `f327`, when called from the
+  interpreter: project the saved vertices in floating point, clip
+  them to z ≥ 1, fill them at 4× inside the scaled clip rectangle, and
+  take the colors from `41e8`, `4250`, or `41ea`. Color 0 is used while
+  `806c` is set.
+- At the matching return addresses (`1943`, `17da`, `17f6`, `18aa`,
+  `39b1`, and others): accept the driver's low-resolution pixels into
+  a shadow copy instead of drawing them at 4×.
+
+Any other change to a draw buffer, detected by comparing it with the
+shadow copy, is scaled up with nearest-neighbor sampling. At the
+flip, the dirty rectangles copied into the new draw buffer are copied
+from the front buffer's 4× image.
+
+In the intro, flat and Gouraud polygons and lines rendered correctly
+at 4×. Over 4,028 flips, which include the countdown, it drew 140,218
+flat polygons, 27,372 Gouraud polygons, and 78,117 lines. These still came through the low-resolution fallback:
+
+- The sky and ground fills (`07dc` and `0a05`). These need the horizon
+  line in floating point.
+- The mountain silhouettes, probably terrain drawn by `3ce3`.
+- Discs, ellipses, and pixels (opcodes 28 and 29).
+- Bitmaps such as the explosion sprites, and the 2D user interface.
+
+Bitmaps and the user interface can remain scaled. The horizon and
+terrain must move to the 4× path before the 3D view looks uniformly
+sharp. A host implementation also has to save its 4× buffers in
+quicksaves.
 
 ## Native SDL3 video
 
