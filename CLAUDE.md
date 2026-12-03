@@ -42,7 +42,7 @@ STUNT_TRACE=1 ...                            # log startup registers and every g
 Environment variables: `STUNT_TRACE`, `STUNT_SOUNDFONT` (set it to empty
 to mute MIDI), and `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. For quick
 iteration without Nix, compile with the same command the flake uses:
-`cc -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 unicorn fluidsynth) -o stunt-sdl3 src/startup-probe.c src/mz.c src/dos.c src/video.c src/sound.c src/midi.c $(pkg-config --libs sdl3 unicorn fluidsynth)`.
+`cc -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 unicorn fluidsynth) -o stunt-sdl3 src/startup-probe.c src/mz.c src/dos.c src/video.c src/sound.c src/midi.c src/controls.c $(pkg-config --libs sdl3 unicorn fluidsynth)`.
 When adding a source file, update the source list in `flake.nix` (`mkNative`).
 
 ## Architecture (`src/`)

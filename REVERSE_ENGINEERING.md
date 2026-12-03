@@ -234,3 +234,40 @@ jumps to a continuation the renderer set before the calculation.
 Forcing a zero divisor at `1f59:2058` resumed at the renderer's
 recovery path and allowed the intro to keep rendering. This is a
 CPU fault, so the interrupt frame contains the faulting IP itself.
+
+### Joystick controls
+
+The joystick path lives in the load segment, with data in segment
+`2486`. All addresses are from the original release. `src/controls.c`
+finds each routine by its instruction signature.
+
+| Address | Observed behavior |
+| --- | --- |
+| `1000:066d` | Times all four port `201h` axes: BX (A X), BP (A Y), SI (B X), and DI (B Y). `2486:6240` is the mask of axes that answered. |
+| `1000:06ef` | Joystick sampler. Stores the buttons at `623f`, then the converted X, Y, and throttle at `6239`, `623b`, and `623d`. |
+| `1000:070e` | INT 8 hook. Loads DS and calls the sampler before chaining to the old timer. |
+| `1000:0542` | Scales X and Y with the calibration triples at `2ff6` and `2ffc` (minimum, center, maximum). If `6240` bit 3 is set, scales the throttle from DI with `3002` (full power) and `3004` (idle). SI is measured but never used. |
+| `1000:033e` | Interactive calibration. Runs from Alt+J, or at startup when the X center is 0 or a throttle axis exists and `3004` is 0. |
+| `1000:a6b3` | Flight input. Ailerons `33d2` = X>>5 and elevator `33d0` = Y>>5. Only while button 2 is held and Independent Rudder (`2ff0`) is on does the rudder `33ce` get X>>11; otherwise it is 0. With a throttle axis, engine power `33d4` = (~`623d`)>>4 every frame. |
+| `1000:3999` | Keyboard power: `+`/`=` and `-` step by `51h`, Backspace sets 0, digits n set n×`199h`, and `0` sets `fffh`. |
+
+`GAME.VAR` is loaded at `2486:2fea`. Its bytes 12–27 are the
+calibration table. `GAME.CFG` byte 0 selects the device: 0 joystick,
+1 mouse, 2 keyboard, 3 joystick with throttle. Device 3 keeps
+`6240` bit 3, so the throttle axis survives startup.
+
+The game therefore has no independent rudder axis, only the
+hold-button-2 mode. With a gamepad, the host reports four axes and
+device 3, overlays its own calibration on `GAME.VAR` reads, and
+patches the image in memory:
+
+- The calibration routine starts with `ret`. Its body becomes a code
+  cave that the INT 8 hook calls. The cave reads port `201h`, runs the
+  rest of the sampler, scales joystick B X with the X calibration, and
+  stores it, shifted right by 11, in a word in the code segment.
+- The flight input keeps the button 2 mode. Otherwise it stores stick X
+  in the ailerons and the cave's word in the rudder, with the same ±16
+  scale as the button 2 rudder.
+
+Patch #3 has not been checked against these signatures. If any of them
+fails to match, the host leaves the executable unchanged.

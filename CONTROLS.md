@@ -78,7 +78,24 @@ mode. The host selects the first mapped controller and uses joystick
 mode in memory while leaving `GAME.CFG` on disk intact. If you connect a
 controller after launch, button shortcuts are available immediately.
 Restart with the controller connected to enable the analog stick.
-Use Alt+J or the right shoulder button to run the game's calibration.
+
+With a controller connected at launch, the host also patches the game in
+memory to add a separate rudder and an analog throttle:
+
+- The right stick X drives the rudder while the left stick keeps
+  ailerons and elevator. Holding B with Independent Rudder on still moves
+  the left stick X to the rudder, as in the original game.
+- The triggers move a throttle lever: hold RT to add power and LT to
+  reduce it. A fully pressed trigger covers the whole range in 1.5
+  seconds. The keyboard power keys (`+`, `-`, Backspace, `0`–`9`) set the
+  same lever, so both stay in sync. Digits and Backspace typed in menus
+  also move the lever.
+- Joystick calibration is skipped. The host supplies calibration values
+  that match its emulated stick, so Alt+J does nothing.
+
+If the game executable doesn't match the expected joystick routines, the
+host prints a warning and falls back to the plain joystick. In that case,
+use Alt+J or the right shoulder button to run the game's calibration.
 Follow the upper-left, center, and lower-right prompts and press A or B
 at each position.
 
@@ -87,7 +104,9 @@ the same physical positions.
 
 | Gamepad | Action or keyboard equivalent |
 | --- | --- |
-| Left stick | Analog DOS joystick X/Y. |
+| Left stick | Analog DOS joystick X/Y: ailerons and elevator. |
+| Right stick X | Rudder. |
+| Right trigger / left trigger | Increase / decrease throttle. |
 | A / south | DOS joystick button 1. |
 | B / east | DOS joystick button 2. |
 | X / west | Escape. |
@@ -95,7 +114,7 @@ the same physical positions.
 | View / Back | F12. |
 | Menu / Start | Alt+Enter. |
 | Left shoulder | Alt+P. |
-| Right shoulder | Alt+J. |
+| Right shoulder | Alt+J (only without the rudder and throttle patch). |
 | Left stick click | Tab. |
 | Right stick click | P. |
 | D-pad up | G. |

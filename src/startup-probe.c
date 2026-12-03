@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 
 #define _POSIX_C_SOURCE 200809L
+#include "controls.h"
 #include "dos.h"
 #include "mz.h"
 #include "midi.h"
@@ -36,8 +37,10 @@ typedef struct {
     uint16_t keys[16];
     unsigned key_front, key_count;
     SDL_Gamepad *gamepad;
-    unsigned joystick_reads, joystick_axis[2];
-    uint64_t joystick_at;
+    Controls controls;
+    unsigned joystick_reads, joystick_axis[4];
+    uint64_t joystick_at, throttle_at;
+    uint16_t throttle;
     uint8_t joystick_buttons;
     uint16_t mouse_buttons, mouse_clicks;
     float mouse_dx, mouse_dy, mouse_x, mouse_y;
@@ -143,16 +146,60 @@ static void open_gamepad(Trace *trace)
     SDL_free(devices);
 }
 
+static unsigned joystick_pulse(int position)
+{
+    return CONTROLS_AXIS_MIN +
+           (unsigned)(position + 32768) * (CONTROLS_AXIS_MAX - CONTROLS_AXIS_MIN) / 65535;
+}
+
+/* The triggers move a throttle lever that stays where it is released. */
+static void move_throttle(Trace *trace, uint64_t now)
+{
+    uint64_t elapsed = SDL_min(now - trace->throttle_at, SDL_NS_PER_MS * 100);
+    trace->throttle_at = now;
+    if (!trace->gamepad)
+        return;
+    int push = SDL_GetGamepadAxis(trace->gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) -
+               SDL_GetGamepadAxis(trace->gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+    /* A fully pressed trigger covers the power range in 1.5 seconds. */
+    int64_t step = (int64_t)push * CONTROLS_THROTTLE_MAX * (int64_t)elapsed /
+                   (32767 * (int64_t)SDL_NS_PER_MS * 1500);
+    trace->throttle = (uint16_t)SDL_clamp(trace->throttle + step, 0, CONTROLS_THROTTLE_MAX);
+}
+
+/* Mirror the game's power keys, which the throttle axis would override. */
+static void throttle_key(Trace *trace, uint16_t key)
+{
+    int ascii = key & 0xff, throttle = trace->throttle;
+    if (ascii == '+' || ascii == '=')
+        throttle += 0x51;
+    else if (ascii == '-')
+        throttle -= 0x51;
+    else if (ascii == '\b')
+        throttle = 0;
+    else if (ascii == '0')
+        throttle = CONTROLS_THROTTLE_MAX;
+    else if (ascii >= '1' && ascii <= '9')
+        throttle = (ascii - '0') * 0x199;
+    trace->throttle = (uint16_t)SDL_clamp(throttle, 0, CONTROLS_THROTTLE_MAX);
+}
+
 static void charge_joystick(Trace *trace)
 {
+    uint64_t now = SDL_GetTicksNS();
     trace->joystick_reads = 0;
-    trace->joystick_at = SDL_GetTicksNS();
-    for (int axis = 0; axis < 2; ++axis) {
-        int position = trace->gamepad ?
-                       SDL_GetGamepadAxis(trace->gamepad, axis == 0 ?
-                                          SDL_GAMEPAD_AXIS_LEFTX : SDL_GAMEPAD_AXIS_LEFTY) : 0;
-        trace->joystick_axis[axis] = 100 + (unsigned)(position + 32768) * 600 / 65535;
+    trace->joystick_at = now;
+    const SDL_GamepadAxis axes[] = {
+        SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, SDL_GAMEPAD_AXIS_RIGHTX
+    };
+    for (size_t axis = 0; axis < SDL_arraysize(axes); ++axis) {
+        int position = trace->gamepad ? SDL_GetGamepadAxis(trace->gamepad, axes[axis]) : 0;
+        trace->joystick_axis[axis] = joystick_pulse(position);
     }
+    /* Joystick B Y is the throttle: a short pulse is full power. */
+    move_throttle(trace, now);
+    trace->joystick_axis[3] = CONTROLS_AXIS_MAX - (unsigned)trace->throttle *
+                              (CONTROLS_AXIS_MAX - CONTROLS_AXIS_MIN) / CONTROLS_THROTTLE_MAX;
     trace->joystick_buttons = 0;
     if (trace->gamepad && SDL_GetGamepadButton(trace->gamepad, SDL_GAMEPAD_BUTTON_SOUTH))
         trace->joystick_buttons |= 0x10;
@@ -165,10 +212,12 @@ static uint8_t read_joystick(Trace *trace)
     if (!trace->gamepad && !trace->dos.gamepad_config)
         return 0xff;
 
-    uint8_t value = (uint8_t)(0xfc & ~trace->joystick_buttons);
+    /* Without the controls patch, joystick B reports no axes. */
+    unsigned axes = trace->controls.active ? 4 : 2;
+    uint8_t value = (uint8_t)((trace->controls.active ? 0xf0 : 0xfc) & ~trace->joystick_buttons);
     /* The game measures the pulse in port reads. Expire it also for detection. */
     if (SDL_GetTicksNS() - trace->joystick_at < SDL_NS_PER_MS * 10) {
-        for (unsigned axis = 0; axis < 2; ++axis) {
+        for (unsigned axis = 0; axis < axes; ++axis) {
             if (trace->joystick_reads < trace->joystick_axis[axis])
                 value |= (uint8_t)(1u << axis);
         }
@@ -295,7 +344,11 @@ static void gamepad_shortcut(Trace *trace, SDL_GamepadButton button)
     case SDL_GAMEPAD_BUTTON_WEST: queue_key(trace, bios_key(SDLK_ESCAPE, 0)); break;
     case SDL_GAMEPAD_BUTTON_NORTH: queue_key(trace, bios_key(SDLK_RETURN, 0)); break;
     case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: queue_key(trace, bios_key(SDLK_P, SDL_KMOD_ALT)); break;
-    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: queue_key(trace, bios_key(SDLK_J, SDL_KMOD_ALT)); break;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+        /* The controls patch replaces calibration with a fixed table. */
+        if (!trace->controls.active)
+            queue_key(trace, bios_key(SDLK_J, SDL_KMOD_ALT));
+        break;
     case SDL_GAMEPAD_BUTTON_LEFT_STICK: queue_key(trace, bios_key(SDLK_TAB, 0)); break;
     case SDL_GAMEPAD_BUTTON_RIGHT_STICK: queue_key(trace, bios_key(SDLK_P, 0)); break;
     case SDL_GAMEPAD_BUTTON_DPAD_UP: queue_key(trace, bios_key(SDLK_G, 0)); break;
@@ -469,8 +522,12 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
                 set_mouse_capture(trace, !SDL_GetWindowRelativeMouseMode(trace->window));
             continue;
         }
-        if (event.type == SDL_EVENT_KEY_DOWN)
-            queue_key(trace, bios_key(event.key.key, event.key.mod));
+        if (event.type == SDL_EVENT_KEY_DOWN) {
+            uint16_t key = bios_key(event.key.key, event.key.mod);
+            if (trace->controls.active)
+                throttle_key(trace, key);
+            queue_key(trace, key);
+        }
         if (event.type == SDL_EVENT_GAMEPAD_REMOVED && trace->gamepad &&
             event.gdevice.which == SDL_GetGamepadID(trace->gamepad)) {
             SDL_CloseGamepad(trace->gamepad);
@@ -531,6 +588,29 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
     memcpy(trace->indices, indices, sizeof(indices));
     trace->palette_changed = false;
     trace->visible_frame |= visible;
+}
+
+/* Replace GAME.VAR's joystick calibration with the host's pulse lengths. */
+static uc_err calibrate_read(const Trace *trace, uc_engine *cpu, const DosRegs *before,
+                             const DosRegs *after)
+{
+    if (!trace->controls.active || (before->ax >> 8) != 0x3f || (after->flags & 1) ||
+        before->bx >= DOS_FILE_HANDLES)
+        return UC_ERR_OK;
+    const char *path = trace->dos.file_paths[before->bx];
+    size_t length = strlen(path);
+    if (length < 8 || SDL_strcasecmp(path + length - 8, "GAME.VAR") ||
+        (length > 8 && !SDL_strchr("\\/:", path[length - 9])))
+        return UC_ERR_OK;
+
+    uint8_t table[CONTROLS_CALIBRATION_BYTES];
+    controls_calibration(table);
+    uint32_t start = (uint32_t)before->ds * 16 + before->dx, end = start + after->ax;
+    uint32_t first = SDL_max(start, trace->controls.calibration);
+    uint32_t last = SDL_min(end, trace->controls.calibration + (uint32_t)sizeof(table));
+    if (first >= last)
+        return UC_ERR_OK;
+    return uc_mem_write(cpu, first, table + (first - trace->controls.calibration), last - first);
 }
 
 static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
@@ -623,8 +703,15 @@ static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
                 trace->error = uc_emu_stop(cpu);
                 return;
             }
+        {
+            DosRegs before = r;
             handled = dos_interrupt(&trace->dos, cpu, &r);
+            if (handled)
+                trace->error = calibrate_read(trace, cpu, &before, &r);
+            if (trace->error != UC_ERR_OK)
+                handled = false;
             break;
+        }
         case 0x2f:
             handled = r.ax == 0x4300; /* No XMS driver installed. */
             break;
@@ -779,7 +866,7 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     return UC_ERR_OK;
 }
 
-static bool run_game(const uint8_t *image, const MzEntry *entry, int root,
+static bool run_game(uint8_t *image, const MzEntry *entry, int root,
                      int config_root, int state_root, const char *snapshot)
 {
     uc_engine *cpu = NULL;
@@ -825,6 +912,13 @@ static bool run_game(const uint8_t *image, const MzEntry *entry, int root,
     stunt_midi_reset(&trace.midi, NULL);
     open_gamepad(&trace);
     trace.dos.gamepad_config = trace.gamepad != NULL;
+    if (trace.gamepad) {
+        if (controls_patch(image, entry->image_size, &trace.controls))
+            printf("Gamepad: right stick rudder and trigger throttle enabled\n");
+        else
+            fprintf(stderr, "stunt-sdl3: no matching joystick routines; rudder and throttle are unavailable\n");
+        trace.dos.gamepad_throttle = trace.controls.active;
+    }
     uc_hook interrupt_hook, input_hook, output_hook, block_hook;
 
     error = uc_mem_map(cpu, 0, REAL_MODE_SIZE, UC_PROT_ALL);
