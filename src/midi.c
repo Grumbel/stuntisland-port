@@ -6,13 +6,31 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { MIDI_RATE = 44100, MIDI_CHUNK = 256, MIDI_BUFFER = 1024 };
+enum { MIDI_RATE = 44100, MIDI_CHUNK = 256 };
 
 struct MidiOutput {
     fluid_settings_t *settings;
     fluid_synth_t *synth;
     SDL_AudioStream *stream;
+    bool paused;
 };
+
+/* Runs on SDL's audio thread and renders exactly what the device asks for,
+   so stalls on the emulation thread cannot starve the output. FluidSynth's
+   API is thread-safe, so the emulation thread sends events concurrently. */
+static void SDLCALL render_midi(void *user, SDL_AudioStream *stream, int additional, int total)
+{
+    (void)total;
+    MidiOutput *output = user;
+    Sint16 samples[MIDI_CHUNK * 2];
+    while (additional > 0) {
+        int frames = SDL_min(MIDI_CHUNK, (additional + 3) / 4);
+        if (fluid_synth_write_s16(output->synth, frames, samples, 0, 2, samples, 1, 2) != FLUID_OK ||
+            !SDL_PutAudioStreamData(stream, samples, frames * 4))
+            return;
+        additional -= frames * 4;
+    }
+}
 
 void stunt_midi_restore(const MidiState *state, MidiOutput *output)
 {
@@ -159,7 +177,7 @@ static MidiOutput *open_midi(const char *font)
         (SDL_WasInit(SDL_INIT_AUDIO) || SDL_InitSubSystem(SDL_INIT_AUDIO))) {
         SDL_AudioSpec format = { .format = SDL_AUDIO_S16, .channels = 2, .freq = MIDI_RATE };
         output->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
-                                                   &format, NULL, NULL);
+                                                   &format, render_midi, output);
         if (output->stream)
             SDL_ResumeAudioStreamDevice(output->stream);
     }
@@ -175,6 +193,11 @@ static MidiOutput *open_midi(const char *font)
 
 void stunt_midi_update(MidiState *state, MidiOutput **device)
 {
+    MidiOutput *current = *device;
+    if (state->muted && current && current->stream && !current->paused) {
+        current->paused = true;
+        SDL_PauseAudioStreamDevice(current->stream);
+    }
     if (!state->started || state->muted)
         return;
     if (!*device) {
@@ -188,12 +211,9 @@ void stunt_midi_update(MidiState *state, MidiOutput **device)
     if (!output || !output->stream)
         return;
 
-    int queued = SDL_GetAudioStreamQueued(output->stream);
-    Sint16 samples[MIDI_CHUNK * 2];
-    for (int bytes = (int)sizeof(samples); queued >= 0 && queued < MIDI_BUFFER * 4; queued += bytes) {
-        if (fluid_synth_write_s16(output->synth, MIDI_CHUNK, samples, 0, 2, samples, 1, 2) != FLUID_OK ||
-            !SDL_PutAudioStreamData(output->stream, samples, bytes))
-            break;
+    if (output->paused) {
+        output->paused = false;
+        SDL_ResumeAudioStreamDevice(output->stream);
     }
 }
 
