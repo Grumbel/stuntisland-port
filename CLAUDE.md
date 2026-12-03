@@ -1,0 +1,112 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+An SDL3 host that runs the original 1992 DOS `STUNT.EXE` (Stunt Island) on
+Linux. Unicorn executes the original 16-bit real-mode code. The host emulates
+the DOS, BIOS, and hardware services the game uses: DOS file I/O, mode 13h
+VGA, mouse, keyboard, gamepad/joystick, PIT, Sound Blaster PCM, and MPU-401
+MIDI through FluidSynth. The repo also contains DOSBox-X reference launchers
+and capture tooling for comparing the host against the real game.
+
+The extracted game data is in `../StuntIsl` (the original archive is
+`../Stunt_Island_1992.zip` and the manual is `../Stunt_Island.pdf`). Treat
+that directory as read-only input. The host writes settings and saves to
+XDG directories (see README.md).
+
+## Build and run
+
+Builds go through Nix only. There is no Makefile, and there is no test suite
+or linter beyond `-std=c17 -Wall -Wextra`, which the build uses.
+
+```sh
+nix build .#stunt-sdl3                       # main host (startup-probe is an alias)
+nix build .#frame-viewer                     # standalone 320x200 indexed-frame viewer
+nix build                                    # everything: DOSBox-X launchers, capture shim, tools
+nix run .#stunt-sdl3 -- ../StuntIsl/STUNT.EXE
+nix run .#stunt-sdl3 -- --lod8 ../StuntIsl/STUNT.EXE
+nix run .#stunt -- ../StuntIsl               # original game in DOSBox-X, for reference behavior
+```
+
+Use the headless smoke test to verify changes. It runs the game for at most
+5 seconds and saves the last visible frame as a BMP. A non-zero exit means
+it failed.
+
+```sh
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy nix run .#stunt-sdl3 -- ../StuntIsl/STUNT.EXE /tmp/out.bmp
+STUNT_TRACE=1 ...                            # log startup registers and every guest interrupt
+```
+
+Environment variables: `STUNT_TRACE`, `STUNT_SOUNDFONT` (set it to empty
+to mute MIDI), and `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. For quick
+iteration without Nix, compile with the same command the flake uses:
+`cc -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 unicorn fluidsynth) -o stunt-sdl3 src/startup-probe.c src/mz.c src/dos.c src/video.c src/sound.c src/midi.c $(pkg-config --libs sdl3 unicorn fluidsynth)`.
+When adding a source file, update the source list in `flake.nix` (`mkNative`).
+
+## Architecture (`src/`)
+
+- `startup-probe.c` holds the `stunt-sdl3` binary (the name is historical).
+  It contains `main`, the Unicorn setup, and the central `Trace` state
+  struct. It installs four Unicorn hooks:
+  - `UC_HOOK_INTR` → `trace_interrupt`: dispatches software interrupts
+    (INT 21h goes to `dos_interrupt`; it also handles INT 10h, 15h, 16h, 2Fh, 67h,
+    33h mouse, and the divide fault on vector 0).
+  - `UC_HOOK_INSN` IN/OUT → `read_port` and `write_port`: VGA DAC and
+    retrace, PIT, joystick port, and routing to `sound.c` and `midi.c`.
+  - `UC_HOOK_BLOCK` → `present_frame`: called per basic block. It pumps
+    SDL events, presents the A000h framebuffer, paces guest time against
+    real time, and decides when hardware IRQs are due.
+- **Run loop (`run_game`)**: `uc_emu_start` runs until a hook calls
+  `uc_emu_stop`. The loop then acts *outside* emulation: it injects a
+  pending IRQ or the divide fault (`enter_irq` builds the real-mode
+  interrupt frame), or performs a quicksave or quickload. The loop then
+  resumes at `trace.last_block`. Hooks must not modify CPU state for
+  these events directly. They set a flag and stop emulation.
+- **Quicksave** (Shift+F5 and Shift+F8) snapshots guest memory, registers,
+  video, sound, and MIDI state, and the read-only DOS file positions
+  (`dos_clone_readonly`). Saving is refused while a writable file is open.
+  Any new emulated state needs to be included in `quick_save` and
+  `quick_load`.
+- `mz.c` loads the LZEXE 0.91 packed MZ executable and applies relocations
+  at load segment `1000h`.
+- `dos.c` provides the INT 21h services backed by Linux `openat`-style
+  directory fds. It uses three roots: the game assets (read-only), the XDG
+  config root (`GAME.CFG` and `GAME.VAR`), and the XDG state root (saves
+  and pilots). Reads fall back from the user copy to the asset copy.
+  Writes copy the asset file into the user root first. Directory searches
+  merge listings across the roots. DOS paths are mapped
+  case-insensitively onto 8.3 names.
+- `video.c` provides SDL3 presentation of the 320×200 indexed frame with a
+  6-bit DAC palette at a 4:3 aspect ratio. `frame-viewer.c` shares it.
+- `sound.c` emulates the Sound Blaster DSP at port 220h with IRQ 7 and DMA 1
+  (single-cycle and auto-init 8-bit PCM).
+- `midi.c` emulates MPU-401 UART at ports 330h and 331h and sends MIDI to
+  FluidSynth.
+- `--lod8` patches the unpacked image in memory after matching exactly one
+  renderer instruction sequence (`enable_lod8`). The file on disk stays
+  unchanged.
+
+`tools/` contains `patch3.sh` (installs Disney Patch #3 into a new game copy),
+`capture-reference.c` (an LD_PRELOAD SDL2 shim that captures DOSBox-X
+frames), and `pack-vga-frame.py` (converts a captured RGB frame into the
+indexed `.frame` format).
+
+## Reference material
+
+- `REVERSE_ENGINEERING.md` contains the Ghidra address map of `STUNT.EXE`
+  (load segment `1000`), the reference-capture workflow, and the
+  pixel-comparison procedure. Addresses differ between game releases
+  (the original release and Patch #3), so match instruction signatures
+  instead of hard-coding offsets.
+- `CONTROLS.md` lists the host shortcuts and the game key mappings. Update
+  it when input handling changes. README.md documents the CLI and
+  environment variables, so keep it in sync when they change.
+
+## Conventions
+
+- C17. Every source file starts with
+  `/* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */`.
+- Commit messages use an imperative subject line and a short wrapped body,
+  followed by a `Co-authored-by:` trailer for the AI agent.
