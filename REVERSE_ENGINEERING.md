@@ -336,25 +336,83 @@ at 4× (1280×800). The hooks are:
   `39b1`, and others): accept the driver's low-resolution pixels into
   a shadow copy instead of drawing them at 4×.
 
-Any other change to a draw buffer, detected by comparing it with the
-shadow copy, is scaled up with nearest-neighbor sampling. At the
+A memory-write hook over each draw buffer marks every byte the game
+writes in a dirty map. At each sync, pixels that are dirty or differ
+from the shadow copy are scaled up with nearest-neighbor sampling.
+Comparing against the shadow copy alone is not enough. When the game
+redraws a pixel with its previous value, for example a sky band over
+an unchanged sky, the stale 4× pixels stay visible as ghosts. Write
+tracking roughly halves emulation speed in the prototype. At the
 flip, the dirty rectangles copied into the new draw buffer are copied
 from the front buffer's 4× image.
 
-In the intro, flat and Gouraud polygons and lines rendered correctly
-at 4×. Over 4,028 flips, which include the countdown, it drew 140,218
-flat polygons, 27,372 Gouraud polygons, and 78,117 lines. These still came through the low-resolution fallback:
+#### Terrain
 
-- The sky and ground fills (`07dc` and `0a05`). These need the horizon
-  line in floating point.
-- The mountain silhouettes, probably terrain drawn by `3ce3`.
-- Discs, ellipses, and pixels (opcodes 28 and 29).
-- Bitmaps such as the explosion sprites, and the 2D user interface.
+`1f59:3ce3` draws one terrain polygon. ES:SI points to a color word,
+a vertex count, and that many near pointers to source vertex records.
+For each record whose frame stamp at `+1f` differs from `[19a8]`,
+`2c27` rotates the words at `+04`, `+06`, and `+08` by the 1.15
+matrix at `80c0..80d0`. It adds the 32-bit camera offset at
+`41d4`, `41d8`, and `41dc`, and stores 32-bit camera coordinates at
+`+0a`, `+0e`, and `+12` and the outcode at `+1e`. The polygon copies
+22 bytes per vertex into 22-byte records at `318b:4450`, which hold
+x, y, and z as 32-bit values at `+00`, `+04`, and `+08`, then sx at
+`+0c`, sy at `+10`, and the outcode at `+14`. The offset list is at
+`196a`, with the count at `1968`. `3d42` sets up and clips the
+polygon. It calls the driver thunk `1000:f3be` with CX set to the
+color, which returns to `1f59:3d3b`. The projection matches the model
+formula. All 45,975 checked vertices matched exactly.
 
-Bitmaps and the user interface can remain scaled. The horizon and
-terrain must move to the 4× path before the 3D view looks uniformly
-sharp. A host implementation also has to save its 4× buffers in
-quicksaves.
+#### Sky
+
+`1f59:0a05` draws the sky as up to 16 bands parallel to the horizon.
+It scales `80c2` and `80c8` into `41bc` and `41be`, which are at most
+512. The horizon direction is (`80c8`, −`80c2`), and the normal is
+(`80c2`, `80c8`). `41b8` counts the bands down from 15. For each
+band, `0bc2` steps the vector at `41b0..41b4` by `41b6`, `0x80`, and
+`41ba`, starting at y = `0xf800`. It rotates the vector through
+`06bb`, which multiplies the 3×3 matrix at SI by (AX, BX, CX). The
+results are 32-bit: X in DX:AX, Y in BP:BX, and Z in DI:CX. The point
+is visible if the high word of Z is at least `0x100`. The band line
+passes through the projected point with endpoints (sx − `41be`,
+sy + `41bc`) and (sx + `41be`, sy − `41bc`), clipped by `39b3`. The
+first edge is the top clip row `41c4` if `80c8` ≥ 0, otherwise the
+bottom row `41c6`. `0c2c` fills the strip between the previous line
+(`7450..7458`) and the new one (`745c..7464`) with color
+`0xef − [41b8]` through `f365`, which returns at `0ce1`, `0d58`,
+`0dd6`, or `0e4d`. When no horizon is visible, `0bab` and `0bb8`
+fill the whole view with color `0xd0` or `0xe0`. `0a05` increments
+`41c6` on entry and decrements it on exit. `0e4e` draws the sun as a
+disc of radius `0x600 × [8108]` in direction `8078..807c` through
+`4cf9`, using color `0xef`. `07dc` is a two-color horizon routine
+that uses the table at `1948[810c]`. The intro does not use it.
+
+At 4×, the prototype computes each band line in floating point,
+classifies every pixel by its signed distance along the normal, and
+fills the pixels between consecutive lines.
+
+#### Results
+
+Over 3,030 intro flips, the prototype drew about 149,000 flat
+polygons, 37,000 Gouraud polygons, 81,000 lines, 10,000 terrain
+polygons, and 8,000 sky bands at 4×. Sampling each 4× frame back down
+to 320×200 matches the game's own frame exactly in most frames. In
+the rest, under 1% of the pixels differ, all along polygon edges.
+The game fills inclusive spans, so its thin slivers cover slightly
+more pixels than an exact fill does.
+
+These still come through the low-resolution fallback:
+
+- Uniform sky fills (`0bb0` and `0bbd`). They are flat, so scaling
+  them is exact.
+- Discs, ellipses, and pixels (opcodes 28 and 29, `1e11` and `1bb8`),
+  including the sun.
+- Bitmaps through `f13b`, such as explosion sprites and trees, and
+  font glyphs.
+
+Bitmaps and the user interface can remain scaled. A host
+implementation must locate these hook sites by signature, so that
+Patch #3 works, and save its 4× buffers in quicksaves.
 
 ## Native SDL3 video
 
