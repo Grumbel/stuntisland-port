@@ -2,15 +2,19 @@
 
 #include "video.h"
 
-bool stunt_video_init(StuntVideo *video, SDL_Renderer *renderer, int display_height)
+bool stunt_video_init(StuntVideo *video, SDL_Renderer *renderer, int display_height, int scale)
 {
+    video->width = STUNT_WIDTH * scale;
+    video->height = STUNT_HEIGHT * scale;
     video->texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
                                        SDL_TEXTUREACCESS_STREAMING,
-                                       STUNT_WIDTH, STUNT_HEIGHT);
+                                       video->width, video->height);
     if (!video->texture)
         return false;
 
-    return SDL_SetTextureScaleMode(video->texture, SDL_SCALEMODE_NEAREST) &&
+    /* A high-resolution frame is usually shown smaller than its size. */
+    SDL_ScaleMode mode = scale > 1 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST;
+    return SDL_SetTextureScaleMode(video->texture, mode) &&
            SDL_SetRenderLogicalPresentation(renderer, STUNT_WIDTH, display_height,
                                             SDL_LOGICAL_PRESENTATION_LETTERBOX);
 }
@@ -55,10 +59,11 @@ bool stunt_video_draw(StuntVideo *video, SDL_Renderer *renderer,
     if (!SDL_LockTexture(video->texture, NULL, &pixels, &pitch))
         return false;
 
-    for (int y = 0; y < STUNT_HEIGHT; ++y) {
+    for (int y = 0; y < video->height; ++y) {
         Uint32 *row = (Uint32 *)((Uint8 *)pixels + y * pitch);
-        for (int x = 0; x < STUNT_WIDTH; ++x)
-            row[x] = video->colors[indices[y * STUNT_WIDTH + x]];
+        const Uint8 *source = indices + (size_t)y * video->width;
+        for (int x = 0; x < video->width; ++x)
+            row[x] = video->colors[source[x]];
     }
     SDL_UnlockTexture(video->texture);
 

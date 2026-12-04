@@ -53,6 +53,7 @@ bool render_find(const uint8_t *image, size_t size, uint32_t image_address, Rend
         word(image, offset + 79) != draw || word(image, offset + 111) != front)
         return false;
     render->active = true;
+    render->flip_entry = image_address + (uint32_t)offset;
     render->flip_return = image_address + (uint32_t)(offset + flip.count - 1);
     render->draw_buffer = draw;
     render->front_buffer = front;

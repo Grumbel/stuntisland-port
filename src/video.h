@@ -15,10 +15,13 @@ enum {
 
 typedef struct {
     SDL_Texture *texture;
+    int width, height;
     Uint32 colors[256];
 } StuntVideo;
 
-bool stunt_video_init(StuntVideo *video, SDL_Renderer *renderer, int display_height);
+/* The frame is scale times 320x200, shown at a 320x display_height logical
+   size. */
+bool stunt_video_init(StuntVideo *video, SDL_Renderer *renderer, int display_height, int scale);
 bool stunt_video_fullscreen_key(SDL_Window *window, const SDL_KeyboardEvent *key);
 bool stunt_video_set_palette(StuntVideo *video, const Uint8 *rgb6);
 bool stunt_video_draw(StuntVideo *video, SDL_Renderer *renderer,

@@ -5,6 +5,7 @@
 #include "dos.h"
 #include "mz.h"
 #include "midi.h"
+#include "hires.h"
 #include "render.h"
 #include "sound.h"
 #include "video.h"
@@ -40,6 +41,8 @@ typedef struct {
     SDL_Gamepad *gamepad;
     Controls controls;
     Render render;
+    Hires *hires;
+    uint8_t *hires_frame;
     unsigned joystick_reads, joystick_axis[4];
     uint64_t joystick_at, throttle_at;
     uint16_t throttle;
@@ -123,13 +126,14 @@ static bool start_video(Trace *trace, uc_engine *cpu)
     trace->mode13 = true;
     if (trace->renderer)
         return true;
-    int scale = trace->snapshot ? 1 : 2;
+    int frame_scale = trace->hires ? hires_scale(trace->hires) : 1;
+    int scale = trace->snapshot ? frame_scale : SDL_max(2, SDL_min(frame_scale, 4));
     int display_height = trace->snapshot ? STUNT_HEIGHT : STUNT_DISPLAY_HEIGHT;
     SDL_WindowFlags flags = trace->snapshot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE;
     if (!SDL_CreateWindowAndRenderer("Stunt Island", STUNT_WIDTH * scale,
                                      display_height * scale, flags,
                                      &trace->window, &trace->renderer) ||
-        !stunt_video_init(&trace->video, trace->renderer, display_height)) {
+        !stunt_video_init(&trace->video, trace->renderer, display_height, frame_scale)) {
         trace->video_failed = true;
         return false;
     }
@@ -569,6 +573,8 @@ static void flip_done(uc_engine *cpu, uint64_t address, uint32_t size, void *use
     (void)address;
     (void)size;
     Trace *trace = user;
+    if (trace->hires)
+        hires_flip_done(trace->hires, cpu);
     if (trace->mode13 && trace->renderer)
         show_frame(trace, cpu);
 }
@@ -586,8 +592,13 @@ static void show_frame(Trace *trace, uc_engine *cpu)
         memcmp(indices, trace->indices, sizeof(indices)) == 0)
         return;
 
+    const uint8_t *frame = indices;
+    if (trace->hires) {
+        hires_compose(trace->hires, cpu, indices, trace->hires_frame);
+        frame = trace->hires_frame;
+    }
     if (!stunt_video_set_palette(&trace->video, trace->palette) ||
-        !stunt_video_draw(&trace->video, trace->renderer, indices)) {
+        !stunt_video_draw(&trace->video, trace->renderer, frame)) {
         trace->video_failed = true;
         uc_emu_stop(cpu);
         return;
@@ -867,6 +878,8 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     }
 
     SDL_Gamepad *gamepad = trace->gamepad;
+    Hires *hires = trace->hires;
+    uint8_t *hires_frame = trace->hires_frame;
     MidiOutput *midi_output = trace->midi_output;
     SDL_AudioStream *stream = trace->sound.stream;
     bool audio_attempted = trace->sound.audio_attempted;
@@ -875,6 +888,11 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     *trace = save->guest;
     trace->dos = restored;
     trace->gamepad = gamepad;
+    trace->hires = hires;
+    trace->hires_frame = hires_frame;
+    /* The high-resolution images are derived from guest memory. */
+    if (hires)
+        hires_reset(hires);
     trace->midi_output = midi_output;
     stunt_midi_restore(&trace->midi, midi_output);
     trace->sound.stream = stream;
@@ -896,7 +914,7 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
 }
 
 static bool run_game(uint8_t *image, const MzEntry *entry, int root,
-                     int config_root, int state_root, const char *snapshot)
+                     int config_root, int state_root, const char *snapshot, int hires)
 {
     uc_engine *cpu = NULL;
     uc_err error = uc_open(UC_ARCH_X86, UC_MODE_16, &cpu);
@@ -978,6 +996,18 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
     if (error == UC_ERR_OK && trace.render.active)
         error = uc_hook_add(cpu, &flip_hook, UC_HOOK_CODE, flip_done, &trace,
                             trace.render.flip_return, trace.render.flip_return);
+    if (error == UC_ERR_OK && hires) {
+        trace.hires = hires_create(cpu, image, entry->image_size, (uint32_t)image_address,
+                                   &trace.render, hires);
+        trace.hires_frame = trace.hires ? malloc((size_t)STUNT_FRAME_BYTES * hires * hires) : NULL;
+        if (trace.hires_frame) {
+            printf("High-resolution 3D at %dx%d\n", STUNT_WIDTH * hires, STUNT_HEIGHT * hires);
+        } else {
+            hires_destroy(trace.hires);
+            trace.hires = NULL;
+            fprintf(stderr, "stunt-sdl3: no matching 3D renderer routines; drawing at 320x200\n");
+        }
+    }
     uint64_t deadline = SDL_GetTicksNS() + UINT64_C(5000000000);
     QuickSlot *slot = NULL;
     while (error == UC_ERR_OK) {
@@ -1011,6 +1041,8 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
     }
     quick_free(slot);
     dos_close_files(&trace.dos);
+    hires_destroy(trace.hires);
+    free(trace.hires_frame);
     uc_close(cpu);
 
     if (error != UC_ERR_OK)
@@ -1061,11 +1093,12 @@ static void print_help(void)
          "Usage: stunt-sdl3 [OPTIONS] STUNT.EXE [OUTPUT.bmp]\n"
          "\n"
          "  STUNT.EXE     Executable in a writable, extracted game directory.\n"
-         "  OUTPUT.bmp    Run headlessly and save the last visible 320x200 frame.\n"
+         "  OUTPUT.bmp    Run headlessly and save the last visible frame.\n"
          "\n"
          "Options:\n"
          "  -h, --help    Show this help and exit.\n"
          "  --lod8        Enable the 8x renderer detail patch in memory.\n"
+         "  --hires[=N]   Draw the 3D view at N times 320x200 (2-8, default 4).\n"
          "  --            Treat all remaining arguments as paths.\n"
          "\n"
          "Set STUNT_TRACE=1 to log guest interrupts and CPU startup state.\n"
@@ -1079,6 +1112,7 @@ int main(int argc, char **argv)
     const char *paths[2];
     unsigned count = 0;
     bool lod8 = false;
+    int hires = 0;
     bool options = true;
     for (int index = 1; index < argc; ++index) {
         const char *argument = argv[index];
@@ -1089,6 +1123,16 @@ int main(int argc, char **argv)
             return 0;
         } else if (options && !strcmp(argument, "--lod8")) {
             lod8 = true;
+        } else if (options && !strcmp(argument, "--hires")) {
+            hires = 4;
+        } else if (options && !strncmp(argument, "--hires=", 8)) {
+            char *end;
+            long scale = strtol(argument + 8, &end, 10);
+            if (*end || end == argument + 8 || scale < 2 || scale > HIRES_MAX_SCALE) {
+                fprintf(stderr, "stunt-sdl3: --hires expects a scale from 2 to %d\n", HIRES_MAX_SCALE);
+                return 2;
+            }
+            hires = (int)scale;
         } else if (options && argument[0] == '-') {
             fprintf(stderr, "stunt-sdl3: unknown option '%s'. See --help.\n", argument);
             return 2;
@@ -1150,7 +1194,7 @@ int main(int argc, char **argv)
                 int config_root, state_root;
                 if (dos_open_user_dirs(&config_root, &state_root)) {
                     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-                        ok = run_game(image, &entry, root, config_root, state_root, output);
+                        ok = run_game(image, &entry, root, config_root, state_root, output, hires);
                         SDL_Quit();
                     } else {
                         fprintf(stderr, "stunt-sdl3: could not initialize SDL3: %s\n",

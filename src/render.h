@@ -11,8 +11,10 @@
    REVERSE_ENGINEERING.md. */
 typedef struct {
     bool active;
-    /* Linear guest address of the flip's final ret. VGA memory holds the
-       finished frame when it executes. */
+    /* Linear guest addresses of the flip's first instruction and of its
+       final ret. */
+    uint32_t flip_entry;
+    /* VGA memory holds the finished frame when the final ret executes. */
     uint32_t flip_return;
     /* Data-segment offsets of the draw and front buffer segment words. */
     uint16_t draw_buffer, front_buffer;

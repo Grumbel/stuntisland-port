@@ -42,7 +42,7 @@ STUNT_TRACE=1 ...                            # log startup registers and every g
 Environment variables: `STUNT_TRACE`, `STUNT_SOUNDFONT` (set it to empty
 to mute MIDI), and `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. For quick
 iteration without Nix, compile with the same command the flake uses:
-`cc -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 unicorn fluidsynth) -o stunt-sdl3 src/startup-probe.c src/mz.c src/dos.c src/video.c src/sound.c src/midi.c src/controls.c src/render.c src/signature.c $(pkg-config --libs sdl3 unicorn fluidsynth)`.
+`cc -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 unicorn fluidsynth) -o stunt-sdl3 src/startup-probe.c src/mz.c src/dos.c src/video.c src/sound.c src/midi.c src/controls.c src/render.c src/signature.c src/hires.c $(pkg-config --libs sdl3 unicorn fluidsynth) -lm`.
 When adding a source file, update the source list in `flake.nix` (`mkNative`).
 
 ## Architecture (`src/`)
@@ -90,6 +90,10 @@ When adding a source file, update the source list in `flake.nix` (`mkNative`).
 - `signature.c` matches byte signatures (with wildcards) in the unpacked
   image. `controls.c` (joystick patches) and `render.c` (graphics driver
   entry points) use it to locate game routines.
+- `hires.c` implements `--hires`: hooks on the 3D interpreter's
+  primitives redraw them in floating point into a scaled copy of each
+  draw buffer, and `show_frame` presents the composed scaled frame.
+  `quick_load` calls `hires_reset`.
 - `--lod8` patches the unpacked image in memory after matching exactly one
   renderer instruction sequence (`enable_lod8`). The file on disk stays
   unchanged.

@@ -318,10 +318,11 @@ table `21aa`, 4096 steps per turn). `060a` multiplies matrices,
 horizon with colors `41b6` and `41b8`. `3ce3` draws terrain polygons.
 `3c78` fills a clipped 2D rectangle for the user interface.
 
-### Higher-resolution prototype
+### Higher-resolution renderer
 
-A scratch build hooked the interpreter and replayed the 3D primitives
-at 4× (1280×800). The hooks are:
+`--hires` (`src/hires.c`) hooks the interpreter and draws the 3D
+primitives again at 4× (1280×800), or at the scale given with
+`--hires=N`. The hooks are:
 
 - At `4794` and `42ce`: read the polygon's vertex offsets from ES:SI
   and its records from `4450`.
@@ -342,9 +343,23 @@ from the shadow copy are scaled up with nearest-neighbor sampling.
 Comparing against the shadow copy alone is not enough. When the game
 redraws a pixel with its previous value, for example a sky band over
 an unchanged sky, the stale 4× pixels stay visible as ghosts. Write
-tracking roughly halves emulation speed in the prototype. At the
-flip, the dirty rectangles copied into the new draw buffer are copied
-from the front buffer's 4× image.
+tracking costs roughly a quarter to half of the emulation speed. The
+flip's entry syncs the draw buffer. At the flip's final `ret`, the
+dirty rectangles copied into the new draw buffer are copied from the
+front buffer's 4× image where the pixels agree. The displayed frame
+takes the front buffer's 4× image wherever VGA memory matches its
+shadow copy, and scaled VGA pixels everywhere else, for example under
+the mouse cursor and on screens drawn straight into VGA memory.
+
+The host finds every hook site by signature. Each return site is the
+instruction after a far call. Its signature leaves the call target
+open, and the host keeps the one match whose call goes to the
+expected thunk, since the same code after a call also appears for
+other driver thunks. The renderer's data segment comes from the sky
+routine's `mov bp,318b`, and the graphics segment from the thunks'
+`mov bp,2486`. The data offsets are those of the original release.
+A quickload discards the 4× images, which are rebuilt from guest
+memory on the next draw.
 
 #### Terrain
 
@@ -387,13 +402,13 @@ disc of radius `0x600 × [8108]` in direction `8078..807c` through
 `4cf9`, using color `0xef`. `07dc` is a two-color horizon routine
 that uses the table at `1948[810c]`. The intro does not use it.
 
-At 4×, the prototype computes each band line in floating point,
+At 4×, the renderer computes each band line in floating point,
 classifies every pixel by its signed distance along the normal, and
 fills the pixels between consecutive lines.
 
 #### Results
 
-Over 3,030 intro flips, the prototype drew about 149,000 flat
+Over 3,030 intro flips, a prototype of the renderer drew about 149,000 flat
 polygons, 37,000 Gouraud polygons, 81,000 lines, 10,000 terrain
 polygons, and 8,000 sky bands at 4×. Sampling each 4× frame back down
 to 320×200 matches the game's own frame exactly in most frames. In
@@ -405,14 +420,22 @@ These still come through the low-resolution fallback:
 
 - Uniform sky fills (`0bb0` and `0bbd`). They are flat, so scaling
   them is exact.
-- Discs, ellipses, and pixels (opcodes 28 and 29, `1e11` and `1bb8`),
-  including the sun.
+- Ellipses and pixels (opcode 29 and the point form of opcode 28),
+  which likely include the wheels of the intro biplane.
+- The aircraft shadow, which shows stepped edges.
 - Bitmaps through `f13b`, such as explosion sprites and trees, and
   font glyphs.
 
-Bitmaps and the user interface can remain scaled. A host
-implementation must locate these hook sites by signature, so that
-Patch #3 works, and save its 4× buffers in quicksaves.
+Discs (opcode 28, returning at `1e11`) and the sun (`0ebf`) pass a
+span table to `f365`. At `[1952]` in the graphics segment, it holds
+xmin, xmax, ymin, ymax, a zero word, and an inclusive (left, right)
+pair per row. The renderer turns the left and right ends at each row
+center into one polygon and fills it at 4×, which smooths the
+outline.
+
+The signatures were checked against the original release only. Patch
+#3 was not available for testing, so `--hires` falls back to
+320×200 with a message when a site is missing.
 
 ## Native SDL3 video
 

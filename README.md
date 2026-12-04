@@ -41,7 +41,7 @@ hyphen.
 
 | Nix app | Arguments |
 | --- | --- |
-| `stunt-sdl3` | `[--lod8] STUNT.EXE [OUTPUT.bmp]`. Supply the path to the executable inside the extracted game directory. |
+| `stunt-sdl3` | `[--lod8] [--hires[=N]] STUNT.EXE [OUTPUT.bmp]`. Supply the path to the executable inside the extracted game directory. |
 | `startup-probe` | Alias for `stunt-sdl3`, with the same arguments. |
 | `patch3` | `GAME_DIRECTORY SIPatch.zip NEW_GAME_DIRECTORY`. Install Disney's official update into a new copy. The destination's parent must exist. |
 | `frame-viewer` | `FRAME [OUTPUT.bmp]`. Display an indexed VGA frame or export a 320×200 BMP. See the [frame format](REVERSE_ENGINEERING.md#native-sdl3-video). |
@@ -49,8 +49,12 @@ hyphen.
 | Default (`nix run .`) | Alias for the DOSBox-X `stunt` app. |
 
 `--lod8` enables the optional 8× level-of-detail patch in memory.
+`--hires` draws the 3D view at 4× (1280×800), and `--hires=N` at N
+times 320×200 for N from 2 to 8. Menus, bitmaps, and text keep their
+original pixels. It slows emulation by roughly a quarter to a half. See
+[Higher-resolution renderer](REVERSE_ENGINEERING.md#higher-resolution-renderer).
 `OUTPUT.bmp` puts the SDL3 game in capture mode and saves the last
-visible 320×200 frame from a bounded run of up to five seconds. Set
+visible frame, at 320×200 or at the `--hires` size, from a bounded run of up to five seconds. Set
 `SDL_VIDEODRIVER=dummy` when there is no display server. Set
 `STUNT_TRACE=1` to log startup registers and guest interrupts.
 Set `STUNT_SOUNDFONT=/path/to/soundfont.sf2` to replace the default
@@ -60,6 +64,7 @@ instruments and does not reproduce the MT-32's custom timbre messages.
 
 ```sh
 nix run .#stunt-sdl3 -- --lod8 /path/to/StuntIsl/STUNT.EXE
+nix run .#stunt-sdl3 -- --hires /path/to/StuntIsl/STUNT.EXE
 SDL_VIDEODRIVER=dummy STUNT_TRACE=1 nix run .#stunt-sdl3 -- \
   /path/to/StuntIsl/STUNT.EXE startup.bmp
 nix run .#frame-viewer -- capture.frame
