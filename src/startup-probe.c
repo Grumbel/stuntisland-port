@@ -30,6 +30,13 @@ enum {
 
 typedef enum { QUICK_NONE, QUICK_SAVE, QUICK_LOAD } QuickAction;
 
+/* One line of a STUNT_SCRIPT file: "SECONDS COMMAND [ARGUMENTS]". */
+typedef struct {
+    uint64_t at;
+    char command[8];
+    char argument[256];
+} ScriptStep;
+
 typedef struct {
     Dos dos;
     QuickAction quick_action;
@@ -70,6 +77,9 @@ typedef struct {
     StuntVideo video;
     const char *snapshot;
     bool snapshot_failed;
+    ScriptStep *script;
+    size_t script_count, script_next;
+    uint64_t script_clock, script_seen;
     uc_err error;
 } Trace;
 
@@ -447,6 +457,148 @@ static bool mouse_interrupt(Trace *trace, DosRegs *r)
     return true;
 }
 
+static bool load_script(Trace *trace, const char *path)
+{
+    FILE *file = fopen(path, "r");
+    if (!file) {
+        fprintf(stderr, "stunt-sdl3: could not open script '%s': %s\n", path, strerror(errno));
+        return false;
+    }
+    char line[320];
+    unsigned number = 0;
+    bool ok = true;
+    while (ok && fgets(line, sizeof(line), file)) {
+        ++number;
+        double seconds;
+        ScriptStep step = {0};
+        int fields = sscanf(line, "%lf %7s %255[^\n]", &seconds, step.command, step.argument);
+        if (line[strspn(line, " \t\r\n")] == '#' || line[strspn(line, " \t\r\n")] == 0)
+            continue;
+        if (fields < 2 || seconds < 0) {
+            fprintf(stderr, "stunt-sdl3: %s:%u: expected SECONDS COMMAND [ARGUMENTS]\n", path, number);
+            ok = false;
+            break;
+        }
+        ScriptStep *steps = realloc(trace->script, (trace->script_count + 1) * sizeof(*steps));
+        if (!steps) {
+            ok = false;
+            break;
+        }
+        step.at = (uint64_t)(seconds * SDL_NS_PER_SECOND);
+        trace->script = steps;
+        trace->script[trace->script_count++] = step;
+    }
+    fclose(file);
+    return ok;
+}
+
+static uint16_t script_key(const char *name)
+{
+    SDL_Keymod modifiers = 0;
+    for (;;) {
+        if (!SDL_strncasecmp(name, "shift+", 6)) {
+            modifiers |= SDL_KMOD_LSHIFT;
+            name += 6;
+        } else if (!SDL_strncasecmp(name, "ctrl+", 5)) {
+            modifiers |= SDL_KMOD_LCTRL;
+            name += 5;
+        } else if (!SDL_strncasecmp(name, "alt+", 4)) {
+            modifiers |= SDL_KMOD_LALT;
+            name += 4;
+        } else {
+            break;
+        }
+    }
+    return bios_key(SDL_GetKeyFromName(name), modifiers);
+}
+
+/* Saves the indexed VGA frame with the current palette at 320x200. */
+static bool script_shot(Trace *trace, uc_engine *cpu, const char *path)
+{
+    SDL_Surface *surface = SDL_CreateSurface(STUNT_WIDTH, STUNT_HEIGHT, SDL_PIXELFORMAT_INDEX8);
+    SDL_Palette *palette = surface ? SDL_CreateSurfacePalette(surface) : NULL;
+    bool ok = palette && uc_mem_read(cpu, 0xa0000, surface->pixels, STUNT_FRAME_BYTES) == UC_ERR_OK;
+    for (int index = 0; ok && index < 256; ++index) {
+        const uint8_t *rgb = trace->palette + index * 3;
+        palette->colors[index] = (SDL_Color){ (Uint8)(rgb[0] * 255 / 63), (Uint8)(rgb[1] * 255 / 63),
+                                              (Uint8)(rgb[2] * 255 / 63), 255 };
+    }
+    ok = ok && SDL_SaveBMP(surface, path);
+    SDL_DestroySurface(surface);
+    return ok;
+}
+
+static bool script_dump(uc_engine *cpu, const char *path)
+{
+    uint8_t *memory = malloc(REAL_MODE_SIZE);
+    FILE *file = memory ? fopen(path, "wb") : NULL;
+    bool ok = file && uc_mem_read(cpu, 0, memory, REAL_MODE_SIZE) == UC_ERR_OK &&
+              fwrite(memory, REAL_MODE_SIZE, 1, file) == 1;
+    if (file && fclose(file))
+        ok = false;
+    free(memory);
+    return ok;
+}
+
+/* Runs the script steps that are due. The script clock follows guest time
+   but advances at most 50 ms per check, so a host stall delays the script
+   instead of firing the steps it skipped over all at once. */
+static void run_script(Trace *trace, uc_engine *cpu, uint64_t now)
+{
+    if (trace->script_seen)
+        trace->script_clock += SDL_min(now - trace->script_seen, 50 * SDL_NS_PER_MS);
+    trace->script_seen = now;
+    while (trace->script_next < trace->script_count &&
+           trace->script[trace->script_next].at <= trace->script_clock) {
+        const ScriptStep *step = &trace->script[trace->script_next++];
+        const char *command = step->command, *argument = step->argument;
+        float x, y;
+        bool ok = true;
+        if (!strcmp(command, "key")) {
+            uint16_t key = script_key(argument);
+            ok = key != 0;
+            if (ok && trace->controls.active)
+                throttle_key(trace, key);
+            if (ok)
+                queue_key(trace, key);
+        } else if (!strcmp(command, "move") && sscanf(argument, "%f %f", &x, &y) == 2) {
+            trace->mouse_x = SDL_clamp(x, 0, STUNT_WIDTH - 1);
+            trace->mouse_y = SDL_clamp(y, 0, STUNT_HEIGHT - 1);
+        } else if (!strcmp(command, "mickey") && sscanf(argument, "%f %f", &x, &y) == 2) {
+            trace->mouse_dx += x;
+            trace->mouse_dy += y;
+        } else if (!strcmp(command, "down") || !strcmp(command, "up")) {
+            unsigned button = !strcmp(argument, "right") ? 1 : 0;
+            uint16_t mask = (uint16_t)(1u << button);
+            if (command[0] == 'd') {
+                trace->mouse_buttons |= mask;
+                trace->mouse_clicks |= mask;
+                ++trace->mouse_presses[button];
+            } else {
+                trace->mouse_buttons &= (uint16_t)~mask;
+                ++trace->mouse_releases[button];
+            }
+        } else if (!strcmp(command, "shot")) {
+            ok = script_shot(trace, cpu, argument);
+        } else if (!strcmp(command, "poke")) {
+            unsigned segment, offset, value;
+            ok = sscanf(argument, "%x:%x %x", &segment, &offset, &value) == 3;
+            uint8_t word[2] = { (uint8_t)value, (uint8_t)(value >> 8) };
+            ok = ok && uc_mem_write(cpu, (uint64_t)segment * 16 + offset, word, 2) == UC_ERR_OK;
+        } else if (!strcmp(command, "dump")) {
+            ok = script_dump(cpu, argument);
+        } else if (!strcmp(command, "quit")) {
+            trace->quit = true;
+            uc_emu_stop(cpu);
+            return;
+        } else {
+            ok = false;
+        }
+        if (!ok)
+            fprintf(stderr, "stunt-sdl3: script step '%s %s' failed\n", command, argument);
+    }
+}
+
 static void show_frame(Trace *trace, uc_engine *cpu);
 
 static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void *user)
@@ -496,6 +648,11 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
         trace->bios_ticks = ticks;
     }
 
+    if (trace->script) {
+        run_script(trace, cpu, now);
+        if (trace->quit)
+            return;
+    }
     if (!trace->mode13)
         return;
 
@@ -916,6 +1073,7 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
 static bool run_game(uint8_t *image, const MzEntry *entry, int root,
                      int config_root, int state_root, const char *snapshot, int hires)
 {
+    const char *script = getenv("STUNT_SCRIPT");
     uc_engine *cpu = NULL;
     uc_err error = uc_open(UC_ARCH_X86, UC_MODE_16, &cpu);
     if (error != UC_ERR_OK) {
@@ -956,6 +1114,13 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
             .dta = (uint32_t)psp_address + 0x80
         }
     };
+    if (script && *script && !load_script(&trace, script)) {
+        free(trace.script);
+        uc_close(cpu);
+        return false;
+    }
+    if (trace.script)
+        snapshot = trace.snapshot = NULL;
     stunt_midi_reset(&trace.midi, NULL);
     open_gamepad(&trace);
     trace.dos.gamepad_config = trace.gamepad != NULL;
@@ -1040,6 +1205,7 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
         }
     }
     quick_free(slot);
+    free(trace.script);
     dos_close_files(&trace.dos);
     hires_destroy(trace.hires);
     free(trace.hires_frame);

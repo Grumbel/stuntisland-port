@@ -57,6 +57,27 @@ original pixels. It slows emulation by roughly a quarter to a half. See
 visible frame, at 320×200 or at the `--hires` size, from a bounded run of up to five seconds. Set
 `SDL_VIDEODRIVER=dummy` when there is no display server. Set
 `STUNT_TRACE=1` to log startup registers and guest interrupts.
+Set `STUNT_SCRIPT=FILE` to drive the game from a script of
+`SECONDS COMMAND [ARGUMENTS]` lines, timed in guest seconds since
+start. Blank lines and lines starting with `#` are skipped. A script
+disables the five-second capture limit, so end it with `quit`. Guest
+time follows the wall clock, so on a busy host the game can fall
+behind the script. Leave a few seconds between menu steps.
+
+| Command | Effect |
+| --- | --- |
+| `key NAME` | Types an SDL key name, optionally prefixed with `shift+`, `ctrl+`, or `alt+` |
+| `mickey DX DY` | Moves the mouse by relative mickeys, which is what the menus read |
+| `move X Y` | Sets the absolute mouse position |
+| `down [right]`, `up [right]` | Presses or releases the left (or right) mouse button |
+| `shot FILE.bmp` | Saves the 320×200 VGA frame with its palette |
+| `dump FILE` | Saves the 1 MB guest address space |
+| `poke SEG:OFF VALUE` | Writes a hexadecimal word into guest memory |
+| `quit` | Ends the run |
+
+The menus track the cursor from relative motion, so a click is most
+reliable after `mickey -2000 -2000` pins the cursor to the top-left
+corner and a second `mickey` moves it to the target.
 Set `STUNT_SOUNDFONT=/path/to/soundfont.sf2` to replace the default
 GeneralUser GS bank, or `STUNT_SOUNDFONT=` to mute MIDI music. The game’s
 original Roland driver sends notes to FluidSynth, which uses SoundFont
