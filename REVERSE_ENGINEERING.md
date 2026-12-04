@@ -437,6 +437,127 @@ The signatures were checked against the original release only. Patch
 #3 was not available for testing, so `--hires` falls back to
 320×200 with a message when a site is missing.
 
+### Camera, field of view, and stereo
+
+This section covers the in-flight views that a VR mode needs: the
+first-person cockpit view and the pilot view (F9). Addresses are in
+segment `1000` with `DS=2486` unless stated otherwise, from the
+original release. The values were measured with `STUNT_SCRIPT` runs
+that fly the A10 from the airfield's scout list.
+
+#### Per-view call chain
+
+`64ad` sets `BX=b698` (the camera table) and `64b0` calls `6511`
+with `AX` set to the camera index (`[8ea0]`, 0 in flight). `6511`
+renders one 3D view:
+
+1. `67c3` sets up the camera.
+2. `1f59:0a05` draws the sky, or `1f59:07dc` when `[91c4]` is
+   nonzero.
+3. `739c` draws the scene.
+
+Afterwards `64b0` draws the overlays, for example the "PILOT VIEW"
+text through `b3cd`.
+
+`6718` sets the viewport from `AX`=x, `BX`=y, `CX`=width, and
+`DX`=height. It writes the clip rectangle to `318b:41c0`–`41c6` and
+`91e2`–`91e8`, and the projection center `x + w/2`, `y + h/2` to
+`318b:41c8` and `41ca`. The pilot view calls it at `3de0` with
+(0, 0, 320, 170). The views observed in flight:
+
+| View | Clip rows | Center | Field of view at f = 256 |
+| --- | --- | --- | --- |
+| Cockpit | 0–133 | (160, 81) | 64° × 29° (17.6° up, 11.7° down) |
+| Pilot (F9) | 0–169 | (160, 85) | 64° × 37° |
+
+The cockpit center lies below the middle of its clip rectangle, so
+the horizon sits low in the window above the panel. The panel is a
+2D image below row 133, outside the 3D viewport. The black nose in
+both views is 3D: `739c` skips the own aircraft (`[922c]`) in its
+object loop, and `71c7` draws it separately as a silhouette in color
+0 (`806c = ff`). It therefore gets correct parallax in stereo.
+
+#### Camera setup and zoom (`67c3`)
+
+The camera record is `[bx+2e+2·ax]`. For camera 0 it is `9a78`,
+which is `[922c]`, the own aircraft. `67c3` reads these fields:
+
+- The 32-bit eye position x, y, z at record `+4`. It is copied to
+  `99b6`–`99c0`.
+- The angles at `+10`, `+12`, and `+14`. They go to `BX`, `BP`, and
+  `SI`, and `SI` is the yaw.
+- The look direction `[91d4]`, set by F1–F4. Value 1 adds `4000h`
+  to the yaw and swaps and negates `BX`/`BP`, 2 subtracts `4000h`,
+  3 adds `8000h`, and 4 calls `5102`.
+
+The zoom is the camera's own value `[bx+7e+2·ax]` times the global
+zoom `[9204]`. Camera 0's value is at `2486:b716` and is `2000h` in
+flight. `67bf` sets `[9204]` from `AX`. The flight code at `3dc1` and
+`2eff` rewrites it to `7fffh` every frame, so poke the camera's value
+instead. `67c3` normalizes the product with up to three left shifts
+until bit 14 is set. It stores the mantissa in `91ea` and
+`318b:8108`, its square in `318b:810a`, and the remaining shift count
+in `91ec` and `318b:810c`. The effective focal length is
+
+    f = 256 · (camera zoom / 2000h) · ([9204] / 7fffh),  at most 2048
+
+and the horizontal field of view is `2·atan(160/f)`.
+
+`1f59:04e5` builds the rotation from the angles into `318b:80d2`,
+`1f59:0681` transposes it into `80ae`, and `68a3` writes the camera
+matrix to `318b:80c0`. Rows 0 and 1 are multiplied by the mantissa
+and row 2 is shifted right by `810c`. `6887` then builds a second
+matrix at `318b:809c`. The rows are contiguous 1.15 fixed-point
+words. Row 0 is camera x (screen right), row 1 is camera y (screen
+down), and row 2 is the view direction. On the runway facing world
++x they were (0, 0, −32766), (0, 32765, 0), and (32766, 0, 0). World
+y points down, and the eye height on the runway is y = −35998.
+
+Projection is `sx = (x << 8)/z + [41c8]` and
+`sy = (y << 8)/z + [41ca]`, and the frustum outcodes compare x and y
+against z. Because the zoom is folded into the matrix, the frustum
+is always 90° in scaled camera space. Culling, terrain, sky, and the
+sun all follow a zoom change with no other patch. Halving camera 0's
+zoom to `1000h` (f = 128, 103° horizontal) renders a consistent wider
+view, including the nose silhouette. Smaller values are untested.
+
+#### Eye position
+
+`739c` loads the eye from `99b6`–`99c0`, as x in `DX:AX`, y in
+`BP:BX`, and z in `DI:CX`. It calls `1f59:03f5`, which stores the
+32-bit camera translation R·(−eye)/2 in `318b:41d4`, `41d8`, and
+`41dc`. Camera-space units are half world units. The traversal also
+keeps the negated eye in `b940`–`b94a`.
+
+A code hook at the entry of `6887` (linear `16887`) can still change
+the eye, because the matrix is already built and the eye copy has not
+been read yet. Adding `N · row0/|row0|` to the three dwords at
+`99b6` moves the eye sideways by N world units. Offsets of ±3000 and
+±30000 gave the expected parallax: the nose shifts most, distant
+terrain least, and the sky not at all.
+
+At a displayed 195 mph the eye moved 3,504,078 units in 2 s, which is
+about 6,100 units per foot or 20,000 per meter. The cockpit eye is
+then about 1.8 m above the runway. A 64 mm interpupillary distance is
+about 1,280 units, or ±640 per eye.
+
+#### VR rendering plan
+
+These steps are a proposal. Only the zoom change and the eye offset
+above were tested.
+
+- Render each eye by running `67c3`, the sky, and `739c` once per
+  eye. Offset `99b6` along row 0 by ±IPD/2 at `6887`. The `--hires`
+  primitive hooks capture each pass into its own buffer.
+- Set the field of view per eye through camera 0's zoom. Use the
+  viewport and the center at `41c8`/`41ca` for an asymmetric
+  frustum.
+- Apply head tracking by composing the head rotation into `80c0`
+  at `6887`, before `809c` is derived from it, and keep the scale of
+  rows 0–1 and the shift of row 2.
+- Draw the cockpit panel, which is 2D, as a separate textured quad
+  instead of part of the 3D view.
+
 ## Native SDL3 video
 
 `nix build .#frame-viewer` builds the native framebuffer viewer.
