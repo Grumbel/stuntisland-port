@@ -101,8 +101,9 @@ When adding a source file, update the source list in `flake.nix` (`mkNative`).
 
 `tools/` contains `patch3.sh` (installs Disney Patch #3 into a new game copy),
 `capture-reference.c` (an LD_PRELOAD SDL2 shim that captures DOSBox-X
-frames), and `pack-vga-frame.py` (converts a captured RGB frame into the
-indexed `.frame` format).
+frames), `pack-vga-frame.py` (converts a captured RGB frame into the
+indexed `.frame` format), and `dump-set.py` (prints the event scripts of a
+`.SET` scene file).
 
 ## Reference material
 
@@ -111,6 +112,8 @@ indexed `.frame` format).
   pixel-comparison procedure. Addresses differ between game releases
   (the original release and Patch #3), so match instruction signatures
   instead of hard-coding offsets.
+- `MISSIONS.md` describes the goal scripts of the 32 contest stunts and
+  the `.SET` scene format.
 - `CONTROLS.md` lists the host shortcuts and the game key mappings. Update
   it when input handling changes. README.md documents the CLI and
   environment variables, so keep it in sync when they change.
