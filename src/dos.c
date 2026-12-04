@@ -107,8 +107,9 @@ static bool dos_name(const char *path, size_t length, char name[13])
         unsigned char c = (unsigned char)path[i];
         if (c >= 'a' && c <= 'z')
             c -= 'a' - 'A';
+        /* Accept the punctuation DOS allows, e.g. 'TEMP.$$$'. */
         if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-              c == '.' || c == '_' || c == '-'))
+              (c && strchr(".!#$%&'()-@^_`{}~", c))))
             return false;
         name[i] = (char)c;
     }
