@@ -1,8 +1,10 @@
 Stunt Island file formats
 =========================
 
-These notes describe the files of the 1992 English release. Values
-are little-endian unless a format says otherwise.
+These notes describe the files of the 1992 English release. The GOG
+installer setup_stunt_island_2.0.0.3.exe is Inno Setup 5.5.0 and holds
+the same game tree; it is not itself a game format. Values are
+little-endian unless a format says otherwise.
 Several extensions are the same container with a different payload.
 Where a layout is only partly decoded, the description says so.
 
@@ -37,23 +39,14 @@ Extension   Format                         Description
 RS archive layout, shared by .RES, .SMP, .ZCR, .ESS, and the XMIDI
 extensions, is in rs.txt.
 
-Archive extras
---------------
-
-These sit next to the game in this copy. The game does not load them.
-
-.DIZ        FILE_ID.DIZ                   BBS catalog text. See diz.txt.
-.BA1        DOSBox launcher script        See ba1.txt.
-CRACK.EXE   small unpacked MZ             Not part of the Disney release.
-
 Directories
 -----------
 
 RES\        resource archives
 SETS\       .SET scenes
 VAULT\      films and takes
-PILOTS\     one file per pilot
-SIFILMS\    a second copy of a film plus its .ALL companion
+PILOTS\     one file per pilot. The GOG tree ships an empty dummy.txt
+            so the directory exists; a played pilot replaces that.
 
 The installer script names floppy markers DISK#.CN_ under RES, SETS,
 and VAULT. They are not in the installed tree.

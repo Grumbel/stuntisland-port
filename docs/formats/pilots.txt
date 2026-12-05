@@ -4,7 +4,8 @@ Pilot files (savegames)
 A pilot is the savegame. PILOTS\<nickname> is one file, and the nickname
 is the DOS filename (ACE, PORKINS, …), not a field inside the file.
 STUNT.EXE keeps the record at DS:8D90 and always writes 210 (0xD2) bytes.
-A shorter file is not a pilot record.
+The GOG installer only adds an empty PILOTS\dummy.txt so the directory
+exists. That file is not a pilot.
 
 Layout, from the original release (load segment 1000). Checked against
 PILOTS\ACE (real name "Grumbel", 210 bytes).

@@ -89,7 +89,9 @@ HELP
             [ pkgs.sdl3 pkgs.unicorn pkgs.fluidsynth ] "sdl3 unicorn fluidsynth").overrideAttrs (old: {
               nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.makeWrapper ];
               postInstall = ''
-                wrapProgram "$out/bin/stunt-sdl3" --set-default STUNT_SOUNDFONT \
+                wrapProgram "$out/bin/stunt-sdl3" \
+                  --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.innoextract pkgs.coreutils ]} \
+                  --set-default STUNT_SOUNDFONT \
                   "${pkgs.soundfont-generaluser-gs}/share/soundfonts/GeneralUser-GS.sf2"
               '';
             });

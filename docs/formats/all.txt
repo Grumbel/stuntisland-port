@@ -3,7 +3,8 @@
 
 MAKEONE writes a .ALL next to a film. PLAYONE uses it to replay every
 object's motion. The manual lists the pair as the film name plus .FLM
-and the same name plus .ALL.
+and the same name plus .ALL. The GOG installer does not ship an .ALL;
+one is produced by running MAKEONE on a film.
 
 The file does not start with "FILM" or "RS". One MAKEONE output begins
 with the u16 0x007F and then a packed list of words. The record layout

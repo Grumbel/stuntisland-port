@@ -17,10 +17,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
+#include <spawn.h>
 #include <stdio.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
+
+extern char **environ;
 
 enum {
     REAL_MODE_SIZE = 1024 * 1024,
@@ -1312,13 +1317,114 @@ static bool enable_lod8(uint8_t *image, size_t size)
     return true;
 }
 
+/* GOG.com ships the game as an Inno Setup installer. innoextract unpacks it. */
+static bool is_inno_setup(const uint8_t *data, size_t size)
+{
+    const char mark[] = "Inno Setup";
+    const size_t mark_len = sizeof(mark) - 1;
+    size_t limit = size < 512 * 1024 ? size : 512 * 1024;
+    if (limit < mark_len)
+        return false;
+    for (size_t index = 0; index <= limit - mark_len; ++index) {
+        if (memcmp(data + index, mark, mark_len) == 0)
+            return true;
+    }
+    return false;
+}
+
+static int mkdir_parents(char *path)
+{
+    for (char *slash = path + 1; *slash; ++slash) {
+        if (*slash != '/')
+            continue;
+        *slash = '\0';
+        if (mkdir(path, 0755) && errno != EEXIST)
+            return -1;
+        *slash = '/';
+    }
+    if (mkdir(path, 0755) && errno != EEXIST)
+        return -1;
+    return 0;
+}
+
+static int run_command(char *const argv[])
+{
+    pid_t pid;
+    int error = posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ);
+    if (error) {
+        errno = error;
+        return -1;
+    }
+    int status;
+    if (waitpid(pid, &status, 0) < 0)
+        return -1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        return -1;
+    return 0;
+}
+
+/* Unpack the GOG installer into the XDG cache and return app/STUNT.EXE.
+   The caller frees the path. A matching size and mtime reuses the cache. */
+static char *extract_gog_installer(const char *installer)
+{
+    struct stat info;
+    if (stat(installer, &info)) {
+        fprintf(stderr, "stunt-sdl3: could not stat '%s': %s\n", installer, strerror(errno));
+        return NULL;
+    }
+    const char *cache_home = getenv("XDG_CACHE_HOME");
+    char cache[1024];
+    if (cache_home && cache_home[0] == '/')
+        snprintf(cache, sizeof(cache), "%s/stunt-island/gog-%lld-%lld",
+                 cache_home, (long long)info.st_size, (long long)info.st_mtime);
+    else {
+        const char *home = getenv("HOME");
+        if (!home || home[0] != '/') {
+            fprintf(stderr, "stunt-sdl3: HOME is unset; cannot cache the GOG installer\n");
+            return NULL;
+        }
+        snprintf(cache, sizeof(cache), "%s/.cache/stunt-island/gog-%lld-%lld",
+                 home, (long long)info.st_size, (long long)info.st_mtime);
+    }
+
+    char *executable = NULL;
+    if (SDL_asprintf(&executable, "%s/app/STUNT.EXE", cache) < 0)
+        return NULL;
+    if (access(executable, R_OK) == 0)
+        return executable;
+
+    char *rm[] = { "rm", "-rf", cache, NULL };
+    if (run_command(rm)) {
+        fprintf(stderr, "stunt-sdl3: could not clear '%s': %s\n", cache, strerror(errno));
+        goto fail;
+    }
+    if (mkdir_parents(cache)) {
+        fprintf(stderr, "stunt-sdl3: could not create '%s': %s\n", cache, strerror(errno));
+        goto fail;
+    }
+    fprintf(stderr, "stunt-sdl3: extracting '%s' with innoextract\n", installer);
+    char *extract[] = {
+        "innoextract", "-e", "-s", "-m", "-d", cache, "-I", "app", (char *)installer, NULL
+    };
+    if (run_command(extract) || access(executable, R_OK)) {
+        fprintf(stderr, "stunt-sdl3: innoextract failed on '%s'\n", installer);
+        goto fail;
+    }
+    return executable;
+fail:
+    SDL_free(executable);
+    return NULL;
+}
+
 static void print_help(void)
 {
     puts("Run the original Stunt Island DOS executable with the Linux SDL3 host.\n"
          "\n"
          "Usage: stunt-sdl3 [OPTIONS] STUNT.EXE [OUTPUT.bmp]\n"
          "\n"
-         "  STUNT.EXE     Executable in a writable, extracted game directory.\n"
+         "  STUNT.EXE     Executable in the game directory, or the GOG\n"
+         "                setup_stunt_island_*.exe installer. The installer is\n"
+         "                unpacked with innoextract into the XDG cache.\n"
          "  OUTPUT.bmp    Run headlessly and save the last visible frame.\n"
          "\n"
          "Options:\n"
@@ -1375,6 +1481,7 @@ int main(int argc, char **argv)
     }
 
     const char *executable = paths[0];
+    char *extracted = NULL;
     const char *output = count == 2 ? paths[1] : NULL;
     size_t file_size;
     uint8_t *file = SDL_LoadFile(executable, &file_size);
@@ -1382,11 +1489,26 @@ int main(int argc, char **argv)
         fprintf(stderr, "stunt-sdl3: could not read '%s': %s\n", executable, SDL_GetError());
         return 1;
     }
+    if (is_inno_setup(file, file_size)) {
+        SDL_free(file);
+        file = NULL;
+        extracted = extract_gog_installer(executable);
+        if (!extracted)
+            return 1;
+        executable = extracted;
+        file = SDL_LoadFile(executable, &file_size);
+        if (!file) {
+            fprintf(stderr, "stunt-sdl3: could not read '%s': %s\n", executable, SDL_GetError());
+            SDL_free(extracted);
+            return 1;
+        }
+    }
 
     size_t capacity = CONVENTIONAL_END * 16 - LOAD_SEGMENT * 16;
     uint8_t *image = malloc(capacity);
     if (!image) {
         SDL_free(file);
+        SDL_free(extracted);
         fprintf(stderr, "stunt-sdl3: could not allocate the guest load image\n");
         return 1;
     }
@@ -1440,6 +1562,7 @@ int main(int argc, char **argv)
     }
 
     free(image);
+    SDL_free(extracted);
     if (ok && output)
         printf("Saved frame to '%s'\n", output);
     return ok ? 0 : 1;

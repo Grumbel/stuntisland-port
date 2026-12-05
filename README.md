@@ -5,8 +5,15 @@ runs the original x86 code while the host provides Linux file access,
 SDL3 video, mouse and gamepad input, Sound Blaster PCM, and MPU-401
 MIDI playback. Some DOS services are still pending.
 
-You’ll need an extracted copy of the original game. The SDL3 host reads
-the executable and assets from that copy, which can be read-only.
+You’ll need the original game. Pass either an extracted game directory’s
+`STUNT.EXE`, or the GOG installer `setup_stunt_island_*.exe`. That
+installer is Inno Setup. The host unpacks the `app` tree with
+`innoextract` (no Wine) into `$XDG_CACHE_HOME/stunt-island` and runs
+`app/STUNT.EXE` from there. The same command by hand is:
+
+```sh
+innoextract -e -m -d /tmp/stunt-island -I app setup_stunt_island_2.0.0.3.exe
+```
 
 | SDL3 host files | Directory | Default directory |
 | --- | --- | --- |
@@ -43,7 +50,7 @@ hyphen.
 
 | Nix app | Arguments |
 | --- | --- |
-| `stunt-sdl3` | `[--lod8] [--hires[=N]] STUNT.EXE [OUTPUT.bmp]`. Supply the path to the executable inside the extracted game directory. |
+| `stunt-sdl3` | `[--lod8] [--hires[=N]] STUNT.EXE [OUTPUT.bmp]`. `STUNT.EXE` may be the executable inside the game directory, or the GOG Inno Setup installer. |
 | `startup-probe` | Alias for `stunt-sdl3`, with the same arguments. |
 | `patch3` | `GAME_DIRECTORY SIPatch.zip NEW_GAME_DIRECTORY`. Install Disney's official update into a new copy. The destination's parent must exist. |
 | `frame-viewer` | `FRAME [OUTPUT.bmp]`. Display an indexed VGA frame or export a 320×200 BMP. See the [frame format](REVERSE_ENGINEERING.md#native-sdl3-video). |
