@@ -1,0 +1,32 @@
+RS resource archive
+===================
+
+Every .RES, .SMP, .ZCR, .ESS, .XMI, .XMA, .XMM, and .XMP file in the
+archive is this container. The extension tells the game which payload
+to expect. The payload formats are described in res.txt, smp.txt,
+zcr.txt, ess.txt, and xmidi.txt.
+
+Layout
+------
+
+Offset  Size  Field
+0       2     ASCII "RS"
+2       2     archive id, unique per library (MUSIC1.* share one id,
+              MUSIC2.* share another, and COMMNSND.SMP matches
+              COMMNSND.ZCR)
+4       4     byte offset of the name table
+8       4×N   resource offsets, including a final offset equal to the
+              file size
+
+N is (name_table_offset - 8) / 4. There are N-1 resources. Resource i
+occupies [offset i, offset i+1).
+
+The name table runs from the name-table offset up to the first resource
+offset. It is NUL-separated text. Many libraries have one name per
+resource, sometimes with one extra trailing name. Shape libraries often
+store names that do not line up one-for-one with resources, and some
+name bytes are not text (ANIMS.RES, FASTSPR.RES). SCENES.RES has almost
+no name table; the titles live inside the resources.
+
+Checked against every RS file in the 1.0 archive: the offset list is
+monotonic and the last offset equals the file size.

@@ -1,0 +1,13 @@
+.ZCR commentary index
+======================
+
+RES\COMMNSND.ZCR is an RS archive (rs.txt) with the same archive id as
+RES\COMMNSND.SMP (0x21C3). It is the text side of the common-sound bank.
+
+The name table is the spoken lines and engine categories, for example
+"Common Sounds", "(*Jet)", "(Wait a minute...)", "(Cut.)".
+
+There are 32 resources, matching COMMNSND.SMP. Most resources are a
+single byte 0x04. A few are longer binary records beginning with 0x04.
+Those bytes are not decoded. They line up with the sample slots of the
+same index in COMMNSND.SMP.

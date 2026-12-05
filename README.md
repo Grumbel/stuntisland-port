@@ -30,7 +30,9 @@ nix build .#stunt-sdl3
 
 See [Controls](CONTROLS.md) for keyboard shortcuts and gamepad mappings.
 [Reverse-engineering notes](REVERSE_ENGINEERING.md) cover the startup
-trace, original executable, and reference capture workflow.
+trace, original executable, and reference capture workflow. File
+formats from the original game are listed in
+[docs/formats/OVERVIEW.txt](docs/formats/OVERVIEW.txt).
 
 ## Command-line reference
 

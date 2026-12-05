@@ -1,0 +1,10 @@
+Pilot files
+===========
+
+PILOTS\ holds one file per pilot. The file name is the pilot's name.
+Startup looks the directory up after reading GAME.CFG.
+
+The only file in this archive is PILOTS\F, two bytes, 0D 0A. That is
+not enough to recover the saved-pilot record. Files the game writes
+later land in the host's XDG state directory, under the same relative
+name.

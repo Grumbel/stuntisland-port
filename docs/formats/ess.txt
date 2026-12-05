@@ -1,0 +1,14 @@
+.ESS digital music
+===================
+
+RES\MUSIC1.ESS (archive id 0x10C0, 15 cues) and RES\MUSIC2.ESS (archive
+id 0x0FC1, 14 cues) are RS archives (rs.txt). They hold the digitized
+form of the music cues that the .XMI, .XMA, .XMM, and .XMP files store
+as XMIDI.
+
+Cue names match the other music banks: "Music #1", "action1", "bump1",
+"chase1", "country", and so on.
+
+Each resource begins with the four bytes 01 01 00 00 and continues as
+sample data. Sizes in this archive run from about 17 KB to about 100 KB.
+The playback rate is not decoded.

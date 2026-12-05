@@ -1,0 +1,59 @@
+.SET scene
+==========
+
+A stunt or location. The contest scenes are SETS\*.SET. The user saves
+further scenes beside them. Names follow DOS 8.3; see FILENAMES.md.
+
+All values are little-endian. The layout was checked against TYPESET
+for every shipped set. Header offsets follow Neil Halelamien's notes.
+The event encoding is documented in full in MISSIONS.md under
+"The .SET file format".
+
+Offset  Size     Field
+0x00    0x54     header
+0x54    67 × N   event slots, N = byte at 0x53
+...     64 × M   props through end of file
+
+Header
+------
+
+Offset  Size  Meaning
+0x00    0x19  scene name, NUL-terminated (stale bytes may follow the NUL)
+0x27    1     recording setting
+0x28    2     first-take bonus, dollars
+0x2A    2     crash penalty, dollars
+0x2C    1     equipment bits
+0x2E    1     time of day
+0x31    1     default camera
+0x32    1     weapon: 0 none, 1 gun, 2 missile, 3 bomb
+0x33    1     maximum takes
+0x34    2     take penalty, dollars
+0x52    1     8 in every shipped set
+0x53    1     number of event slots
+
+Event slot (67 bytes)
+---------------------
+
++0    5 bytes   IF
++5    3 bytes   AND #1
++8    3 bytes   AND #2
++11   8 × 7     THEN actions
+
+An all-zero slot is unused. TYPESET skips it and leaves a gap in the
+event numbers. Object references are one byte, the prop number minus 1.
+Times are in 1/50 s ticks. IF kinds include collision, crash, elapsed
+time, and weapon count. AND kinds compare time, earlier events, flags,
+and airspeed. THEN actions award money, play a sound, cut the camera,
+set the clock, finish the stunt, change a prop attribute, wait, and
+start or stop recording. The opcode tables and the attribute encodings
+(16.16 positions in units of 10 ft, angles in 1/65536 turn) are in
+MISSIONS.md.
+
+Props (64 bytes)
+----------------
+
+Each prop starts with its u16 slot number (prop number minus 1). Prop 1
+is the player's craft and prop 2 is the spotter plane. Slot numbers
+have gaps. The display name comes from the shape resource, not from
+the .SET file. Flag bits and fixed-point positions are in the
+Halelamien notes cited in MISSIONS.md.

@@ -1,0 +1,62 @@
+.RES resource libraries
+=======================
+
+Files in RES\ with a .RES extension are RS archives (rs.txt). Startup
+enumerates RES\*.RES. This archive contains:
+
+File           Id      Resources  Contents
+ACTORS.RES     0x443B  67         3D actors
+ANIMS.RES      0x0681  5          animation scripts
+DIALOG.RES     0x6FBF  110        speech samples (same sample family as .SMP)
+FASTSPR.RES    0x581F  87         sprite bitmaps and placement data
+GAME.RES       0x1101  16         small game data records
+LETTERS.RES    0xB43C  179        3D glyphs
+MARKERS.RES    0x623D  97         3D markers
+MILITARY.RES   0x573E  86         3D military props
+MISCELLA.RES   0x533F  82         3D miscellaneous props
+PLANES.RES     0x6F7F  110        3D aircraft; names include "F86 Sabre",
+                                  "Pitts Special", and the other flyable craft
+PRODTOOL.RES   0xA43A  163        3D production props
+SCENERY1-6.RES          about 250 each   3D scenery, one bank per island area
+SCENES.RES     0x2190  32         contest briefing text
+SPRITES.RES    0x5580  84         mixed sprites, including full-screen IFF images
+STRUCTUR.RES   0x9940  152        3D structures
+VEHICLES.RES   0x7441  115        3D ground vehicles
+
+3D objects
+----------
+
+Aircraft, scenery, vehicles, letters, actors, markers, and structures
+are the same object family. A resource usually begins with the word
+0x000C. The rest is the mesh and its display name. Prop names shown in
+the set editor come from these resources. The polygon layout is not
+decoded here.
+
+ANIMS.RES is five binary scripts rather than meshes. Each script is a
+sequence of 8-byte steps (a word opcode, a word, and a dword). That
+step size matches the SET file's THEN action, but the opcodes are not
+confirmed against the event table in MISSIONS.md.
+
+Contest briefings (SCENES.RES)
+------------------------------
+
+Thirty-two resources, one per contest stunt, in scene order. Each
+resource starts with one byte in the range 0..3 (the value varies by
+scene; it is not decoded). Then NUL-terminated strings:
+
+- a title, "Scene N: ..."
+- several lines of briefing text
+- a short name that matches the .SET scene name
+
+A binary tail follows the text. It is not decoded.
+
+Sprites
+-------
+
+FASTSPR.RES resources often start with a width and height word, then
+packed pixels.
+
+SPRITES.RES mixes those bitmaps with 18 standard IFF ILBM images.
+Those FORM chunks are big-endian, as in the IFF spec. The BMHD of the
+full-screen ones is 320×200, 8 planes, which is the VGA framebuffer.
+Example start: "FORM" size "ILBM" "BMHD".

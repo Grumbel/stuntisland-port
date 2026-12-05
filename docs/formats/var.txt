@@ -1,0 +1,27 @@
+.VAR saved variables
+====================
+
+GAME.VAR is 28 bytes. STUNT.EXE loads it at segment-relative 2FEAh in
+the data segment (2486:2FEA for the original release at load segment
+1000). The host stores the file in the XDG config directory and can
+overlay the calibration when a gamepad is connected.
+
+Bytes 0-9 in the shipped file are 0xFF. Bytes 10-11 are the word
+0x00CF. Bytes 12-27 are the joystick calibration, eight u16 fields:
+
+offset 12   X minimum, center, maximum
+offset 18   Y minimum, center, maximum
+offset 24   throttle full power, then idle
+
+The shipped words are:
+
+00CF                 bytes 10-11
+00B9 0171 0257       X
+007A 01BC 02BC       Y
+0000 0000            throttle (idle is 0, so a throttle axis makes
+                     startup run calibration)
+
+The scaler uses minimum, center, and maximum for X and Y. For the
+throttle it uses the full-power and idle words. See the joystick
+section of REVERSE_ENGINEERING.md and CONTROLS_CALIBRATION_BYTES in
+src/controls.h.

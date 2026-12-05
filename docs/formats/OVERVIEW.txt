@@ -1,0 +1,63 @@
+Stunt Island file formats
+=========================
+
+These notes describe the files in the 1992 English 1.0 archive
+(StuntIsl/). Values are little-endian unless a format says otherwise.
+Several extensions are the same container with a different payload.
+Where a layout is only partly decoded, the description says so.
+
+The manual also tells the player about .VOC samples. This archive does
+not ship any.
+
+Game files
+----------
+
+Extension   Format                         Description
+---------   ----------------------------   ---------------------------------
+.EXE        MZ, usually LZEXE 0.91        Game and tools. See exe.txt.
+.BIN        three unrelated layouts       Drivers, font, and VDATA. See bin.txt.
+.CFG        GAME.CFG or INSTALL.CFG       See cfg.txt.
+.VAR        GAME.VAR                      Joystick calibration. See var.txt.
+.SET        scene                         Contest and user stunts. See set.txt.
+.RES        RS archive of game data       Shapes, sprites, scene text. See res.txt.
+.SMP        RS archive of PCM samples     Sound effects and commentary. See smp.txt.
+.ZCR        RS archive beside COMMNSND    Commentary index. See zcr.txt.
+.ESS        RS archive of digital music   See ess.txt.
+.XMI        RS archive of XMIDI           See xmidi.txt.
+.XMA        RS archive of XMIDI           Same format as .XMI.
+.XMM        RS archive of XMIDI           Same format as .XMI.
+.XMP        RS archive of XMIDI           Same format as .XMI.
+.FLM        FILM                          Edited film. See film.txt.
+.TKE        FILM with the take flag       Recorded flight. See film.txt.
+.ALL        playback companion            Written by MAKEONE. See all.txt.
+.VOC        Creative Voice                Player-supplied samples. See voc.txt.
+(no ext.)   pilot record                  One file per pilot. See pilots.txt.
+.BAT        DOS batch                     SETUP, SETINFO, PRINTSET.
+
+RS archive layout, shared by .RES, .SMP, .ZCR, .ESS, and the XMIDI
+extensions, is in rs.txt.
+
+Archive extras
+--------------
+
+These sit next to the game in this copy. The game does not load them.
+
+.DIZ        FILE_ID.DIZ                   BBS catalog text. See diz.txt.
+.BA1        DOSBox launcher script        See ba1.txt.
+CRACK.EXE   small unpacked MZ             Not part of the Disney release.
+
+Directories
+-----------
+
+RES\        resource archives
+SETS\       .SET scenes
+VAULT\      films and takes
+PILOTS\     one file per pilot
+SIFILMS\    a second copy of a film plus its .ALL companion
+
+The installer script names floppy markers DISK#.CN_ under RES, SETS,
+and VAULT. They are not in the installed tree.
+
+Related notes in this repository: MISSIONS.md (what each contest .SET
+does, and the event opcodes), FILENAMES.md (8.3 limits on .SET and
+.TKE names), REVERSE_ENGINEERING.md (which files startup opens).

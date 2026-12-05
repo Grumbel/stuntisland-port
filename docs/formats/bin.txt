@@ -1,0 +1,44 @@
+.BIN files
+==========
+
+Three different layouts share this extension.
+
+Miles sound drivers
+-------------------
+
+DRIVER1.BIN   Roland MT-32 or compatible, via an MPU-401 MIDI interface,
+              and the Roland LAPC-1. Copyright Miles Design, 1991-1992.
+DRIVER2.BIN   IBM PC internal speaker. Copyright John Miles, 1991.
+DRIVER3.BIN   Ad Lib Music Synthesizer Card. Copyright Miles Design,
+              1991-1992.
+
+Each file starts with a little-endian word, the length of the copyright
+string that follows (0x002D, 0x0020, and 0x002D here), then that string
+and a device description string. The rest is the Audio Interface
+Library driver image. Startup reads DRIVER1.BIN.
+
+PFONT.BIN
+---------
+
+1,152 bytes. Loaded with GAME.VAR at startup. The name and size fit a
+pilot-name font: 96 glyphs (ASCII 0x20 through 0x7F) at 12 bytes each.
+The first byte of each glyph in the file is a small width (the file
+starts 04 08 07 08 ...). The remaining 11 bytes per glyph are not
+confirmed as the bitmap.
+
+VDATA.BIN
+---------
+
+6,462 bytes. The startup file log in REVERSE_ENGINEERING.md does not
+include it; the game opens it later.
+
+The first 768 bytes are 128 records of three u16 words. Record n is
+the index n, then 1940 + 14×n, then zero:
+
+0  1940  0
+1  1954  0
+2  1968  0
+127  3718  0
+
+The remaining 5,694 bytes are not decoded. What the value word selects
+is not decoded either.

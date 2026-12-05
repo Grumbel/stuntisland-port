@@ -1,0 +1,12 @@
+.ALL playback file
+==================
+
+SIFILMS\VAULT\HIGHWAYD.ALL in this archive (235,520 bytes). MAKEONE
+writes a .ALL next to a film. PLAYONE uses it to replay every object's
+motion; the manual lists the pair as the film name plus .FLM and the
+same name plus .ALL.
+
+HIGHWAYD.FLM is byte-identical to VAULT\HIGHWAY.FLM. The .ALL is not a
+FILM file and does not start with "RS" or "FILM". Its first word is
+0x007F, followed by a packed list of words and a long tail. The record
+layout is not decoded.

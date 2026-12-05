@@ -1,0 +1,13 @@
+.VOC sound file
+===============
+
+Creative Labs Creative Voice. The manual says the editing tools accept
+.VOC for Sound Blaster and Thunder Board owners, and that the program
+adds the extension when the player saves a sound. None are in the 1.0
+archive. Shipped effects and speech are .SMP resources; see smp.txt.
+
+A .VOC file begins with the 19-byte signature "Creative Voice File"
+and 0x1A, then a word offset to the first data block. Blocks are typed
+(terminator, sound data, continued sound, silence, marker, ASCII,
+repeat, and end-repeat). The game's own reader is not traced here;
+this is the published Creative Voice layout the manual points at.

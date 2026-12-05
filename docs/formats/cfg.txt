@@ -1,0 +1,39 @@
+.CFG configuration
+==================
+
+Two layouts. The host keeps GAME.CFG in the XDG config directory.
+
+GAME.CFG
+--------
+
+Seven bytes in the 1.0 archive: 01 01 20 02 07 00 00.
+
+Byte 0 selects the flight control device:
+
+0   joystick
+1   mouse
+2   keyboard
+3   joystick with a throttle axis
+
+This copy has byte 0 equal to 1. Bytes 1-6 are stored options. Their
+fields are not mapped. A missing or unreadable GAME.CFG sends STUNT.EXE
+into INSTALL.EXE. See REVERSE_ENGINEERING.md.
+
+INSTALL.CFG
+-----------
+
+Script for INSTALL.EXE. It is a sequence of counted groups, not text.
+
+A group is a u16 count, then that many entries. An entry is a u16
+type, then a payload. Type 1 is a NUL-terminated path. Other types
+carry a few words. The file in this archive contains:
+
+- a header of words (sound and video choices, and the dword sizes
+  0x0008B290 and 0x00AA97E0)
+- the install directory "\\STUNTISL"
+- the strings "Welcome to the Stunt Island Installation Program",
+  "(C) 1992 Disney", and the "type STUNT" instructions
+- one group per floppy, listing the marker files DISK1.CN_ through
+  DISK6.CN_ and the RES, SETS, VAULT, and PILOTS paths those disks copy
+
+The marker files are not present after installation.

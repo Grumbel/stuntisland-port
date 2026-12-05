@@ -1,0 +1,21 @@
+.SMP sample banks
+=================
+
+RS archives (rs.txt) of 8-bit sound effects.
+
+RES\SNDFX1.SMP   id 0x4CC4   75 resources    "Sound Effects #1"
+RES\SNDFX2.SMP   id 0x6AC5   105 resources   "Sound Effects #2"
+RES\COMMNSND.SMP id 0x21C3   32 resources    "Common Sounds"
+
+Names are the cue names in the name table ("Explosion", engine loops,
+and the spoken lines whose text is also in COMMNSND.ZCR). A resource
+of length 1 is a placeholder. Longer resources start with a short
+header (commonly the bytes 02 01, or 01 01 00 00) followed by sample
+bytes. 0x88 is the usual silence fill in the header area. The sample
+rate and the compression, if any, are not decoded.
+
+DIALOG.RES uses the same 02 01 header and is speech rather than an
+effect bank. See res.txt.
+
+The manual's .VOC files are a different format the player can supply.
+See voc.txt. The shipped effects are .SMP, not .VOC.

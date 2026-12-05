@@ -1,0 +1,26 @@
+.FLM film and .TKE take
+========================
+
+Both extensions are one format. The manual calls .TKE a take (a flight
+the game recorded) and .FLM a film (a take after editing). Files live
+in VAULT\. INTRO.FLM is the Disney intro startup plays. MAKEONE reads a
+film and writes a .ALL companion; see all.txt.
+
+Header, checked on every .FLM and .TKE in this archive:
+
+Offset  Size  Field
+0       4     ASCII "FILM"
+4       2     flags: 0 for .FLM, 0x8000 for .TKE
+6       1     0
+
+The rest is a byte-coded event stream. Edited films in this archive
+begin that stream with opcode 0x99 and a NUL-terminated title
+("DISNEY INTRO REEL", "The Highway"). Other leading opcodes (0x96 on
+BALLOON.FLM, for example) carry no title. Later bytes include runs of
+small integer tokens; the opcode set is not decoded.
+
+A take is much larger than the film cut from it (BALLOON.TKE is 125 KB,
+BALLOON.FLM is 9 KB) because it still holds the recorded flight.
+
+Numbered contest takes are named from a template inside STUNT.EXE.
+This host rewrites that template to VAULT\SCN00.TKE. See FILENAMES.md.

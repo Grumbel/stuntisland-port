@@ -1,0 +1,11 @@
+.BAT batch files
+================
+
+Ordinary DOS batch files.
+
+SETUP.BAT       runs "install -s"
+SETINFO.BAT     asks for a .SET name and runs TYPESET on it
+PRINTSET.BAT    asks for a .SET name and pipes TYPESET to the printer
+
+They are convenience scripts for the tools in exe.txt. STUNT.EXE does
+not read them.

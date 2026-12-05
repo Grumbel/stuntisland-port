@@ -1,0 +1,6 @@
+.BA1 launcher script
+====================
+
+"Stunt Island (1992).ba1" is a DOS batch file added by a game
+collection, not by Disney. It changes directory and starts DOSBox with
+a conf file under .\games\StuntIsl. The game does not open it.

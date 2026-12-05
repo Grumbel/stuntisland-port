@@ -1,0 +1,26 @@
+.XMI, .XMA, .XMM, .XMP music
+=============================
+
+Four RS archives (rs.txt) per music set, each holding the same cues as
+XMIDI for a different arrangement:
+
+RES\MUSIC1.XMI  RES\MUSIC1.XMA  RES\MUSIC1.XMM  RES\MUSIC1.XMP
+RES\MUSIC2.XMI  RES\MUSIC2.XMA  RES\MUSIC2.XMM  RES\MUSIC2.XMP
+
+MUSIC1 files share archive id 0x10C0 (15 cues). MUSIC2 files share
+0x0FC1 (14 cues). The .ESS files are the digitized copies of these cues.
+
+A resource is one leading byte 0x03, then a standard IFF XMIDI file:
+
+FORM .... XDIR INFO ....
+CAT  .... XMID FORM .... XMID
+              TIMB ....
+              EVNT ....
+
+FORM and chunk sizes are big-endian. XDIR/INFO, XMID, TIMB, and EVNT
+are the Miles Design XMIDI chunks (sequence directory, timbre request,
+and events). .XMP cues are shorter than the other three; the event
+lists differ. Which extension belongs to the MT-32, Ad Lib, or PC
+speaker arrangement is not pinned down here. Startup of this release
+does open the .XMM banks, along with DRIVER1.BIN. The drivers
+themselves are in bin.txt.
