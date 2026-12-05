@@ -856,6 +856,12 @@ static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
             printf("INT %02x at %04x:%04x AX=%04x BX=%04x DS:DX=%04x:%04x\n",
                    (unsigned)vector, r.cs, (uint16_t)(r.ip - 2), r.ax, r.bx, r.ds, r.dx);
         switch (vector) {
+        case 0x03:
+            /* DOS points INT 3 at an IRET. The renderer's divide recovery for
+               the projection loop (set at 1f59:1ab1) lands on the CC padding
+               before the next routine and relies on falling through it. */
+            handled = true;
+            break;
         case 0x10:
             if (r.ax == 0x0013) {
                 handled = start_video(trace, cpu);
