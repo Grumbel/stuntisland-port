@@ -2,11 +2,11 @@
 ==========
 
 A stunt or location. The contest scenes are SETS\*.SET. The user saves
-further scenes beside them. Names follow DOS 8.3; see FILENAMES.md.
+further scenes beside them. Names follow DOS 8.3; see docs/FILENAMES.md.
 
 All values are little-endian. The layout was checked against TYPESET
 for every shipped set. Header offsets follow Neil Halelamien's notes.
-The event encoding is documented in full in MISSIONS.md under
+The event encoding is documented in full in docs/MISSIONS.md under
 "The .SET file format".
 
 Offset  Size     Field
@@ -47,7 +47,7 @@ and airspeed. THEN actions award money, play a sound, cut the camera,
 set the clock, finish the stunt, change a prop attribute, wait, and
 start or stop recording. The opcode tables and the attribute encodings
 (16.16 positions in units of 10 ft, angles in 1/65536 turn) are in
-MISSIONS.md.
+docs/MISSIONS.md.
 
 Props (64 bytes)
 ----------------
@@ -56,4 +56,4 @@ Each prop starts with its u16 slot number (prop number minus 1). Prop 1
 is the player's craft and prop 2 is the spotter plane. Slot numbers
 have gaps. The display name comes from the shape resource, not from
 the .SET file. Flag bits and fixed-point positions are in the
-Halelamien notes cited in MISSIONS.md.
+Halelamien notes cited in docs/MISSIONS.md.

@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for coding agents working in this repository.
 
 ## Project
 
@@ -107,16 +107,18 @@ indexed `.frame` format), and `dump-set.py` (prints the event scripts of a
 
 ## Reference material
 
-- `REVERSE_ENGINEERING.md` contains the Ghidra address map of `STUNT.EXE`
-  (load segment `1000`), the reference-capture workflow, and the
-  pixel-comparison procedure. Addresses differ between game releases
+- `docs/REVERSE_ENGINEERING.md` contains the Ghidra address map of
+  `STUNT.EXE` (load segment `1000`), the reference-capture workflow, and
+  the pixel-comparison procedure. Addresses differ between game releases
   (the original release and Patch #3), so match instruction signatures
   instead of hard-coding offsets.
-- `MISSIONS.md` describes the goal scripts of the 32 contest stunts and
-  the `.SET` scene format.
-- `CONTROLS.md` lists the host shortcuts and the game key mappings. Update
-  it when input handling changes. README.md documents the CLI and
+- `docs/MISSIONS.md` describes the goal scripts of the 32 contest stunts
+  and the `.SET` scene format.
+- `docs/CONTROLS.md` lists the host shortcuts and the game key mappings.
+  Update it when input handling changes. README.md documents the CLI and
   environment variables, so keep it in sync when they change.
+- `docs/FILENAMES.md` records the 8.3 limits on scene and take names.
+  `docs/formats/` describes each game file format.
 
 ## Conventions
 

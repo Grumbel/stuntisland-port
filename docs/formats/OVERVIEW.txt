@@ -51,6 +51,7 @@ PILOTS\     one file per pilot. The GOG tree ships an empty dummy.txt
 The installer script names floppy markers DISK#.CN_ under RES, SETS,
 and VAULT. They are not in the installed tree.
 
-Related notes in this repository: MISSIONS.md (what each contest .SET
-does, and the event opcodes), FILENAMES.md (8.3 limits on .SET and
-.TKE names), REVERSE_ENGINEERING.md (which files startup opens).
+Related notes in this repository: docs/MISSIONS.md (what each contest
+.SET does, and the event opcodes), docs/FILENAMES.md (8.3 limits on
+.SET and .TKE names), docs/REVERSE_ENGINEERING.md (which files startup
+opens).

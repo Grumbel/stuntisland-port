@@ -5,7 +5,7 @@
 
 The output follows the wording of the game's own TYPESET.EXE. Props are
 printed as #N (the prop number shown in the set designer) because their
-names live in the shape resources, not in the .SET file. See MISSIONS.md
+names live in the shape resources, not in the .SET file. See docs/MISSIONS.md
 for the file layout.
 """
 

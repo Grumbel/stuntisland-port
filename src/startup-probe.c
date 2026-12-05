@@ -1240,7 +1240,7 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
 
 /* Numbered scenes stamp two digits onto VAULT\SCENE00.TKE. SCN00.TKE keeps
    the same two digits and leaves two more characters of the 8.3 stem free.
-   FILENAMES.md records why a longer name cannot be loaded back. */
+   docs/FILENAMES.md records why a longer name cannot be loaded back. */
 static bool shorten_scene_takes(uint8_t *image, size_t size)
 {
     const Signature number = SIGNATURE(
@@ -1436,7 +1436,7 @@ static void print_help(void)
          "Set STUNT_TRACE=1 to log guest interrupts and CPU startup state.\n"
          "Set STUNT_SOUNDFONT to a SoundFont path or an empty value to mute MIDI.\n"
          "Use SDL_VIDEODRIVER=dummy with an output path on headless systems.\n"
-         "See README.md for launcher examples and CONTROLS.md for shortcuts.");
+         "See README.md for launcher examples and docs/CONTROLS.md for shortcuts.");
 }
 
 int main(int argc, char **argv)

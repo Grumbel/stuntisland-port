@@ -23,4 +23,4 @@ A take is much larger than the film cut from it (BALLOON.TKE is 125 KB,
 BALLOON.FLM is 9 KB) because it still holds the recorded flight.
 
 Numbered contest takes are named from a template inside STUNT.EXE.
-This host rewrites that template to VAULT\SCN00.TKE. See FILENAMES.md.
+This host rewrites that template to VAULT\SCN00.TKE. See docs/FILENAMES.md.

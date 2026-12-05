@@ -35,7 +35,7 @@ decoded here.
 ANIMS.RES is five binary scripts rather than meshes. Each script is a
 sequence of 8-byte steps (a word opcode, a word, and a dword). That
 step size matches the SET file's THEN action, but the opcodes are not
-confirmed against the event table in MISSIONS.md.
+confirmed against the event table in docs/MISSIONS.md.
 
 Contest briefings (SCENES.RES)
 ------------------------------

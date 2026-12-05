@@ -17,7 +17,7 @@ Byte 0 selects the flight control device:
 
 This copy has byte 0 equal to 1. Bytes 1-6 are stored options. Their
 fields are not mapped. A missing or unreadable GAME.CFG sends STUNT.EXE
-into INSTALL.EXE. See REVERSE_ENGINEERING.md.
+into INSTALL.EXE. See docs/REVERSE_ENGINEERING.md.
 
 INSTALL.CFG
 -----------

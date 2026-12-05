@@ -5,11 +5,11 @@ DOS MZ executables.
 
 STUNT.EXE, PLAYONE.EXE, MAKEONE.EXE, INSTALL.EXE, TYPESET.EXE, and
 ADDSNDS.EXE are LZEXE 0.91 packed. The packed STUNT.EXE entry is
-described in REVERSE_ENGINEERING.md: the loader restores the original
+described in docs/REVERSE_ENGINEERING.md: the loader restores the original
 entry and relocations, and the host loads that image at segment 1000h.
 The file on disk is not modified.
 
 TYPESET.EXE prints a .SET in English and was the reference for the
-event opcodes in MISSIONS.md. PLAYONE plays a film with its .ALL file.
+event opcodes in docs/MISSIONS.md. PLAYONE plays a film with its .ALL file.
 MAKEONE builds that .ALL file. ADDSNDS adds sounds. INSTALL runs the
 floppy installer from INSTALL.CFG.

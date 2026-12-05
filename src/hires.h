@@ -13,7 +13,7 @@
 enum { HIRES_MAX_SCALE = 8 };
 
 /* Redraws the game's 3D primitives at a multiple of 320x200. See
-   "Higher-resolution renderer" in REVERSE_ENGINEERING.md. */
+   "Higher-resolution renderer" in docs/REVERSE_ENGINEERING.md. */
 typedef struct Hires Hires;
 
 /* Locates the renderer routines in the relocated image, which is loaded at

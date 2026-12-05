@@ -23,5 +23,5 @@ The shipped words are:
 
 The scaler uses minimum, center, and maximum for X and Y. For the
 throttle it uses the full-power and idle words. See the joystick
-section of REVERSE_ENGINEERING.md and CONTROLS_CALIBRATION_BYTES in
+section of docs/REVERSE_ENGINEERING.md and CONTROLS_CALIBRATION_BYTES in
 src/controls.h.

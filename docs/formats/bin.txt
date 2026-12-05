@@ -29,7 +29,7 @@ confirmed as the bitmap.
 VDATA.BIN
 ---------
 
-6,462 bytes. The startup file log in REVERSE_ENGINEERING.md does not
+6,462 bytes. The startup file log in docs/REVERSE_ENGINEERING.md does not
 include it; the game opens it later.
 
 The first 768 bytes are 128 records of three u16 words. Record n is

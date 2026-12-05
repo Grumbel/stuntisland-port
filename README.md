@@ -35,8 +35,8 @@ nix run .#stunt-sdl3 -- --help
 nix build .#stunt-sdl3
 ```
 
-See [Controls](CONTROLS.md) for keyboard shortcuts and gamepad mappings.
-[Reverse-engineering notes](REVERSE_ENGINEERING.md) cover the startup
+See [Controls](docs/CONTROLS.md) for keyboard shortcuts and gamepad mappings.
+[Reverse-engineering notes](docs/REVERSE_ENGINEERING.md) cover the startup
 trace, original executable, and reference capture workflow. File
 formats from the original game are listed in
 [docs/formats/OVERVIEW.txt](docs/formats/OVERVIEW.txt).
@@ -53,17 +53,17 @@ hyphen.
 | `stunt-sdl3` | `[--lod8] [--hires[=N]] STUNT.EXE [OUTPUT.bmp]`. `STUNT.EXE` may be the executable inside the game directory, or the GOG Inno Setup installer. |
 | `startup-probe` | Alias for `stunt-sdl3`, with the same arguments. |
 | `patch3` | `GAME_DIRECTORY SIPatch.zip NEW_GAME_DIRECTORY`. Install Disney's official update into a new copy. The destination's parent must exist. |
-| `frame-viewer` | `FRAME [OUTPUT.bmp]`. Display an indexed VGA frame or export a 320×200 BMP. See the [frame format](REVERSE_ENGINEERING.md#native-sdl3-video). |
+| `frame-viewer` | `FRAME [OUTPUT.bmp]`. Display an indexed VGA frame or export a 320×200 BMP. See the [frame format](docs/REVERSE_ENGINEERING.md#native-sdl3-video). |
 | `stunt`, `playone`, `makeone` | `[GAME_DIRECTORY [DOS_ARGUMENTS...]]`. Run the corresponding original executable through DOSBox-X. The directory defaults to `./StuntIsl`. Additional arguments are simple DOS tokens containing letters, digits, underscores, periods, slashes, backslashes, or hyphens. |
 | Default (`nix run .`) | Alias for the DOSBox-X `stunt` app. |
 
 `--lod8` enables the optional 8× level-of-detail patch in memory.
 Numbered scene takes are stored as `VAULT\SCN00.TKE` instead of
-`VAULT\SCENE00.TKE`. See [Filenames](FILENAMES.md).
+`VAULT\SCENE00.TKE`. See [Filenames](docs/FILENAMES.md).
 `--hires` draws the 3D view at 4× (1280×800), and `--hires=N` at N
 times 320×200 for N from 2 to 8. Menus, bitmaps, and text keep their
 original pixels. It slows emulation by roughly a quarter to a half. See
-[Higher-resolution renderer](REVERSE_ENGINEERING.md#higher-resolution-renderer).
+[Higher-resolution renderer](docs/REVERSE_ENGINEERING.md#higher-resolution-renderer).
 `OUTPUT.bmp` puts the SDL3 game in capture mode and saves the last
 visible frame, at 320×200 or at the `--hires` size, from a bounded run of up to five seconds. Set
 `SDL_VIDEODRIVER=dummy` when there is no display server. Set
@@ -112,7 +112,7 @@ nix run .#stunt-sdl3 -- /path/to/StuntIsl-patch3/STUNT.EXE
 ```
 
 `nix build .#capture-reference` builds the DOSBox-X capture shim.
-The [reference capture instructions](REVERSE_ENGINEERING.md#reproduce-the-reference-capture)
+The [reference capture instructions](docs/REVERSE_ENGINEERING.md#reproduce-the-reference-capture)
 document the emulator flags and the optional `STUNT_REFERENCE_ESCAPE`
 environment variable. Run `python3 tools/pack-vga-frame.py --help` for the
 capture converter.

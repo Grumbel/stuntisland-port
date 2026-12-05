@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 /* Entry points of the game's graphics driver. See "Video pipeline" in
-   REVERSE_ENGINEERING.md. */
+   docs/REVERSE_ENGINEERING.md. */
 typedef struct {
     bool active;
     /* Linear guest addresses of the flip's first instruction and of its

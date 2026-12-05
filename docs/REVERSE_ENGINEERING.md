@@ -587,7 +587,8 @@ host still needs to supply framebuffer and DAC writes at runtime.
 
 ## SDL3 startup host
 
-See [Controls](CONTROLS.md) for keyboard shortcuts and gamepad mappings.
+See [Controls](CONTROLS.md) for keyboard shortcuts and gamepad mappings. The
+[README](../README.md) documents the host command line.
 
 From the repository root, run the original executable from an extracted
 copy of the archive.
@@ -600,7 +601,7 @@ The host loads and relocates the LZEXE 0.91 image at segment `1000h`.
 Unicorn executes the original 16-bit code. Linux handles early DOS
 memory and file services, including resource searches. The SDL3 host
 writes `GAME.VAR` to the XDG configuration directory described in the
-[README](README.md). SDL3 presents the guest's mode 13h framebuffer and
+[README](../README.md). SDL3 presents the guest's mode 13h framebuffer and
 VGA DAC writes.
 
 The original executable displays the Disney Intro Reel countdown and
