@@ -1,10 +1,49 @@
-Pilot files
-===========
+Pilot files (savegames)
+=======================
 
-PILOTS\ holds one file per pilot. The file name is the pilot's name.
-Startup looks the directory up after reading GAME.CFG.
+A pilot is the savegame. PILOTS\<nickname> is one file, and the nickname
+is the DOS filename (ACE, PORKINS, …), not a field inside the file.
+STUNT.EXE keeps the record at DS:8D90 and always writes 210 (0xD2) bytes.
+A shorter file is not a pilot record.
 
-The only file in this archive is PILOTS\F, two bytes, 0D 0A. That is
-not enough to recover the saved-pilot record. Files the game writes
-later land in the host's XDG state directory, under the same relative
-name.
+Layout, from the original release (load segment 1000). Checked against
+PILOTS\ACE (real name "Grumbel", 210 bytes).
+
+Offset  Size  Field
+0       31    Real name, NUL-terminated. The high-score table copies all
+              31 bytes.
+31      1     Number of contest-scene records that follow.
+32      9×2   Standings. One u16 per built-in nickname, in this order:
+              Ace, Porkins, Stunty, Weasel, Wolverine, Killer, Bailout,
+              Cobra, Ladyhawk.
+50      4×N   Contest records. N is the count at offset 31. Unused slots
+              through offset 210 are zero. 50 + 40×4 = 210, so 40 is the
+              most records the file can hold.
+
+Contest record (4 bytes)
+------------------------
+
++0  Scene number. This is the byte at DS:8E6C, the same value stamped
+    into VAULT\SCENE00.TKE. Scene 30 is stored as 0x1E.
++1  Take state. Bits 0–6 are the take counter. Bit 7 is set when the
+    scene is finished with success (event finish reason 0; the game
+    stores that reason plus one, and compares it with 1).
++2  Signed dollars credited for the scene.
+
+On a finish the game divides the payout by 10 and adds it to the word.
+Success (stored reason 1) credits the scene payout, reduced by the take
+counter, and sets bit 7. The first successful take also adds the
+first-take bonus. Stored reason 0x0C (event reason 11, hospital)
+subtracts the crash penalty. The formulas use the scene resource words,
+then the signed divide by 10.
+
+The first time a scene is logged, the game also adds to all nine
+standings. Each add is an RNG-scaled share of the scene resource word
+at offset 4, larger for the earlier nicknames. That is why a played
+file's nine words descend from Ace toward Ladyhawk.
+
+High score
+----------
+
+The value ranked in HISCORES.DAT is the sum of the per-scene dollar
+words, not the nine standings. HISCORES.DAT is a separate file.

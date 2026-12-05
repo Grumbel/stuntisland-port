@@ -1,7 +1,0 @@
-.DIZ description
-================
-
-FILE_ID.DIZ is a BBS file-list description that shipped with this
-copy of the archive. It is plain text, CR LF, and names the title,
-version 1.0, English, year 1992, and publisher Walt Disney Computer
-Software. The game does not open it.

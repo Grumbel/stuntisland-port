@@ -9,9 +9,6 @@ described in REVERSE_ENGINEERING.md: the loader restores the original
 entry and relocations, and the host loads that image at segment 1000h.
 The file on disk is not modified.
 
-CRACK.EXE in this archive is a small unpacked MZ (1,134 bytes). It is
-not part of the Disney programs.
-
 TYPESET.EXE prints a .SET in English and was the reference for the
 event opcodes in MISSIONS.md. PLAYONE plays a film with its .ALL file.
 MAKEONE builds that .ALL file. ADDSNDS adds sounds. INSTALL runs the

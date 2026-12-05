@@ -1,8 +1,8 @@
 Stunt Island file formats
 =========================
 
-These notes describe the files in the 1992 English 1.0 archive
-(StuntIsl/). Values are little-endian unless a format says otherwise.
+These notes describe the files of the 1992 English release. Values
+are little-endian unless a format says otherwise.
 Several extensions are the same container with a different payload.
 Where a layout is only partly decoded, the description says so.
 
@@ -31,7 +31,7 @@ Extension   Format                         Description
 .TKE        FILM with the take flag       Recorded flight. See film.txt.
 .ALL        playback companion            Written by MAKEONE. See all.txt.
 .VOC        Creative Voice                Player-supplied samples. See voc.txt.
-(no ext.)   pilot record                  One file per pilot. See pilots.txt.
+(no ext.)   pilot savegame                PILOTS\<nickname>, 210 bytes. See pilots.txt.
 .BAT        DOS batch                     SETUP, SETINFO, PRINTSET.
 
 RS archive layout, shared by .RES, .SMP, .ZCR, .ESS, and the XMIDI
