@@ -49,6 +49,8 @@ hyphen.
 | Default (`nix run .`) | Alias for the DOSBox-X `stunt` app. |
 
 `--lod8` enables the optional 8× level-of-detail patch in memory.
+Numbered scene takes are stored as `VAULT\SCN00.TKE` instead of
+`VAULT\SCENE00.TKE`. See [Filenames](FILENAMES.md).
 `--hires` draws the 3D view at 4× (1280×800), and `--hires=N` at N
 times 320×200 for N from 2 to 8. Menus, bitmaps, and text keep their
 original pixels. It slows emulation by roughly a quarter to a half. See

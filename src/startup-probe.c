@@ -7,6 +7,7 @@
 #include "midi.h"
 #include "hires.h"
 #include "render.h"
+#include "signature.h"
 #include "sound.h"
 #include "video.h"
 
@@ -1232,6 +1233,65 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
            (trace.quit || (snapshot && trace.visible_frame));
 }
 
+/* Numbered scenes stamp two digits onto VAULT\SCENE00.TKE. SCN00.TKE keeps
+   the same two digits and leaves two more characters of the 8.3 stem free.
+   FILENAMES.md records why a longer name cannot be loaded back. */
+static bool shorten_scene_takes(uint8_t *image, size_t size)
+{
+    const Signature number = SIGNATURE(
+        0xd4, 0x0a,                   /* aam 10 */
+        0x05, 0x30, 0x30,             /* add ax, 0x3030 */
+        0x86, 0xc4,                   /* xchg ah, al */
+        0xa3, ANY, ANY,               /* mov [scene_digits], ax */
+        0xbe, ANY, ANY);              /* mov si, scene_template */
+    size_t code;
+    if (!signature_find_unique(image, size, &number, &code))
+        return false;
+    unsigned digits = image[code + 8] | ((unsigned)image[code + 9] << 8);
+    unsigned templ = image[code + 11] | ((unsigned)image[code + 12] << 8);
+    if (digits != templ + 11)
+        return false;
+
+    const char old_name[] = "VAULT\\SCENE00.TKE";
+    size_t text = 0;
+    unsigned found = 0;
+    for (size_t offset = 0; offset + sizeof(old_name) <= size; ++offset) {
+        if (memcmp(image + offset, old_name, sizeof(old_name)) != 0)
+            continue;
+        text = offset;
+        ++found;
+    }
+    if (found != 1 || text < templ)
+        return false;
+
+    bool linked = false;
+    const Signature load_ds = SIGNATURE(0xb8, ANY, ANY, 0x8e, 0xd8);
+    for (size_t offset = 0; offset + load_ds.count <= size; ++offset) {
+        if (!signature_matches(image, size, offset, &load_ds))
+            continue;
+        unsigned ds = image[offset + 1] | ((unsigned)image[offset + 2] << 8);
+        if (ds < LOAD_SEGMENT)
+            continue;
+        size_t base = (size_t)(ds - LOAD_SEGMENT) * 16;
+        if (base + templ != text || base + digits + 1 >= size)
+            continue;
+        if (image[base + digits] != '0' || image[base + digits + 1] != '0')
+            return false;
+        linked = true;
+        break;
+    }
+    if (!linked)
+        return false;
+
+    memcpy(image + text, "VAULT\\SCN00.TKE", 15);
+    image[text + 15] = 0;
+    image[text + 16] = 0;
+    unsigned shifted = templ + 9;
+    image[code + 8] = (uint8_t)shifted;
+    image[code + 9] = (uint8_t)(shifted >> 8);
+    return true;
+}
+
 static bool enable_lod8(uint8_t *image, size_t size)
 {
     const uint8_t prefix[] = {0xf7, 0x26};
@@ -1337,11 +1397,15 @@ int main(int argc, char **argv)
     bool ok = false;
     if (error) {
         fprintf(stderr, "stunt-sdl3: could not load '%s': %s\n", executable, error);
+    } else if (!shorten_scene_takes(image, entry.image_size)) {
+        fprintf(stderr, "stunt-sdl3: could not retarget scene takes to SCN00.TKE in '%s'\n",
+                executable);
     } else if (lod8 && !enable_lod8(image, entry.image_size)) {
         fprintf(stderr, "stunt-sdl3: --lod8 requires one matching renderer routine in '%s'\n",
                 executable);
     } else {
-        printf("Loaded '%s'%s\n", executable, lod8 ? " with 8x renderer detail" : "");
+        printf("Loaded '%s'%s; scene takes use SCN00.TKE\n",
+               executable, lod8 ? " with 8x renderer detail" : "");
         if (getenv("STUNT_TRACE"))
             printf("Guest image: %zu bytes, %zu relocations, entry %04x:%04x, stack %04x:%04x, PSP %04x\n",
                    entry.image_size, entry.relocations, entry.cs, entry.ip,
