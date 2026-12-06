@@ -19,15 +19,18 @@ enum {
 typedef struct {
     bool valid[2];
     int side, top, bottom;
-    /* Left and right strips, WIDE_MAX_SIDE bytes per row. The left strip
-       ends at the view's left edge and the right strip starts at its right
-       edge. */
-    uint8_t pixels[2][HEIGHT * WIDE_MAX_SIDE];
+    /* Left and right strips at the frame scale, WIDE_MAX_SIDE times the
+       scale bytes per row. The left strip ends at the view's left edge and
+       the right strip starts at its right edge. */
+    uint8_t *pixels[2];
 } Strips;
 
 struct Wide {
     uc_engine *cpu;
     uc_hook hook, done_hook;
+    Hires *hires;
+    /* The scale of the strips: the --hires scale, or 1. */
+    int scale;
     SceneMap map;
     uint16_t draw_buffer;
     int side;
@@ -166,8 +169,13 @@ static uc_err run_pass(Wide *wide, uc_engine *cpu, int which, WideFault fault, v
 
     int top = SDL_max(0, wide->drawn.top);
     int bottom = SDL_min(HEIGHT - 1, wide->drawn.bottom);
-    uint16_t buffer = guest_word(cpu, ds, wide->draw_buffer);
     uint8_t *pixels = wide->drawn.pixels[which];
+    if (wide->hires) {
+        hires_pass_end(wide->hires, side, top, bottom, pixels,
+                       (size_t)WIDE_MAX_SIDE * wide->scale);
+        return UC_ERR_OK;
+    }
+    uint16_t buffer = guest_word(cpu, ds, wide->draw_buffer);
     for (int y = top; y <= bottom && error == UC_ERR_OK; ++y)
         error = uc_mem_read(cpu, (uint32_t)buffer * 16 + (uint32_t)y * WIDTH,
                             pixels + y * WIDE_MAX_SIDE, (size_t)side);
@@ -187,7 +195,13 @@ uc_err wide_run(Wide *wide, uc_engine *cpu, WideFault fault, void *user, uint64_
 
     wide->passing = true;
     for (int which = 0; which < 2 && error == UC_ERR_OK; ++which) {
-        error = run_pass(wide, cpu, which, fault, user, &wide->drawn.valid[which]);
+        bool drawn = false;
+        if (!wide->hires || hires_pass_begin(wide->hires))
+            error = run_pass(wide, cpu, which, fault, user, &drawn);
+        /* Undoes a pass that did not finish. */
+        if (wide->hires)
+            hires_pass_end(wide->hires, 0, 0, 0, NULL, 0);
+        wide->drawn.valid[which] = drawn;
         uc_err restored = restore_guest(wide, cpu);
         if (error == UC_ERR_OK)
             error = restored;
@@ -203,32 +217,37 @@ bool wide_flip_done(Wide *wide)
 {
     bool changed = wide->frame.valid[0] || wide->frame.valid[1] ||
                    wide->drawn.valid[0] || wide->drawn.valid[1];
+    Strips frame = wide->frame;
     wide->frame = wide->drawn;
+    wide->drawn = frame;
     wide->drawn.valid[0] = wide->drawn.valid[1] = false;
     return changed;
 }
 
-void wide_compose(const Wide *wide, const uint8_t *vga, uint8_t *out)
+void wide_compose(const Wide *wide, const uint8_t *center, uint8_t *out)
 {
     const Strips *frame = &wide->frame;
-    int side = wide->side;
-    int stride = WIDTH + 2 * side;
+    size_t k = (size_t)wide->scale;
+    size_t side = (size_t)wide->side * k, width = WIDTH * k, stride = width + 2 * side;
+    size_t strip_pitch = WIDE_MAX_SIDE * k;
     /* After a resize the strips can be narrower or wider than the frame's
        sides. The left strip stays aligned to the view's left edge. */
-    int count = SDL_min(side, frame->side);
-    for (int y = 0; y < HEIGHT; ++y) {
-        uint8_t *row = out + (size_t)y * stride;
-        memset(row, 0, (size_t)side);
-        memcpy(row + side, vga + (size_t)y * WIDTH, WIDTH);
-        memset(row + side + WIDTH, 0, (size_t)side);
-        if (y < frame->top || y > frame->bottom)
+    size_t count = (size_t)SDL_min(wide->side, frame->side) * k;
+    size_t first = (size_t)SDL_max(frame->top, 0) * k;
+    size_t last = (size_t)(SDL_min(frame->bottom, HEIGHT - 1) + 1) * k;
+    for (size_t y = 0; y < HEIGHT * k; ++y) {
+        uint8_t *row = out + y * stride;
+        memset(row, 0, side);
+        memcpy(row + side, center + y * width, width);
+        memset(row + side + width, 0, side);
+        if (y < first || y >= last)
             continue;
-        const uint8_t *left = frame->pixels[0] + y * WIDE_MAX_SIDE;
-        const uint8_t *right = frame->pixels[1] + y * WIDE_MAX_SIDE;
+        const uint8_t *left = frame->pixels[0] + y * strip_pitch;
+        const uint8_t *right = frame->pixels[1] + y * strip_pitch;
         if (frame->valid[0])
-            memcpy(row + side - count, left + frame->side - count, (size_t)count);
+            memcpy(row + side - count, left + (size_t)frame->side * k - count, count);
         if (frame->valid[1])
-            memcpy(row + side + WIDTH, right, (size_t)count);
+            memcpy(row + side + width, right, count);
     }
 }
 
@@ -259,8 +278,19 @@ void wide_reset(Wide *wide)
     memset(&wide->frame.valid, 0, sizeof(wide->frame.valid));
 }
 
+static void free_wide(Wide *wide)
+{
+    for (int which = 0; which < 2; ++which) {
+        free(wide->drawn.pixels[which]);
+        free(wide->frame.pixels[which]);
+    }
+    uc_context_free(wide->context);
+    free(wide->memory);
+    free(wide);
+}
+
 Wide *wide_create(uc_engine *cpu, const uint8_t *image, size_t size, uint32_t image_address,
-                  const Render *render)
+                  const Render *render, Hires *hires)
 {
     if (!render->active)
         return NULL;
@@ -268,27 +298,31 @@ Wide *wide_create(uc_engine *cpu, const uint8_t *image, size_t size, uint32_t im
     if (!wide)
         return NULL;
     wide->cpu = cpu;
+    wide->hires = hires;
+    wide->scale = hires ? hires_scale(hires) : 1;
     wide->draw_buffer = render->draw_buffer;
     wide->memory = malloc(MEMORY_SIZE);
-    if (!wide->memory || !scene_find(image, size, image_address, &wide->map) ||
+    bool ok = wide->memory != NULL;
+    size_t strip = (size_t)HEIGHT * WIDE_MAX_SIDE * wide->scale * wide->scale;
+    for (int which = 0; which < 2 && ok; ++which) {
+        wide->drawn.pixels[which] = malloc(strip);
+        wide->frame.pixels[which] = malloc(strip);
+        ok = wide->drawn.pixels[which] && wide->frame.pixels[which];
+    }
+    if (!ok || !scene_find(image, size, image_address, &wide->map) ||
         uc_context_alloc(cpu, &wide->context) != UC_ERR_OK) {
-        free(wide->memory);
-        free(wide);
+        free_wide(wide);
         return NULL;
     }
     if (uc_hook_add(cpu, &wide->hook, UC_HOOK_CODE, on_camera_setup, wide,
                     wide->map.camera_setup, wide->map.camera_setup) != UC_ERR_OK) {
-        uc_context_free(wide->context);
-        free(wide->memory);
-        free(wide);
+        free_wide(wide);
         return NULL;
     }
     if (uc_hook_add(cpu, &wide->done_hook, UC_HOOK_CODE, on_scene_done, wide,
                     wide->map.scene_done, wide->map.scene_done) != UC_ERR_OK) {
         uc_hook_del(cpu, wide->hook);
-        uc_context_free(wide->context);
-        free(wide->memory);
-        free(wide);
+        free_wide(wide);
         return NULL;
     }
     return wide;
@@ -300,7 +334,5 @@ void wide_destroy(Wide *wide)
         return;
     uc_hook_del(wide->cpu, wide->hook);
     uc_hook_del(wide->cpu, wide->done_hook);
-    uc_context_free(wide->context);
-    free(wide->memory);
-    free(wide);
+    free_wide(wide);
 }

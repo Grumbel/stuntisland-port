@@ -67,12 +67,12 @@ original pixels. It slows emulation by roughly a quarter to a half. See
 `--wide` fills the pillarbox beside full-width 3D views with more of
 the scene when the window is wider than 4:3. It opens at 16:9 and
 follows the window's aspect up to 95 extra columns per side. Menus and
-2D screens keep their black sides. It does not combine with `--hires`
-yet. F10 switches between the enhanced view (`--hires` or `--wide`) and
+2D screens keep their black sides. With `--hires`, the strips are
+drawn at the same scale. F10 switches between the enhanced view (`--hires` or `--wide`) and
 the original frame. See
 [Widescreen side passes](docs/REVERSE_ENGINEERING.md#widescreen-side-passes).
 `OUTPUT.bmp` puts the SDL3 game in capture mode and saves the last
-visible frame, at 320×200, at the `--hires` size, or 426×200 with `--wide`, from a bounded run of up to five seconds. Set
+visible frame, at 320×200, at the `--hires` size, 426×200 with `--wide`, or both scaled together, from a bounded run of up to five seconds. Set
 `SDL_VIDEODRIVER=dummy` when there is no display server. Set
 `STUNT_TRACE=1` to log startup registers and guest interrupts.
 Set `STUNT_REPORT=1` to print the game's state to stdout: each change
@@ -94,7 +94,7 @@ behind the script. Leave a few seconds between menu steps.
 | `mickey DX DY` | Moves the mouse by relative mickeys, which is what the menus read |
 | `move X Y` | Sets the absolute mouse position |
 | `down [right]`, `up [right]` | Presses or releases the left (or right) mouse button |
-| `shot FILE.bmp` | Saves the 320×200 VGA frame with its palette, with the `--wide` strips beside it |
+| `shot FILE.bmp` | Saves the presented frame with its palette: the 320×200 VGA frame, or the `--hires` frame, with the `--wide` strips beside it |
 | `dump FILE` | Saves the 1 MB guest address space |
 | `poke SEG:OFF VALUE` | Writes a hexadecimal word into guest memory |
 | `quit` | Ends the run |

@@ -166,8 +166,7 @@ static void update_side(Trace *trace)
         return;
     int width = 0, height = 0;
     int side = 0;
-    /* The high-resolution renderer does not draw the side passes yet. */
-    if (trace->enhanced && !trace->hires &&
+    if (trace->enhanced &&
         SDL_GetWindowSizeInPixels(trace->window, &width, &height) && height > 0)
         side = (width * trace->video.display_height / height - STUNT_WIDTH) / 2;
     wide_set_side(trace->wide, side);
@@ -184,7 +183,7 @@ static bool start_video(Trace *trace, uc_engine *cpu)
     int display_height = trace->snapshot ? STUNT_HEIGHT : STUNT_DISPLAY_HEIGHT;
     /* Widescreen starts with the strips of a 16:9 display, 4/3 times as wide
        as the 4:3 frame. Capture mode keeps that width at square pixels. */
-    int width = trace->wide && !trace->hires ? STUNT_WIDTH * 4 / 3 : STUNT_WIDTH;
+    int width = trace->wide ? STUNT_WIDTH * 4 / 3 : STUNT_WIDTH;
     SDL_WindowFlags flags = trace->snapshot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE;
     if (!SDL_CreateWindowAndRenderer("Stunt Island", width * scale,
                                      display_height * scale, flags,
@@ -568,23 +567,39 @@ static uint16_t script_key(const char *name)
 }
 
 /* Saves the indexed VGA frame with the current palette at 320x200. */
+/* Builds the presented frame from the VGA frame: the high-resolution view
+   and the widescreen strips of the last flip while the enhanced view is on.
+   Returns the frame and its width in 320x200 pixels; its scale is
+   frame_scale. */
+static const uint8_t *compose_frame(Trace *trace, uc_engine *cpu, const uint8_t *vga, int *width)
+{
+    const uint8_t *frame = vga;
+    int side = trace->wide && trace->renderer ? wide_side(trace->wide) : 0;
+    if (trace->hires && trace->enhanced) {
+        hires_compose(trace->hires, cpu, vga, trace->hires_frame);
+        frame = trace->hires_frame;
+    }
+    if (side) {
+        wide_compose(trace->wide, frame, trace->wide_frame);
+        frame = trace->wide_frame;
+    }
+    *width = STUNT_WIDTH + 2 * side;
+    return frame;
+}
+
 static bool script_shot(Trace *trace, uc_engine *cpu, const char *path)
 {
-    /* Includes the widescreen strips of the last flip. */
-    int side = trace->wide && trace->renderer ? wide_side(trace->wide) : 0;
-    int width = STUNT_WIDTH + 2 * side;
-    SDL_Surface *surface = SDL_CreateSurface(width, STUNT_HEIGHT, SDL_PIXELFORMAT_INDEX8);
-    SDL_Palette *palette = surface ? SDL_CreateSurfacePalette(surface) : NULL;
     uint8_t vga[STUNT_FRAME_BYTES];
-    uint8_t *frame = side ? malloc((size_t)width * STUNT_HEIGHT) : vga;
-    bool ok = palette && frame && uc_mem_read(cpu, 0xa0000, vga, sizeof(vga)) == UC_ERR_OK;
-    if (ok && side)
-        wide_compose(trace->wide, vga, frame);
-    for (int y = 0; ok && y < STUNT_HEIGHT; ++y)
+    bool ok = uc_mem_read(cpu, 0xa0000, vga, sizeof(vga)) == UC_ERR_OK;
+    int width = STUNT_WIDTH, scale = frame_scale(trace);
+    const uint8_t *frame = ok ? compose_frame(trace, cpu, vga, &width) : vga;
+    SDL_Surface *surface = SDL_CreateSurface(width * scale, STUNT_HEIGHT * scale,
+                                             SDL_PIXELFORMAT_INDEX8);
+    SDL_Palette *palette = surface ? SDL_CreateSurfacePalette(surface) : NULL;
+    ok = ok && palette;
+    for (int y = 0; ok && y < STUNT_HEIGHT * scale; ++y)
         memcpy((uint8_t *)surface->pixels + (size_t)y * surface->pitch,
-               frame + (size_t)y * width, (size_t)width);
-    if (frame != vga)
-        free(frame);
+               frame + (size_t)y * width * scale, (size_t)width * scale);
     for (int index = 0; ok && index < 256; ++index) {
         const uint8_t *rgb = trace->palette + index * 3;
         palette->colors[index] = (SDL_Color){ (Uint8)(rgb[0] * 255 / 63), (Uint8)(rgb[1] * 255 / 63),
@@ -832,18 +847,9 @@ static void show_frame(Trace *trace, uc_engine *cpu)
         memcmp(indices, trace->indices, sizeof(indices)) == 0)
         return;
 
-    const uint8_t *frame = indices;
     int width = STUNT_WIDTH;
-    int side = trace->wide ? wide_side(trace->wide) : 0;
-    if (trace->hires && trace->enhanced) {
-        hires_compose(trace->hires, cpu, indices, trace->hires_frame);
-        frame = trace->hires_frame;
-    } else if (side) {
-        wide_compose(trace->wide, indices, trace->wide_frame);
-        frame = trace->wide_frame;
-        width += 2 * side;
-    }
-    trace->display_side = side;
+    const uint8_t *frame = compose_frame(trace, cpu, indices, &width);
+    trace->display_side = (width - STUNT_WIDTH) / 2;
     if (!stunt_video_resize(&trace->video, trace->renderer, width, frame_scale(trace)) ||
         !stunt_video_set_palette(&trace->video, trace->palette) ||
         !stunt_video_draw(&trace->video, trace->renderer, frame)) {
@@ -1437,16 +1443,14 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
     }
     if (error == UC_ERR_OK && wide) {
         trace.wide = wide_create(cpu, image, entry->image_size, (uint32_t)image_address,
-                                 &trace.render);
+                                 &trace.render, trace.hires);
+        size_t scale = trace.hires ? (size_t)hires_scale(trace.hires) : 1;
         trace.wide_frame = trace.wide ? malloc((size_t)(STUNT_WIDTH + 2 * WIDE_MAX_SIDE) *
-                                               STUNT_HEIGHT) : NULL;
+                                               STUNT_HEIGHT * scale * scale) : NULL;
         if (!trace.wide_frame) {
             wide_destroy(trace.wide);
             trace.wide = NULL;
             fprintf(stderr, "stunt-sdl3: no matching 3D view routines; widescreen is off\n");
-        } else if (trace.hires) {
-            fprintf(stderr, "stunt-sdl3: --wide does not work with --hires yet; "
-                            "F10 still switches the enhanced view\n");
         }
     }
     const char *report = getenv("STUNT_REPORT");

@@ -762,6 +762,18 @@ models, and the next pass loads them again from the host's page
 cache. The two passes add about 3.5 ms per view (8 ms at most) in the
 flight scene.
 
+With `--hires`, the high-resolution hooks stay active during the
+passes. They read the clip rectangle and projection center from guest
+memory, so they draw each pass into the scaled draw surface at the
+strip's position. `hires_pass_begin` saves that surface (image, shadow,
+and dirty map) and the primitive state first. `hires_pass_end` syncs
+the pixels that the pass wrote outside the hooked primitives, copies the
+scaled strip out, and restores the saved surface. Restoring guest
+memory with `uc_mem_write` does not fire the write hooks, so the
+restored surface and the restored draw buffer agree again. At
+`--hires=4` both passes take about 6 ms (12 ms at most), and about
+8 ms at `--hires=8`.
+
 The cockpit view ends at row 133, where the 2D panel begins, so the
 strips there cover only the rows above the panel.
 

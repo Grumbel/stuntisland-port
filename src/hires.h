@@ -34,6 +34,15 @@ void hires_flip_done(Hires *hires, uc_engine *cpu);
    squared. */
 uc_err hires_compose(Hires *hires, uc_engine *cpu, const uint8_t *vga, uint8_t *out);
 
+/* Widescreen side passes draw into the current draw buffer and are then
+   undone. hires_pass_begin saves the high-resolution state of the draw
+   buffer. hires_pass_end copies the scaled columns 0 to width - 1 of rows
+   top to bottom that the pass drew into out, whose rows are pitch bytes
+   apart and in scaled pixels, and restores the saved state. out may be
+   NULL for a pass that did not finish. */
+bool hires_pass_begin(Hires *hires);
+void hires_pass_end(Hires *hires, int width, int top, int bottom, uint8_t *out, size_t pitch);
+
 /* Discards all high-resolution state, for example after guest memory was
    replaced by a quickload. The next draw rebuilds it from guest memory. */
 void hires_reset(Hires *hires);

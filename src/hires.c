@@ -202,6 +202,14 @@ struct Hires {
     } sky;
     uc_hook hooks[MAX_HOOKS];
     int hook_count;
+    /* The state a side pass changes, saved by hires_pass_begin. */
+    struct {
+        Surface *surface;
+        Surface saved;
+        uint8_t *image;
+        bool absorb;
+        Primitive polygon, line;
+    } pass;
 };
 
 static uint16_t read16(uc_engine *cpu, uint32_t address)
@@ -778,6 +786,40 @@ uc_err hires_compose(Hires *h, uc_engine *cpu, const uint8_t *vga, uint8_t *out)
     return UC_ERR_OK;
 }
 
+bool hires_pass_begin(Hires *h)
+{
+    Surface *s = surface(h);
+    size_t bytes = (size_t)PIXELS * h->scale * h->scale;
+    if (!s || (!h->pass.image && !(h->pass.image = malloc(bytes))))
+        return false;
+    h->pass.surface = s;
+    h->pass.saved = *s;
+    memcpy(h->pass.image, s->image, bytes);
+    h->pass.absorb = h->absorb;
+    h->pass.polygon = h->polygon;
+    h->pass.line = h->line;
+    return true;
+}
+
+void hires_pass_end(Hires *h, int width, int top, int bottom, uint8_t *out, size_t pitch)
+{
+    Surface *s = h->pass.surface;
+    if (!s)
+        return;
+    h->pass.surface = NULL;
+    size_t k = (size_t)h->scale, from_pitch = WIDTH * k;
+    /* Pixels the game wrote outside the hooked primitives. */
+    if (out && sync(h) == s && width > 0 && width <= WIDTH && top >= 0 && bottom < HEIGHT) {
+        for (size_t y = (size_t)top * k; y < (size_t)(bottom + 1) * k; ++y)
+            memcpy(out + y * pitch, s->image + y * from_pitch, (size_t)width * k);
+    }
+    *s = h->pass.saved;
+    memcpy(s->image, h->pass.image, PIXELS * k * k);
+    h->absorb = h->pass.absorb;
+    h->polygon = h->pass.polygon;
+    h->line = h->pass.line;
+}
+
 void hires_reset(Hires *h)
 {
     for (int index = 0; index < MAX_SURFACES; ++index) {
@@ -894,5 +936,6 @@ void hires_destroy(Hires *h)
             free(h->surfaces[index].image);
         }
     }
+    free(h->pass.image);
     free(h);
 }

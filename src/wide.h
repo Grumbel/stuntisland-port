@@ -3,6 +3,7 @@
 #ifndef STUNT_WIDE_H
 #define STUNT_WIDE_H
 
+#include "hires.h"
 #include "render.h"
 
 #include <stdbool.h>
@@ -26,9 +27,10 @@ typedef struct Wide Wide;
 typedef bool (*WideFault)(void *user, uc_engine *cpu, uint64_t *resume);
 
 /* Locates the view routine in the relocated image, which is loaded at the
-   linear guest address image_address, and installs its hook. */
+   linear guest address image_address, and installs its hook. With hires,
+   the strips are drawn at its scale. */
 Wide *wide_create(uc_engine *cpu, const uint8_t *image, size_t size, uint32_t image_address,
-                  const Render *render);
+                  const Render *render, Hires *hires);
 void wide_destroy(Wide *wide);
 
 /* Sets the strip width on each side, 0 to WIDE_MAX_SIDE. 0 disables the
@@ -52,10 +54,11 @@ uc_err wide_run(Wide *wide, uc_engine *cpu, WideFault fault, void *user, uint64_
    changed. */
 bool wide_flip_done(Wide *wide);
 
-/* Builds the displayed frame: the 320x200 VGA frame in the middle and the
-   strips beside it, color 0 where no strip was drawn. out holds
-   (320 + 2 * side) x 200 pixels for the current side. */
-void wide_compose(const Wide *wide, const uint8_t *vga, uint8_t *out);
+/* Builds the displayed frame: center, the 320x200 frame at the strips'
+   scale, in the middle and the strips beside it, color 0 where no strip
+   was drawn. out holds (320 + 2 * side) x 200 pixels times the scale
+   squared for the current side. */
+void wide_compose(const Wide *wide, const uint8_t *center, uint8_t *out);
 
 /* Forgets all strips, for example after a quickload. */
 void wide_reset(Wide *wide);
