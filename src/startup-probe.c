@@ -85,7 +85,7 @@ typedef struct {
     StuntSound sound;
     MidiState midi;
     MidiOutput *midi_output;
-    uint64_t sound_resume;
+    uint64_t sound_resume, live_irq_deadline;
     uint64_t last_block;
     bool retrace, palette_changed, redraw, log_interrupts;
     uint64_t next_present;
@@ -742,8 +742,13 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
     if (++trace->blocks % 2048)
         return;
 
-    uint64_t now = guest_time(trace, SDL_GetTicksNS());
+    uint64_t real_now = SDL_GetTicksNS();
+    uint64_t now = guest_time(trace, real_now);
     bool servicing = wide_in_live(trace->wide);
+    if (servicing && real_now >= trace->live_irq_deadline) {
+        uc_emu_stop(cpu);
+        return;
+    }
     if (!servicing)
         report_set_time(trace->report, now);
     if (schedule_irq(trace, cpu, now, address) || servicing)
@@ -1251,12 +1256,15 @@ static uc_err service_live_irq(void *user, uc_engine *cpu, uint64_t resume)
     if (trace->log_interrupts)
         printf("IRQ %02x during widescreen pass\n", irq);
     acknowledge_irq(trace, irq, now, resume);
+    trace->live_irq_deadline = SDL_GetTicksNS() + SDL_NS_PER_SECOND;
     uint64_t start;
     uc_err error = enter_irq(cpu, irq, resume, &start);
-    /* The timer driver can enable interrupts and wait for Sound Blaster
-       completion. Deliver nested interrupts at their stopped blocks. */
+    /* The timer driver can wait for a nested Sound Blaster interrupt.
+       The block hook checks the deadline and schedules nested IRQs.
+       Keep Unicorn in the same execution mode as the side pass so
+       entering and leaving the handler preserves its translations. */
     while (error == UC_ERR_OK) {
-        error = uc_emu_start(cpu, start, REAL_MODE_SIZE, 0, SNAPSHOT_INSTRUCTION_LIMIT);
+        error = uc_emu_start(cpu, start, REAL_MODE_SIZE, 0, 0);
         if (error == UC_ERR_OK)
             error = trace->error;
         if (error != UC_ERR_OK || !trace->pending_irq)

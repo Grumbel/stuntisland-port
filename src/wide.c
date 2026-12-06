@@ -101,9 +101,7 @@ static void on_camera_setup(uc_engine *cpu, uint64_t address, uint32_t size, voi
     uc_emu_stop(cpu);
 }
 
-/* Runs at 6541, after the scene traversal, and ends a side pass. The
-   until address of uc_emu_start is not reliable here: blocks translated
-   before it was set do not check it. */
+/* Stops at the end of the scene traversal, including on cached blocks. */
 static void on_scene_done(uc_engine *cpu, uint64_t address, uint32_t size, void *user)
 {
     (void)address;
@@ -210,7 +208,7 @@ static uc_err run_pass(Wide *wide, uc_engine *cpu, int which, WideFault fault, W
     wide->pass_started = false;
     for (int faults = 0; error == UC_ERR_OK;) {
         wide->pass_done = false;
-        error = uc_emu_start(cpu, start, map->scene_done, 0, 0);
+        error = uc_emu_start(cpu, start, MEMORY_SIZE, 0, 0);
         if (error != UC_ERR_OK)
             break;
         if (wide->service) {

@@ -744,10 +744,9 @@ pillarbox beside full-width views (clip rectangle 0–319).
 
 The 3D clip of the renderer keeps |x| ≤ z, which is 256 pixels from
 the center, so each strip can be at most 95 pixels wide beside a view
-centered at 160. 16:9 needs 53. Unicorn's `until` address of
-`uc_emu_start` does not stop at `6541` reliably because blocks
-translated earlier do not check it, so the passes end in the code
-hook. A pass that returns to `651c` left the view and is abandoned.
+centered at 160. 16:9 needs 53. The code hook at `6541` stops the pass
+and marks the strip ready. A pass that returns to `651c` left the view
+and is abandoned.
 
 While a pass runs, a due timer or Sound Blaster interrupt is delivered
 on the guest parked at camera setup. When the handler returns, the
