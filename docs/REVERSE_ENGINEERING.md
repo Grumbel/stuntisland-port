@@ -671,6 +671,14 @@ Forcing a zero divisor at `1f59:2058` resumed at the renderer's
 recovery path and allowed the intro to keep rendering. This is a
 CPU fault, so the interrupt frame contains the faulting IP itself.
 
+Unicorn does not reset QEMU's in-flight exception marker
+(`old_exception`) when a `UC_HOOK_INTR` callback takes a fault. Without
+a reset, the second divide fault arrives as a double fault (vector 8,
+reported as `Unhandled INT 08` at `1f59:2056`), and the third halts the
+CPU as a triple fault. At startup the host locates the marker in the
+saved CPU context with a scratch engine, then clears it after each
+routed fault.
+
 ### Joystick controls
 
 The joystick path lives in the load segment, with data in segment

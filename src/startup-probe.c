@@ -949,6 +949,90 @@ static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
         trace->error = stop;
 }
 
+/* Unicorn leaves QEMU's "exception in flight" marker (old_exception) set when
+   an UC_HOOK_INTR callback takes a CPU fault; only QEMU's own delivery resets
+   it. The next divide fault then becomes a double fault (vector 8) and the one
+   after that halts the CPU. The marker is part of the saved CPU context, so
+   find its offset once in a scratch engine and reset it after each fault. */
+typedef struct {
+    int vector;
+} FaultProbe;
+
+static void probe_interrupt(uc_engine *cpu, uint32_t vector, void *user)
+{
+    ((FaultProbe *)user)->vector = (int)vector;
+    uc_emu_stop(cpu);
+}
+
+static int probe_divide(uc_engine *cpu, FaultProbe *probe)
+{
+    uint16_t zero = 0;
+    probe->vector = -1;
+    if (uc_reg_write(cpu, UC_X86_REG_AX, &zero) != UC_ERR_OK ||
+        uc_reg_write(cpu, UC_X86_REG_BX, &zero) != UC_ERR_OK ||
+        uc_emu_start(cpu, 0x100, 0x102, 0, 1) != UC_ERR_OK)
+        return -1;
+    return probe->vector;
+}
+
+static size_t find_fault_marker(void)
+{
+    static const uint8_t divide_bl[] = { 0xf6, 0xf3 };
+    uc_engine *cpu = NULL;
+    uc_hook hook;
+    uc_context *before = NULL, *after = NULL;
+    FaultProbe probe;
+    size_t found = 0, candidates = 0;
+    if (uc_open(UC_ARCH_X86, UC_MODE_16, &cpu) != UC_ERR_OK)
+        return 0;
+    size_t size = uc_context_size(cpu);
+    if (uc_mem_map(cpu, 0, 0x1000, UC_PROT_ALL) != UC_ERR_OK ||
+        uc_mem_write(cpu, 0x100, divide_bl, sizeof(divide_bl)) != UC_ERR_OK ||
+        uc_hook_add(cpu, &hook, UC_HOOK_INTR, probe_interrupt, &probe, 1, 0) != UC_ERR_OK ||
+        uc_context_alloc(cpu, &before) != UC_ERR_OK ||
+        uc_context_alloc(cpu, &after) != UC_ERR_OK ||
+        uc_context_save(cpu, before) != UC_ERR_OK ||
+        probe_divide(cpu, &probe) != 0 ||
+        uc_context_save(cpu, after) != UC_ERR_OK)
+        goto done;
+
+    const int32_t idle = -1, in_flight = 0;
+    for (size_t offset = 0; offset + sizeof(int32_t) <= size; offset += sizeof(int32_t)) {
+        if (!memcmp((uint8_t *)before + offset, &idle, sizeof(idle)) &&
+            !memcmp((uint8_t *)after + offset, &in_flight, sizeof(in_flight))) {
+            found = offset;
+            ++candidates;
+        }
+    }
+    if (candidates != 1) {
+        found = 0;
+        goto done;
+    }
+    /* Confirm that resetting the candidate keeps a second fault at vector 0. */
+    memcpy((uint8_t *)after + found, &idle, sizeof(idle));
+    if (uc_context_restore(cpu, after) != UC_ERR_OK || probe_divide(cpu, &probe) != 0)
+        found = 0;
+done:
+    if (before)
+        uc_context_free(before);
+    if (after)
+        uc_context_free(after);
+    uc_close(cpu);
+    return found;
+}
+
+static uc_err clear_fault_marker(uc_engine *cpu, uc_context *context, size_t offset)
+{
+    if (!context || !offset)
+        return UC_ERR_OK;
+    uc_err error = uc_context_save(cpu, context);
+    if (error != UC_ERR_OK)
+        return error;
+    const int32_t idle = -1;
+    memcpy((uint8_t *)context + offset, &idle, sizeof(idle));
+    return uc_context_restore(cpu, context);
+}
+
 static uc_err enter_irq(uc_engine *cpu, unsigned interrupt, uint64_t return_address,
                         uint64_t *start)
 {
@@ -1185,6 +1269,13 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
             fprintf(stderr, "stunt-sdl3: no matching 3D renderer routines; drawing at 320x200\n");
         }
     }
+    size_t fault_marker = find_fault_marker();
+    uc_context *fault_context = NULL;
+    if (!fault_marker || uc_context_alloc(cpu, &fault_context) != UC_ERR_OK)
+        fprintf(stderr, "stunt-sdl3: cannot reset Unicorn's fault state; "
+                        "repeated divide faults may stop the game\n");
+    else if (trace.log_interrupts)
+        printf("Unicorn fault marker at context offset %zu\n", fault_marker);
     uint64_t deadline = SDL_GetTicksNS() + UINT64_C(5000000000);
     QuickSlot *slot = NULL;
     while (error == UC_ERR_OK) {
@@ -1203,7 +1294,9 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
             break;
         /* A divide fault supplies its faulting PC. Other events stop at a block boundary. */
         if (trace.divide_pending) {
-            error = enter_irq(cpu, 0, trace.last_block, &start);
+            error = clear_fault_marker(cpu, fault_context, fault_marker);
+            if (error == UC_ERR_OK)
+                error = enter_irq(cpu, 0, trace.last_block, &start);
         } else if (trace.quick_action == QUICK_SAVE) {
             quick_save(&slot, cpu, &trace);
             start = trace.last_block;
@@ -1217,6 +1310,8 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
         }
     }
     quick_free(slot);
+    if (fault_context)
+        uc_context_free(fault_context);
     free(trace.script);
     dos_close_files(&trace.dos);
     hires_destroy(trace.hires);
