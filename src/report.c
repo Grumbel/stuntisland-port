@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 
 #include "report.h"
+#include "scene.h"
 #include "signature.h"
 
 #include <SDL3/SDL_stdinc.h>
@@ -21,17 +22,6 @@ static const Signature dispatch = SIGNATURE(
     0xff, 0x16, ANY, ANY,                     /* afb5: call [idle handler] */
     0xe8);                                    /* call */
 enum { DISPATCH_KEY = 2, DISPATCH_HOOK = 6, DISPATCH_IDLE = 8 };
-
-/* 6511: renders one 3D view. BX is the scene record and AX the index of the
-   object that carries the camera. */
-static const Signature view = SIGNATURE(
-    0x50, 0x53,                               /* push ax; push bx */
-    0x8b, 0x87, ANY, ANY,                     /* mov ax,[bx+objects] */
-    0xe8, ANY, ANY,                           /* call */
-    0x5b, 0x58, 0x53,                         /* pop bx; pop ax; push bx */
-    0xe8, ANY, ANY,                           /* call camera */
-    0xbe, ANY, ANY,                           /* mov si,matrix */
-    0x80, 0x3e, ANY, ANY, 0x00);              /* cmp byte [flat sky],0 */
 
 /* 67c3: camera setup. Takes the camera object and its zoom from the scene
    record and normalizes the zoom into a mantissa and a shift. */
@@ -56,29 +46,6 @@ static const Signature look = SIGNATURE(
     0xa0, ANY, ANY,                           /* mov al,[look] */
     0x84, 0xc0, 0x74, ANY, 0xfe, 0xc8, 0x74, ANY, 0xfe, 0xc8, 0x74);
 enum { LOOK_OFFSET = 4 };
-
-/* 6718: sets the viewport from AX, BX (left, top) and CX, DX (width,
-   height): the clip rectangle in both data segments and the projection
-   center in the renderer's. */
-static const Signature viewport = SIGNATURE(
-    0x8b, 0xe9, 0xd1, 0xed, 0x03, 0xe8,       /* bp = ax + cx/2 */
-    0x8b, 0xfa, 0xd1, 0xef, 0x03, 0xfb,       /* di = bx + dx/2 */
-    0x06, 0x8e, 0x06, ANY, ANY,               /* push es; mov es,[renderer ds] */
-    0x26, 0xa3, ANY, ANY,                     /* mov es:[clip left],ax */
-    0xa3, ANY, ANY,                           /* mov [left],ax */
-    0x26, 0x89, 0x1e, ANY, ANY,
-    0x89, 0x1e, ANY, ANY,                     /* mov [top],bx */
-    0x03, 0xc1, 0x03, 0xda, 0x48, 0x4b,
-    0x26, 0xa3, ANY, ANY,
-    0xa3, ANY, ANY,                           /* mov [right],ax */
-    0x26, 0x89, 0x1e, ANY, ANY,
-    0x89, 0x1e, ANY, ANY,                     /* mov [bottom],bx */
-    0x26, 0x89, 0x2e, ANY, ANY,               /* mov es:[center x],bp */
-    0x26, 0x89, 0x3e, ANY, ANY);              /* mov es:[center y],di */
-enum {
-    VIEWPORT_RENDERER = 15, VIEWPORT_LEFT = 22, VIEWPORT_TOP = 31, VIEWPORT_RIGHT = 44,
-    VIEWPORT_BOTTOM = 53, VIEWPORT_CENTER_X = 58, VIEWPORT_CENTER_Y = 63
-};
 
 typedef struct {
     uint16_t handler;
@@ -130,7 +97,7 @@ struct Report {
     uint64_t now;
     uint16_t key_handler, idle_handler;
     uint16_t zooms, objects, global_zoom, look;
-    uint16_t renderer, left, top, right, bottom, center_x, center_y;
+    SceneMap map;
     uint16_t last_idle, last_key;
     bool mode_known;
     ViewState last_view;
@@ -226,14 +193,14 @@ static void on_view(uc_engine *cpu, uint64_t address, uint32_t size, void *user)
         .object = guest_word(cpu, ds, (uint16_t)(slot + report->objects)),
         .zoom = guest_word(cpu, ds, (uint16_t)(slot + report->zooms)),
         .look = guest_word(cpu, ds, report->look) & 0xff,
-        .left = guest_word(cpu, ds, report->left),
-        .top = guest_word(cpu, ds, report->top),
-        .right = guest_word(cpu, ds, report->right),
-        .bottom = guest_word(cpu, ds, report->bottom),
+        .left = guest_word(cpu, ds, report->map.left),
+        .top = guest_word(cpu, ds, report->map.top),
+        .right = guest_word(cpu, ds, report->map.right),
+        .bottom = guest_word(cpu, ds, report->map.bottom),
     };
-    uint16_t renderer = guest_word(cpu, ds, report->renderer);
-    state.center_x = guest_word(cpu, renderer, report->center_x);
-    state.center_y = guest_word(cpu, renderer, report->center_y);
+    uint16_t renderer = guest_word(cpu, ds, report->map.renderer);
+    state.center_x = guest_word(cpu, renderer, report->map.center_x);
+    state.center_y = guest_word(cpu, renderer, report->map.center_y);
     ++report->views;
 
     ViewState *last = &report->last_view;
@@ -277,12 +244,12 @@ static void on_view(uc_engine *cpu, uint64_t address, uint32_t size, void *user)
 Report *report_create(uc_engine *cpu, const uint8_t *image, size_t size,
                       uint32_t image_address, int level)
 {
-    size_t dispatch_at, view_at, camera_at, look_at, viewport_at;
+    size_t dispatch_at, camera_at, look_at;
+    SceneMap map;
     if (!signature_find_unique(image, size, &dispatch, &dispatch_at) ||
-        !signature_find_unique(image, size, &view, &view_at) ||
         !signature_find_unique(image, size, &camera, &camera_at) ||
         !signature_find_unique(image, size, &look, &look_at) ||
-        !signature_find_unique(image, size, &viewport, &viewport_at))
+        !scene_find(image, size, image_address, &map))
         return NULL;
 
     Report *report = calloc(1, sizeof(*report));
@@ -297,16 +264,10 @@ Report *report_create(uc_engine *cpu, const uint8_t *image, size_t size,
     report->objects = image[camera_at + CAMERA_OBJECTS];
     report->global_zoom = image_word(image, camera_at + CAMERA_GLOBAL_ZOOM);
     report->look = image_word(image, look_at + LOOK_OFFSET);
-    report->renderer = image_word(image, viewport_at + VIEWPORT_RENDERER);
-    report->left = image_word(image, viewport_at + VIEWPORT_LEFT);
-    report->top = image_word(image, viewport_at + VIEWPORT_TOP);
-    report->right = image_word(image, viewport_at + VIEWPORT_RIGHT);
-    report->bottom = image_word(image, viewport_at + VIEWPORT_BOTTOM);
-    report->center_x = image_word(image, viewport_at + VIEWPORT_CENTER_X);
-    report->center_y = image_word(image, viewport_at + VIEWPORT_CENTER_Y);
+    report->map = map;
 
     uint64_t dispatch_address = image_address + dispatch_at + DISPATCH_HOOK;
-    uint64_t view_address = image_address + view_at;
+    uint64_t view_address = map.view;
     if (uc_hook_add(cpu, &report->dispatch_hook, UC_HOOK_CODE, on_dispatch, report,
                     dispatch_address, dispatch_address) != UC_ERR_OK) {
         free(report);

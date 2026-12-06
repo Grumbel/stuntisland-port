@@ -1,0 +1,94 @@
+/* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
+
+#include "scene.h"
+#include "signature.h"
+
+/* The offsets in the comments are in the original release, where the main
+   code segment is 1000h and the main data segment is 2486h. */
+
+/* 6511: renders one 3D view. */
+static const Signature view = SIGNATURE(
+    0x50, 0x53,                               /* push ax; push bx */
+    0x8b, 0x87, ANY, ANY,                     /* mov ax,[bx+sun angle] */
+    0xe8, ANY, ANY,                           /* call light direction */
+    0x5b, 0x58,                               /* pop bx; pop ax */
+    0x53, 0xe8, ANY, ANY,                     /* 651c: push bx; call camera */
+    0xbe, ANY, ANY,                           /* mov si,matrix */
+    0x80, 0x3e, ANY, ANY, 0x00,               /* cmp byte [flat sky],0 */
+    0x74, 0x0d,
+    0xb8, ANY, ANY, 0xb9, ANY, ANY,
+    0x9a, ANY, ANY, ANY, ANY,                 /* call far flat sky */
+    0xeb, 0x05,
+    0x9a, ANY, ANY, ANY, ANY,                 /* call far sky */
+    0x5b, 0x53, 0xe8, ANY, ANY,               /* pop bx; push bx; call scene */
+    0x5b);                                    /* 6541: pop bx */
+enum { VIEW_CAMERA_SETUP = 11, VIEW_SCENE_DONE = 48 };
+
+/* 6718: sets the viewport from AX, BX (left, top) and CX, DX (width,
+   height). */
+static const Signature viewport = SIGNATURE(
+    0x8b, 0xe9, 0xd1, 0xed, 0x03, 0xe8,       /* bp = ax + cx/2 */
+    0x8b, 0xfa, 0xd1, 0xef, 0x03, 0xfb,       /* di = bx + dx/2 */
+    0x06, 0x8e, 0x06, ANY, ANY,               /* push es; mov es,[renderer ds] */
+    0x26, 0xa3, ANY, ANY,                     /* mov es:[clip left],ax */
+    0xa3, ANY, ANY,                           /* mov [left],ax */
+    0x26, 0x89, 0x1e, ANY, ANY,               /* mov es:[clip top],bx */
+    0x89, 0x1e, ANY, ANY,                     /* mov [top],bx */
+    0x03, 0xc1, 0x03, 0xda, 0x48, 0x4b,
+    0x26, 0xa3, ANY, ANY,                     /* mov es:[clip right],ax */
+    0xa3, ANY, ANY,                           /* mov [right],ax */
+    0x26, 0x89, 0x1e, ANY, ANY,               /* mov es:[clip bottom],bx */
+    0x89, 0x1e, ANY, ANY,                     /* mov [bottom],bx */
+    0x26, 0x89, 0x2e, ANY, ANY,               /* mov es:[center x],bp */
+    0x26, 0x89, 0x3e, ANY, ANY,               /* mov es:[center y],di */
+    0xa1, ANY, ANY, 0x2b, 0xc5,               /* ax = right - center x */
+    0x2b, 0x2e, ANY, ANY,                     /* bp = center x - left */
+    0x3b, 0xc5, 0x7f, 0x02, 0x8b, 0xc5, 0xc1, 0xe0, 0x08,
+    0xa3, ANY, ANY,                           /* mov [frustum x],ax */
+    0xa1, ANY, ANY, 0x2b, 0xc7,
+    0x2b, 0x3e, ANY, ANY,
+    0x3b, 0xc7, 0x7f, 0x02, 0x8b, 0xc7, 0xc1, 0xe0, 0x08,
+    0xa3, ANY, ANY);                          /* mov [frustum y],ax */
+enum {
+    VIEWPORT_RENDERER = 15, VIEWPORT_CLIP_LEFT = 19, VIEWPORT_LEFT = 22,
+    VIEWPORT_CLIP_TOP = 27, VIEWPORT_TOP = 31, VIEWPORT_CLIP_RIGHT = 41,
+    VIEWPORT_RIGHT = 44, VIEWPORT_CLIP_BOTTOM = 49, VIEWPORT_BOTTOM = 53,
+    VIEWPORT_CENTER_X = 58, VIEWPORT_CENTER_Y = 63,
+    VIEWPORT_FRUSTUM_X = 84, VIEWPORT_FRUSTUM_Y = 105
+};
+
+static uint16_t word(const uint8_t *image, size_t offset)
+{
+    return (uint16_t)(image[offset] | image[offset + 1] << 8);
+}
+
+bool scene_find(const uint8_t *image, size_t size, uint32_t image_address, SceneMap *map)
+{
+    *map = (SceneMap){0};
+    size_t view_at, viewport_at;
+    if (!signature_find_unique(image, size, &view, &view_at) ||
+        !signature_find_unique(image, size, &viewport, &viewport_at))
+        return false;
+    const uint8_t *v = image + viewport_at;
+    /* The frustum code rereads the right and left edges it just stored. */
+    if (word(v, 66) != word(v, VIEWPORT_RIGHT) || word(v, 72) != word(v, VIEWPORT_LEFT) ||
+        word(v, 87) != word(v, VIEWPORT_BOTTOM) || word(v, 93) != word(v, VIEWPORT_TOP))
+        return false;
+    map->view = image_address + (uint32_t)view_at;
+    map->camera_setup = map->view + VIEW_CAMERA_SETUP;
+    map->scene_done = map->view + VIEW_SCENE_DONE;
+    map->renderer = word(v, VIEWPORT_RENDERER);
+    map->left = word(v, VIEWPORT_LEFT);
+    map->top = word(v, VIEWPORT_TOP);
+    map->right = word(v, VIEWPORT_RIGHT);
+    map->bottom = word(v, VIEWPORT_BOTTOM);
+    map->clip_left = word(v, VIEWPORT_CLIP_LEFT);
+    map->clip_top = word(v, VIEWPORT_CLIP_TOP);
+    map->clip_right = word(v, VIEWPORT_CLIP_RIGHT);
+    map->clip_bottom = word(v, VIEWPORT_CLIP_BOTTOM);
+    map->center_x = word(v, VIEWPORT_CENTER_X);
+    map->center_y = word(v, VIEWPORT_CENTER_Y);
+    map->frustum_x = word(v, VIEWPORT_FRUSTUM_X);
+    map->frustum_y = word(v, VIEWPORT_FRUSTUM_Y);
+    return true;
+}
