@@ -26,6 +26,10 @@ typedef struct Wide Wide;
    *resume when the pass can continue at the guest's fault handler. */
 typedef bool (*WideFault)(void *user, uc_engine *cpu, uint64_t *resume);
 
+/* Runs on the real guest while a pass is paused. The CPU is the guest that
+   stopped at the camera setup, not the pass snapshot. */
+typedef uc_err (*WideLive)(void *user, uc_engine *cpu, uint64_t resume);
+
 /* Locates the view routine in the relocated image, which is loaded at the
    linear guest address image_address, and installs its hook. With hires,
    the strips are drawn at its scale. */
@@ -42,12 +46,29 @@ int wide_side(const Wide *wide);
    calls must ignore that guest code. */
 bool wide_in_pass(const Wide *wide);
 
+/* True while wide_run has swapped the real guest in. The camera-setup hook
+   stops there so the interrupt service does not continue into the view. */
+bool wide_in_live(const Wide *wide);
+
+/* Interrupts are enabled on the real guest parked behind the pass. */
+bool wide_live_if(const Wide *wide);
+
+/* Asks the pass loop to swap in the real guest and call its live callback. */
+void wide_request_service(Wide *wide, uint64_t resume);
+
+/* True once the live interrupt handler returns to the parked view. */
+bool wide_live_returned(const Wide *wide);
+
+/* Discards a snapshot when an interrupt stops the guest at the same time. */
+void wide_cancel_pending(Wide *wide);
+
 /* True when the view hook stopped emulation to run the side passes. */
 bool wide_pending(const Wide *wide);
 
 /* Runs the side passes, restores the guest, and sets *resume to the
    address where the stopped view continues. */
-uc_err wide_run(Wide *wide, uc_engine *cpu, WideFault fault, void *user, uint64_t *resume);
+uc_err wide_run(Wide *wide, uc_engine *cpu, WideFault fault, WideLive live, void *user,
+              uint64_t *resume);
 
 /* Call on the flip's final ret: the strips drawn since the previous flip
    belong to the frame now in VGA memory. Returns true when the strips

@@ -101,9 +101,11 @@ When adding a source file, update the source list in `flake.nix` (`mkNative`).
   snapshots guest memory, and the run loop draws the sky and scene
   once more per side with a moved projection center, then restores
   the guest. The strips join the frame at the flip. During a pass the
-  host allows only the model loader's read-only file calls. With
-  `--hires`, `hires_pass_begin` and `hires_pass_end` save and restore
-  the scaled draw surface around each pass and copy out a scaled strip.
+  host allows only the model loader's read-only file calls. A due timer
+  or Sound Blaster interrupt runs on the parked real guest, and the pass
+  then continues. With `--hires`, `hires_pass_begin` and `hires_pass_end`
+  save and restore the scaled draw surface around each pass and copy out
+  a scaled strip.
 - `hires.c` implements `--hires`: hooks on the 3D interpreter's
   primitives redraw them in floating point into a scaled copy of each
   draw buffer, and `show_frame` presents the composed scaled frame.

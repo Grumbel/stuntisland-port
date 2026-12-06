@@ -683,13 +683,57 @@ static void run_script(Trace *trace, uc_engine *cpu, uint64_t now)
 
 static void show_frame(Trace *trace, uc_engine *cpu);
 
+static unsigned due_irq(const Trace *trace, uint64_t now)
+{
+    if (trace->sound.deadline && now >= trace->sound.deadline)
+        return 0x0f;
+    if (trace->pit_period && now >= trace->pit_deadline)
+        return 0x08;
+    return 0;
+}
+
+static void acknowledge_irq(Trace *trace, unsigned irq, uint64_t now, uint64_t resume)
+{
+    if (irq == 0x0f) {
+        trace->sound.deadline = 0;
+        if (trace->sound.repeat)
+            trace->sound_resume = resume;
+    } else {
+        trace->pit_deadline = now + trace->pit_period;
+    }
+}
+
+static bool schedule_irq(Trace *trace, uc_engine *cpu, uint64_t now, uint64_t address)
+{
+    unsigned irq = due_irq(trace, now);
+    if (irq) {
+        uint32_t flags;
+        trace->error = uc_reg_read(cpu, UC_X86_REG_EFLAGS, &flags);
+        if (trace->error != UC_ERR_OK || (flags & 0x200)) {
+            if (trace->error == UC_ERR_OK) {
+                trace->pending_irq = irq;
+                acknowledge_irq(trace, irq, now, address);
+            }
+            uc_emu_stop(cpu);
+            return true;
+        }
+    }
+
+    return false;
+}
+
 static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void *user)
 {
     (void)size;
     Trace *trace = user;
-    /* A widescreen side pass replays guest code on a snapshot. */
-    if (wide_in_pass(trace->wide))
+    if (wide_in_pass(trace->wide)) {
+        uint64_t now = guest_time(trace, SDL_GetTicksNS());
+        if (wide_live_if(trace->wide) && due_irq(trace, now)) {
+            wide_request_service(trace->wide, address);
+            uc_emu_stop(cpu);
+        }
         return;
+    }
     trace->last_block = address;
     if (trace->sound_resume && address == trace->sound_resume) {
         trace->sound_resume = 0;
@@ -699,27 +743,11 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
         return;
 
     uint64_t now = guest_time(trace, SDL_GetTicksNS());
-    report_set_time(trace->report, now);
-    bool dsp_ready = trace->sound.deadline && now >= trace->sound.deadline;
-    bool pit_ready = trace->pit_period && now >= trace->pit_deadline;
-    if (dsp_ready || pit_ready) {
-        uint32_t flags;
-        trace->error = uc_reg_read(cpu, UC_X86_REG_EFLAGS, &flags);
-        if (trace->error != UC_ERR_OK || (flags & 0x200)) {
-            if (trace->error == UC_ERR_OK) {
-                trace->pending_irq = dsp_ready ? 0x0f : 0x08;
-                if (dsp_ready) {
-                    trace->sound.deadline = 0;
-                    if (trace->sound.repeat)
-                        trace->sound_resume = address;
-                } else {
-                    trace->pit_deadline = now + trace->pit_period;
-                }
-            }
-            uc_emu_stop(cpu);
-            return;
-        }
-    }
+    bool servicing = wide_in_live(trace->wide);
+    if (!servicing)
+        report_set_time(trace->report, now);
+    if (schedule_irq(trace, cpu, now, address) || servicing)
+        return;
 
     uint32_t ticks = (uint32_t)((now / SDL_NS_PER_MS) * 1193182 /
                                 (65536 * UINT64_C(1000)));
@@ -1211,6 +1239,45 @@ typedef struct {
     size_t marker;
 } FaultState;
 
+/* The camera hook stops the handler when it returns to the parked view. */
+static uc_err service_live_irq(void *user, uc_engine *cpu, uint64_t resume)
+{
+    Trace *trace = ((FaultState *)user)->trace;
+    uint64_t now = guest_time(trace, SDL_GetTicksNS());
+    unsigned irq = due_irq(trace, now);
+    if (!irq)
+        return UC_ERR_OK;
+
+    if (trace->log_interrupts)
+        printf("IRQ %02x during widescreen pass\n", irq);
+    acknowledge_irq(trace, irq, now, resume);
+    uint64_t start;
+    uc_err error = enter_irq(cpu, irq, resume, &start);
+    /* The timer driver can enable interrupts and wait for Sound Blaster
+       completion. Deliver nested interrupts at their stopped blocks. */
+    while (error == UC_ERR_OK) {
+        error = uc_emu_start(cpu, start, REAL_MODE_SIZE, 0, SNAPSHOT_INSTRUCTION_LIMIT);
+        if (error == UC_ERR_OK)
+            error = trace->error;
+        if (error != UC_ERR_OK || !trace->pending_irq)
+            break;
+        irq = trace->pending_irq;
+        trace->pending_irq = 0;
+        if (trace->log_interrupts)
+            printf("Nested IRQ %02x during widescreen pass\n", irq);
+        error = enter_irq(cpu, irq, trace->last_block, &start);
+    }
+    if (error == UC_ERR_OK && !wide_live_returned(trace->wide)) {
+        fprintf(stderr, "stunt-sdl3: IRQ %02x did not return to the parked view\n", irq);
+        error = UC_ERR_EXCEPTION;
+    }
+    if (error == UC_ERR_OK && trace->sound_resume == resume) {
+        trace->sound_resume = 0;
+        stunt_sound_repeat(&trace->sound, cpu, guest_time(trace, SDL_GetTicksNS()));
+    }
+    return error;
+}
+
 /* Enters the renderer's divide fault handler during a widescreen side
    pass, as the run loop does for the game itself. */
 static bool side_pass_fault(void *user, uc_engine *cpu, uint64_t *resume)
@@ -1485,23 +1552,18 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
             error = trace.error;
         if (error != UC_ERR_OK)
             break;
-        /* A divide fault supplies its faulting PC, and the side passes resume
-           the view they stopped. Other events stop at a block boundary. */
-        if (wide_pending(trace.wide)) {
-            /* The pass replays a snapshot, so an interrupt pending on the
-               real guest has to wait until the guest is restored. Guest time
-               stays put for the wall time the pass spends: the device keeps
-               draining, and stunt_sound_cover fills only a real underrun. */
-            uint64_t stalled_at = SDL_GetTicksNS();
-            error = wide_run(trace.wide, cpu, side_pass_fault, &fault_state, &start);
+        /* An IRQ stops at a block boundary. If the camera hook also ran,
+           let it capture a fresh snapshot after the interrupt returns. */
+        if (trace.pending_irq) {
+            wide_cancel_pending(trace.wide);
+            error = enter_irq(cpu, trace.pending_irq, trace.last_block, &start);
+        } else if (wide_pending(trace.wide)) {
+            error = wide_run(trace.wide, cpu, side_pass_fault, service_live_irq,
+                             &fault_state, &start);
             close_side_pass_files(&trace);
-            trace.clock_real += SDL_GetTicksNS() - stalled_at;
-            stunt_sound_cover(&trace.sound, SDL_GetTicksNS() - stalled_at);
             trace.divide_pending = false;
             if (error == UC_ERR_OK)
                 error = trace.error;
-            if (error == UC_ERR_OK && trace.pending_irq)
-                error = enter_irq(cpu, trace.pending_irq, start, &start);
         } else if (trace.divide_pending) {
             error = clear_fault_marker(cpu, fault_context, fault_marker);
             if (error == UC_ERR_OK)
@@ -1512,8 +1574,6 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
         } else if (trace.quick_action == QUICK_LOAD) {
             error = quick_load(slot, cpu, &trace);
             start = trace.last_block;
-        } else if (trace.pending_irq) {
-            error = enter_irq(cpu, trace.pending_irq, trace.last_block, &start);
         } else {
             break;
         }

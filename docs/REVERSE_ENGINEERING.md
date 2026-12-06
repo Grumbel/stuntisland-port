@@ -749,6 +749,14 @@ centered at 160. 16:9 needs 53. Unicorn's `until` address of
 translated earlier do not check it, so the passes end in the code
 hook. A pass that returns to `651c` left the view and is abandoned.
 
+While a pass runs, a due timer or Sound Blaster interrupt is delivered
+on the guest parked at camera setup. When the handler returns, the
+host saves the updated guest state and resumes the side pass at the
+block where it paused. The timer handler can enable interrupts while
+waiting for Sound Blaster completion, so the host also services nested
+interrupts during that wait. Both passes share the original camera
+snapshot, and the main view resumes with the handler's changes.
+
 The side passes see objects that the main view culled. Their models
 are not in the model cache, so the LOD code at `7719` calls the cache
 lookup at `0d53`. On a miss it loads the model through `024b`, which

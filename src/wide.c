@@ -35,8 +35,10 @@ struct Wide {
     uint16_t draw_buffer;
     int side;
     bool pending, passing, pass_started, pass_done, skip;
-    uc_context *context;
-    uint8_t *memory;
+    bool service, in_live, live_if, live_returned;
+    uint64_t pass_resume;
+    uc_context *context, *live_context, *pass_context;
+    uint8_t *memory, *hold;
     Strips drawn, frame;
 };
 
@@ -69,7 +71,14 @@ static void on_camera_setup(uc_engine *cpu, uint64_t address, uint32_t size, voi
     Wide *wide = user;
     /* A pass starts here. A pass that comes back here left the view and
        would go on to draw the next one. */
+    if (wide->in_live) {
+        wide->live_returned = true;
+        uc_emu_stop(cpu);
+        return;
+    }
     if (wide->passing) {
+        if (wide->service)
+            return;
         if (wide->pass_started)
             uc_emu_stop(cpu);
         wide->pass_started = true;
@@ -100,32 +109,79 @@ static void on_scene_done(uc_engine *cpu, uint64_t address, uint32_t size, void 
     (void)address;
     (void)size;
     Wide *wide = user;
-    if (wide->passing) {
+    if (wide->passing && !wide->in_live) {
         wide->pass_done = true;
         uc_emu_stop(cpu);
     }
 }
 
-/* Writes back only the pages a pass changed, so that unchanged code pages
-   keep their translations. */
-static uc_err restore_guest(Wide *wide, uc_engine *cpu)
+/* Keep translations for unchanged code pages. When swapping, save the
+   displaced image in the same buffer for the return trip. */
+static uc_err restore_memory(uc_engine *cpu, uint8_t *image, bool swap)
 {
     uint8_t page[PAGE_SIZE];
     for (uint32_t address = 0; address < MEMORY_SIZE; address += PAGE_SIZE) {
         uc_err error = uc_mem_read(cpu, address, page, sizeof(page));
-        if (error == UC_ERR_OK && memcmp(page, wide->memory + address, sizeof(page)) != 0)
-            error = uc_mem_write(cpu, address, wide->memory + address, sizeof(page));
         if (error != UC_ERR_OK)
             return error;
+        if (memcmp(page, image + address, sizeof(page)) == 0)
+            continue;
+        error = uc_mem_write(cpu, address, image + address, sizeof(page));
+        if (error != UC_ERR_OK)
+            return error;
+        if (swap)
+            memcpy(image + address, page, sizeof(page));
     }
-    return uc_context_restore(cpu, wide->context);
+    return UC_ERR_OK;
+}
+
+static uc_err restore_guest(Wide *wide, uc_engine *cpu)
+{
+    uc_err error = restore_memory(cpu, wide->memory, false);
+    if (error == UC_ERR_OK)
+        error = uc_context_restore(cpu, wide->context);
+    return error;
+}
+
+static uc_err remember_if(Wide *wide, uc_engine *cpu)
+{
+    uint32_t flags;
+    uc_err error = uc_reg_read(cpu, UC_X86_REG_EFLAGS, &flags);
+    if (error == UC_ERR_OK)
+        wide->live_if = (flags & 0x200) != 0;
+    return error;
+}
+
+/* Services the guest parked at camera setup, then returns to the pass. */
+static uc_err with_live(Wide *wide, uc_engine *cpu, WideLive live, void *user)
+{
+    uc_err error = uc_context_save(cpu, wide->pass_context);
+    if (error == UC_ERR_OK)
+        error = restore_memory(cpu, wide->hold, true);
+    if (error == UC_ERR_OK)
+        error = uc_context_restore(cpu, wide->live_context);
+    if (error != UC_ERR_OK)
+        return error;
+    wide->in_live = true;
+    wide->live_returned = false;
+    error = live(user, cpu, wide->map.camera_setup);
+    wide->in_live = false;
+    if (error == UC_ERR_OK)
+        error = remember_if(wide, cpu);
+    if (error == UC_ERR_OK)
+        error = uc_context_save(cpu, wide->live_context);
+    if (error == UC_ERR_OK)
+        error = restore_memory(cpu, wide->hold, true);
+    if (error == UC_ERR_OK)
+        error = uc_context_restore(cpu, wide->pass_context);
+    return error;
 }
 
 /* Draws one strip into columns 0 to side - 1 of the draw buffer. The
    strip's projection center lies outside it, so the clip rectangle holds
    only the strip while the projection matches the full view's. */
-static uc_err run_pass(Wide *wide, uc_engine *cpu, int which, WideFault fault, void *user,
-                       bool *drawn)
+static uc_err run_pass(Wide *wide, uc_engine *cpu, int which, WideFault fault, WideLive live,
+                       void *user, bool *drawn)
 {
     *drawn = false;
     const SceneMap *map = &wide->map;
@@ -152,17 +208,24 @@ static uc_err run_pass(Wide *wide, uc_engine *cpu, int which, WideFault fault, v
 
     uint64_t start = map->camera_setup;
     wide->pass_started = false;
-    for (int faults = 0; error == UC_ERR_OK; ++faults) {
+    for (int faults = 0; error == UC_ERR_OK;) {
         wide->pass_done = false;
         error = uc_emu_start(cpu, start, map->scene_done, 0, 0);
         if (error != UC_ERR_OK)
             break;
+        if (wide->service) {
+            wide->service = false;
+            error = with_live(wide, cpu, live, user);
+            start = wide->pass_resume;
+            continue;
+        }
         if (wide->pass_done) {
             *drawn = true;
             break;
         }
         if (faults == PASS_FAULT_LIMIT || !fault || !fault(user, cpu, &start))
             break;
+        ++faults;
     }
     if (error != UC_ERR_OK || !*drawn)
         return error;
@@ -182,10 +245,18 @@ static uc_err run_pass(Wide *wide, uc_engine *cpu, int which, WideFault fault, v
     return error;
 }
 
-uc_err wide_run(Wide *wide, uc_engine *cpu, WideFault fault, void *user, uint64_t *resume)
+uc_err wide_run(Wide *wide, uc_engine *cpu, WideFault fault, WideLive live, void *user,
+              uint64_t *resume)
 {
     wide->pending = false;
     uc_err error = restore_guest(wide, cpu);
+    if (error != UC_ERR_OK)
+        return error;
+    memcpy(wide->hold, wide->memory, MEMORY_SIZE);
+    error = uc_context_save(cpu, wide->live_context);
+    if (error != UC_ERR_OK)
+        return error;
+    error = remember_if(wide, cpu);
     if (error != UC_ERR_OK)
         return error;
     uint16_t ds = reg16(cpu, UC_X86_REG_DS);
@@ -193,20 +264,25 @@ uc_err wide_run(Wide *wide, uc_engine *cpu, WideFault fault, void *user, uint64_
     wide->drawn.top = (int16_t)guest_word(cpu, ds, wide->map.top);
     wide->drawn.bottom = (int16_t)guest_word(cpu, ds, wide->map.bottom);
 
+    wide->drawn.valid[0] = wide->drawn.valid[1] = false;
     wide->passing = true;
     for (int which = 0; which < 2 && error == UC_ERR_OK; ++which) {
         bool drawn = false;
         if (!wide->hires || hires_pass_begin(wide->hires))
-            error = run_pass(wide, cpu, which, fault, user, &drawn);
+            error = run_pass(wide, cpu, which, fault, live, user, &drawn);
         /* Undoes a pass that did not finish. */
         if (wide->hires)
             hires_pass_end(wide->hires, 0, 0, 0, NULL, 0);
         wide->drawn.valid[which] = drawn;
-        uc_err restored = restore_guest(wide, cpu);
-        if (error == UC_ERR_OK)
-            error = restored;
+        if (which == 0 && error == UC_ERR_OK)
+            error = restore_guest(wide, cpu);
     }
     wide->passing = false;
+
+    if (error == UC_ERR_OK)
+        error = restore_memory(cpu, wide->hold, false);
+    if (error == UC_ERR_OK)
+        error = uc_context_restore(cpu, wide->live_context);
 
     wide->skip = true;
     *resume = wide->map.camera_setup;
@@ -263,7 +339,34 @@ int wide_side(const Wide *wide)
 
 bool wide_in_pass(const Wide *wide)
 {
-    return wide && wide->passing;
+    return wide && wide->passing && !wide->in_live;
+}
+
+bool wide_in_live(const Wide *wide)
+{
+    return wide && wide->in_live;
+}
+
+bool wide_live_if(const Wide *wide)
+{
+    return wide && wide->live_if;
+}
+
+bool wide_live_returned(const Wide *wide)
+{
+    return wide->live_returned;
+}
+
+void wide_request_service(Wide *wide, uint64_t resume)
+{
+    wide->service = true;
+    wide->pass_resume = resume;
+}
+
+void wide_cancel_pending(Wide *wide)
+{
+    if (wide)
+        wide->pending = false;
 }
 
 bool wide_pending(const Wide *wide)
@@ -284,8 +387,14 @@ static void free_wide(Wide *wide)
         free(wide->drawn.pixels[which]);
         free(wide->frame.pixels[which]);
     }
-    uc_context_free(wide->context);
+    if (wide->context)
+        uc_context_free(wide->context);
+    if (wide->live_context)
+        uc_context_free(wide->live_context);
+    if (wide->pass_context)
+        uc_context_free(wide->pass_context);
     free(wide->memory);
+    free(wide->hold);
     free(wide);
 }
 
@@ -302,7 +411,8 @@ Wide *wide_create(uc_engine *cpu, const uint8_t *image, size_t size, uint32_t im
     wide->scale = hires ? hires_scale(hires) : 1;
     wide->draw_buffer = render->draw_buffer;
     wide->memory = malloc(MEMORY_SIZE);
-    bool ok = wide->memory != NULL;
+    wide->hold = malloc(MEMORY_SIZE);
+    bool ok = wide->memory && wide->hold;
     size_t strip = (size_t)HEIGHT * WIDE_MAX_SIDE * wide->scale * wide->scale;
     for (int which = 0; which < 2 && ok; ++which) {
         wide->drawn.pixels[which] = malloc(strip);
@@ -310,7 +420,9 @@ Wide *wide_create(uc_engine *cpu, const uint8_t *image, size_t size, uint32_t im
         ok = wide->drawn.pixels[which] && wide->frame.pixels[which];
     }
     if (!ok || !scene_find(image, size, image_address, &wide->map) ||
-        uc_context_alloc(cpu, &wide->context) != UC_ERR_OK) {
+        uc_context_alloc(cpu, &wide->context) != UC_ERR_OK ||
+        uc_context_alloc(cpu, &wide->live_context) != UC_ERR_OK ||
+        uc_context_alloc(cpu, &wide->pass_context) != UC_ERR_OK) {
         free_wide(wide);
         return NULL;
     }
