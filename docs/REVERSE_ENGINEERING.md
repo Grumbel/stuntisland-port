@@ -123,6 +123,100 @@ nix run .#makeone -- "$run/StuntIsl"
 are passed to the DOS executable as simple DOS tokens. Use a persistent
 extraction directory to keep changes made by the game or film tools.
 
+## Game modes
+
+Addresses are in segment `1000` with `DS=2486`, from the original
+release. Set `STUNT_REPORT=1` to print each mode change and each change
+of a 3D view's camera or viewport to stdout. `STUNT_REPORT=2` adds a
+summary once per second: the 3D views per second, and the camera's eye
+and angles. `src/report.c` locates the routines below by signature.
+Handler names are known only for the original release. In other
+releases the reporter prints the addresses with a `?`.
+
+### Main loop
+
+`af3e` is the main loop. It runs for the whole session.
+
+1. It copies the mouse buttons `[91f4]` to `[c720]` and calls `a189`.
+   `a189` runs the two background callbacks `[3312]` and `[3314]`, for
+   example sound sequences.
+2. It polls the keyboard through INT 16h. Ctrl+Esc jumps to the
+   shutdown at `646a` when `[2fee]` is set. Tab calls `baf9`, Alt+L
+   calls `4cb0`, Alt+J calls `033e`, Alt+D calls `4eee`, and `3200h`
+   toggles `[91ba]`. Any other key goes to `bb92` while `[34d2]` is
+   not FFFFh, to `b720` while `[34d4]` is not FFFFh, and otherwise to
+   the **key handler** `[350c]` with the key in `AX`.
+3. Without a key it calls the **idle handler** `[350a]`, then `66dd`.
+   It then tracks the hovered button in `[34d0]` (FFFFh for none). Each
+   button is an object whose first word points to a method table:
+   `+6` runs on leave and `+4` on enter. The table has more methods at
+   `+8`, `+0a`, and `+0c`, which handle clicks.
+
+A mode is the pair of handlers. Each screen installs its own pair, and
+modal boxes save and restore the current pair around a nested loop
+(`af08`–`af3a`). The idle handler of a 3D mode renders and flips one
+frame per call, so the game draws frames as fast as the CPU allows.
+The SDL3 host sees about 200 3D views per second in flight.
+
+The pairs seen while visiting every location of the island:
+
+| Screen | Idle | Key |
+| --- | --- | --- |
+| Intro reel | `2ef3` | `2f26` |
+| Island menu, location screens, director's screen | `8780` screen | `bde0` buttons |
+| Island menu with the first question box | `8780` screen | `9c39` yes/no box |
+| Island menu with the toucan animation | `10f8` animated screen | `2fbd` Esc cancels |
+| Message box ("Prop 1 needs to be placed") | `8780` | `9c43` message box |
+| Airfield aircraft list | `4a65` speaking screen | `36e2` aircraft list |
+| Stunt coordinator greeting | `40a3` | `bde0` |
+| Stunt coordinator stunt list | `4a65` | `41cd` stunt list |
+| Set design | `e46a` | `bde0` |
+| Editing room and theatre file boxes | `8780` | `0c10` file box |
+| Scouting flight from the airfield | `3c9a` | `3cf1` |
+| Stunt flight ("Action, take 1") | `464e` | `4683` |
+| Theatre playback | `32cd` | `33aa` |
+| Editing room playback | `18ab` | `1841` |
+
+`8780` flips the draw buffer when `[2e20]` is nonzero and calls `9efd`
+when `[91c9]` is set. Most idle handlers end by jumping to it. `bde0`
+only stores the key in `[3526]` for the screen's buttons. `4a65` plays
+the voice clip list at `[8e86]` through `4a6b` before it jumps to
+`8780`. `2fbd` jumps to `[350e]` on Esc.
+
+More installers exist, for example idle `c300`, `c904`, `c913`, `d243`,
+`de89`, and `dec3`, and key `2756`, `2832`, `c831`, and `c8c4`. Their
+screens were not identified.
+
+### Flight frame
+
+`3c9a`, the scouting flight's idle handler, runs one simulation step
+and draws one frame:
+
+1. It returns through `3d19` unless bit 0 of byte `+1` of the own
+   aircraft `[b6c6]` is set.
+2. `69ae` advances the simulation, and `6936` stores the frame time in
+   `[922a]`. `3c47` smooths the throttle (`8e80`, `8e82`, `b72a`,
+   `b72e`). When `[91c5]` is set it also calls `98b1` and `9622`.
+3. `3d63` renders the frame, `b3ba` draws an optional text overlay,
+   and `bded` runs when `[91bc]` is set.
+4. `8787` flips through the graphics driver slot `[9191]` and calls
+   `9efd` when `[91c9]` is set.
+
+`3d63` sets the global zoom `[9204]` to 7FFFh through `67bf`, sets the
+viewport, and calls `64ad` with `AX=[8ea0]`, the camera. When `[8ea0]`
+and the look direction `[91d4]` are both 0, or when `[91d4]` is 6, it
+then draws the instrument panel through `51b3`. `4f9b` runs between
+the two.
+
+The scouting flight's key handler `3cf1` passes most keys to `3999`.
+F1–F4 set the look direction `[91d4]` and select camera 0
+(`[8ea0]=0`), F5 selects camera 1, and F9 calls `67aa`.
+
+The six callers of `64ad` are the 3D views: `1260`, `33a1` (theatre
+playback), `3df0` (flight), `d261` (in idle handler `d243`, which also
+runs the simulation step `69ae`), `df38` (editing room), and `e5d4`
+(set design).
+
 ## Video pipeline
 
 Addresses are from the original release. They come from static
@@ -540,6 +634,96 @@ At a displayed 195 mph the eye moved 3,504,078 units in 2 s, which is
 about 6,100 units per foot or 20,000 per meter. The cockpit eye is
 then about 1.8 m above the runway. A 64 mm interpupillary distance is
 about 1,280 units, or ±640 per eye.
+
+#### Scene traversal (`739c`)
+
+`739c` draws everything after the sky. It first calls `735d`, which
+sets the renderer's lighting globals, and passes the eye from
+`99b6`–`99c0` to `1f59:03f5` and `1f59:361d`. Then it works in two
+phases.
+
+**Dynamic objects.** The scene record at `BX=b698` lists its objects
+at `+2e`, with the count at `+1e`. In flight the list holds the own
+aircraft `9a78` and `9ad2`. Camera *i* views from object
+`[b698+2e+2i]`, with zoom `[b698+7e+2i]`. An object record holds:
+
+| Offset | Contents |
+| --- | --- |
+| `+1` | Flags. Bits 0 and 1 must both be set to draw. Bit 2 adds a pass through `6fc3`. |
+| `+2` | Model |
+| `+4`, `+8`, `+c` | x, y, z, 32-bit 16.16 fixed point |
+| `+10`, `+12`, `+14` | Angles; `+14` is the yaw, 4000h per quarter turn |
+| `+1e`, `+20`, `+22` | Ground reference used by `6fc3` for the shadow height |
+
+The loop skips `[922c]`, the object the camera sits in. `7057`
+transforms each remaining object to camera space with `8796` and
+`1f59:06b0` (matrix `318b:80c0`). It reads the model header through
+`d53` (`ES` = model: radius at `es:4`, scale shift at `es:8`, flags at
+`es:9`), and `70d3` culls against the frustum:
+
+    |x| ≤ (z + r') · [91ea] · [91ee] >> …      and the same for y with [91f0]
+
+Survivors become 16-byte nodes taken from the pool at `b94e` (`[9220]`
+is the next free node) and linked into the list at `be4e`. They are
+drawn later, sorted into the world tree.
+
+**World tree.** The static island is a tree of nodes starting at
+offset 0 of the world data. `[bp+0]` is the node type, dispatched
+through the jump table at `2e2e`:
+
+| Type | Handler | Node |
+| --- | --- | --- |
+| 0 | `7450` | Translate by x, y, z, then continue at `[bp+8]` |
+| 1 | `766e` | Bounding sphere (radius `[bp+4]`), culled with `91ee`/`91f0`, then the LOD test at `76e8` |
+| 2 | `7487` | Group: child `[bp+2]`, next `[bp+4]` |
+| 3 | `74b9` | Split on the x axis. Partitions the dynamic list (`927c`/`927e`) and draws the far side first. |
+| 4 | `74bd` | Split on the z axis, like type 3 |
+| 5 | `77d2` | Model containing dynamic objects, drawn depth-sorted |
+| 6 | `7927` | Sphere cull plus maximum distance `[bp+2]`, child `[bp+c]`, next `[bp+e]` |
+| 7 | `7986` | Terrain patch. Drawn by `1f59:3ce3` when the eye is above its plane (normal·eye − d ≥ 0). |
+| 8, 9 | `75d2`, `7620` | Diagonal splits |
+| 10 | `7597` | Child list |
+| 11 | `746f` | Translate by x and z |
+
+The translation accumulates as a 32-bit camera-relative position in
+`b940`–`b94a`. A second table at `2e46` is identical except that type 1
+goes straight to `76e8`. A node's children use it once the node's
+sphere is known to be inside the frustum.
+
+**Level of detail.** `76e8` computes `[bp+6] − r/2`, multiplies it by
+`[91f2]`, and compares the result with the node's depth. When the node
+is far enough away, `7719` draws the coarse model `[bp+2]` through the
+model interpreter `1f59:0ec0`. It copies the matrix `80c0`, or `809c`
+when bit 0 of the model flags `es:9` is set, to `318b:808a` and the
+camera-relative position to `8084`. Otherwise it descends into the
+detailed child `[bp+8]` through table `2e46`. `[91f2]` is the zoom
+mantissa times the detail word at `[2fea]` (word 0 of `GAME.VAR`)
+times 2, so zooming in raises the detail. `--lod8` patches this
+multiply.
+
+**Frustum factors.** `6718` stores `91ee = max(right − cx, cx − left)
+<< 8` and `91f0` the same for y. Every sphere and object cull uses
+them. In the pilot view they are A000h and 5100h. They are 16-bit, so
+a viewport can extend at most 255 pixels from its center in each
+direction. A wider viewport, or a viewport whose clip rectangle
+extends past the 320×200 buffer, needs a patch to these products.
+
+#### Hook points for wider views and VR
+
+- The camera matrix and the eye are final at `6887`. Changing `80c0`
+  there and the eye at `99b6` moves every later stage together: the
+  object cull in `7057`, the world-tree culls, the LOD, terrain, and
+  the sky. Changes made after `739c` starts reach only part of the
+  scene.
+- The frustum is fixed by the viewport alone. To render past the
+  pillarbox edges, keep the clip rectangle inside the buffer but move
+  the center `41c8`/`41ca` and `91ee`/`91f0` consistently, and run
+  `6511` once per strip. This keeps every cull consistent with what
+  is drawn.
+- `6511` reads and writes guest state (the node pool, `920a` in
+  `735d`, and the overlay text at the scene record's `+fe`), so an
+  extra pass has to run on a snapshot of guest memory or restore the
+  state afterwards.
 
 #### VR rendering plan
 
