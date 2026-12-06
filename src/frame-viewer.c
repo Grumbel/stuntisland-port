@@ -113,7 +113,7 @@ int main(int argc, char **argv)
                                           STUNT_WIDTH * scale, display_height * scale,
                                           snapshot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE,
                                           &window, &renderer) &&
-              stunt_video_init(&video, renderer, display_height, 1) &&
+              stunt_video_init(&video, renderer, display_height, STUNT_WIDTH, 1) &&
               stunt_video_set_palette(&video, palette);
     if (ok) {
         if (snapshot)

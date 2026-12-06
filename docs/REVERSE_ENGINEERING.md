@@ -725,6 +725,46 @@ extends past the 320×200 buffer, needs a patch to these products.
   extra pass has to run on a snapshot of guest memory or restore the
   state afterwards.
 
+#### Widescreen side passes
+
+`--wide` (`src/wide.c`) applies the hook points above to fill the
+pillarbox beside full-width views (clip rectangle 0–319).
+
+1. A code hook at `651c`, before the camera setup, saves the CPU
+   context and the 1 MB address space and stops emulation.
+2. For each side, the run loop writes a clip rectangle of columns
+   `0..W-1` (`41c0`/`41c4`, `91e2`/`91e6`), moves the center `41c8` to
+   `cx + W` for the left strip or `cx - 320` for the right strip, sets
+   `91ee` to the larger distance from the center to a clip edge, and
+   runs from `651c` until a second code hook at `6541`. Rows and
+   `91f0` stay unchanged. The pass then copies the strip out of the
+   draw buffer and restores every changed 4 KB page and the context.
+3. Emulation resumes at `651c`, and the hook lets the main view run
+   once. The strips go into the frame at the next flip.
+
+The 3D clip of the renderer keeps |x| ≤ z, which is 256 pixels from
+the center, so each strip can be at most 95 pixels wide beside a view
+centered at 160. 16:9 needs 53. Unicorn's `until` address of
+`uc_emu_start` does not stop at `6541` reliably because blocks
+translated earlier do not check it, so the passes end in the code
+hook. A pass that returns to `651c` left the view and is abandoned.
+
+The side passes see objects that the main view culled. Their models
+are not in the model cache, so the LOD code at `7719` calls the cache
+lookup at `0d53`. On a miss it loads the model through `024b`, which
+opens the file named by the table at `6278` (open with AX=3D00h, then
+seek, read, and close). The host allows these read-only calls during
+a pass, but only on the handles the pass opened itself, and closes
+any left open. Any other interrupt or port access abandons the pass.
+Divide faults go to the renderer's recovery handler, as in the main
+view. Because guest memory is restored, the cache forgets those
+models, and the next pass loads them again from the host's page
+cache. The two passes add about 3.5 ms per view (8 ms at most) in the
+flight scene.
+
+The cockpit view ends at row 133, where the 2D panel begins, so the
+strips there cover only the rows above the panel.
+
 #### VR rendering plan
 
 These steps are a proposal. Only the zoom change and the eye offset

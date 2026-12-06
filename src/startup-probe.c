@@ -11,6 +11,7 @@
 #include "signature.h"
 #include "sound.h"
 #include "video.h"
+#include "wide.h"
 
 #include <SDL3/SDL.h>
 #include <unicorn/unicorn.h>
@@ -58,6 +59,15 @@ typedef struct {
     Hires *hires;
     uint8_t *hires_frame;
     Report *report;
+    Wide *wide;
+    uint8_t *wide_frame;
+    /* F10 switches between the enhanced view (--hires, widescreen) and the
+       original 320x200 frame. */
+    bool enhanced;
+    /* The DOS handles the running side pass opened. */
+    bool side_pass_files[DOS_FILE_HANDLES];
+    /* Columns left of the 320-pixel frame in the presented texture. */
+    int display_side;
     unsigned joystick_reads, joystick_axis[4];
     uint64_t joystick_at, throttle_at;
     uint16_t throttle;
@@ -105,9 +115,11 @@ static uint64_t guest_time(const Trace *trace, uint64_t now)
 static void set_title(Trace *trace)
 {
     char title[128];
-    SDL_snprintf(title, sizeof(title), "Stunt Island [F12 to %s mouse | Alt+Enter fullscreen | F11 %s]",
+    bool enhancements = trace->hires || trace->wide;
+    SDL_snprintf(title, sizeof(title), "Stunt Island [F12 to %s mouse | Alt+Enter fullscreen | F11 %s%s]",
                  SDL_GetWindowRelativeMouseMode(trace->window) ? "release" : "capture",
-                 trace->speed == 1 ? "fast-forward" : "4x fast-forward on");
+                 trace->speed == 1 ? "fast-forward" : "4x fast-forward on",
+                 !enhancements ? "" : trace->enhanced ? " | F10 original view" : " | F10 enhanced view");
     SDL_SetWindowTitle(trace->window, title);
 }
 
@@ -139,22 +151,50 @@ static void set_mouse_capture(Trace *trace, bool capture)
     set_title(trace);
 }
 
+/* The scale of the presented frame: the --hires scale while the enhanced
+   view is on. */
+static int frame_scale(const Trace *trace)
+{
+    return trace->hires && trace->enhanced ? hires_scale(trace->hires) : 1;
+}
+
+/* Fills the window's width beside 3D views: the strip width that matches
+   the window's aspect ratio at the logical display height. */
+static void update_side(Trace *trace)
+{
+    if (!trace->wide)
+        return;
+    int width = 0, height = 0;
+    int side = 0;
+    /* The high-resolution renderer does not draw the side passes yet. */
+    if (trace->enhanced && !trace->hires &&
+        SDL_GetWindowSizeInPixels(trace->window, &width, &height) && height > 0)
+        side = (width * trace->video.display_height / height - STUNT_WIDTH) / 2;
+    wide_set_side(trace->wide, side);
+    trace->redraw = true;
+}
+
 static bool start_video(Trace *trace, uc_engine *cpu)
 {
     trace->mode13 = true;
     if (trace->renderer)
         return true;
-    int frame_scale = trace->hires ? hires_scale(trace->hires) : 1;
-    int scale = trace->snapshot ? frame_scale : SDL_max(2, SDL_min(frame_scale, 4));
+    int texture_scale = frame_scale(trace);
+    int scale = trace->snapshot ? texture_scale : SDL_max(2, SDL_min(texture_scale, 4));
     int display_height = trace->snapshot ? STUNT_HEIGHT : STUNT_DISPLAY_HEIGHT;
+    /* Widescreen starts with the strips of a 16:9 display, 4/3 times as wide
+       as the 4:3 frame. Capture mode keeps that width at square pixels. */
+    int width = trace->wide && !trace->hires ? STUNT_WIDTH * 4 / 3 : STUNT_WIDTH;
     SDL_WindowFlags flags = trace->snapshot ? SDL_WINDOW_HIDDEN : SDL_WINDOW_RESIZABLE;
-    if (!SDL_CreateWindowAndRenderer("Stunt Island", STUNT_WIDTH * scale,
+    if (!SDL_CreateWindowAndRenderer("Stunt Island", width * scale,
                                      display_height * scale, flags,
                                      &trace->window, &trace->renderer) ||
-        !stunt_video_init(&trace->video, trace->renderer, display_height, frame_scale)) {
+        !stunt_video_init(&trace->video, trace->renderer, display_height, STUNT_WIDTH,
+                          texture_scale)) {
         trace->video_failed = true;
         return false;
     }
+    update_side(trace);
     set_title(trace);
     uint8_t blank[STUNT_FRAME_BYTES] = {0};
     trace->palette_changed = true;
@@ -253,9 +293,13 @@ static uint8_t read_joystick(Trace *trace)
 
 static uint32_t read_port(uc_engine *cpu, uint32_t port, int size, void *user)
 {
-    (void)cpu;
     (void)size;
     Trace *trace = user;
+    /* A widescreen side pass must not touch the emulated hardware. */
+    if (wide_in_pass(trace->wide)) {
+        trace->error = uc_emu_stop(cpu);
+        return 0xff;
+    }
     trace->last_input = port;
     if (port == 0x330 || port == 0x331)
         return stunt_midi_read(&trace->midi, port);
@@ -271,9 +315,12 @@ static uint32_t read_port(uc_engine *cpu, uint32_t port, int size, void *user)
 static void write_port(uc_engine *cpu, uint32_t port, int size, uint32_t value,
                        void *user)
 {
-    (void)cpu;
     (void)size;
     Trace *trace = user;
+    if (wide_in_pass(trace->wide)) {
+        trace->error = uc_emu_stop(cpu);
+        return;
+    }
     if (port == 0x330 || port == 0x331) {
         stunt_midi_write(&trace->midi, trace->midi_output, port, (uint8_t)value);
     } else if (port == 0x201) {
@@ -403,7 +450,7 @@ static void mouse_event(Trace *trace, SDL_Event *event)
         trace->mouse_dx += event->motion.xrel;
         const float vertical_scale = (float)STUNT_HEIGHT / STUNT_DISPLAY_HEIGHT;
         trace->mouse_dy += event->motion.yrel * vertical_scale;
-        trace->mouse_x = SDL_clamp(event->motion.x, 0, STUNT_WIDTH - 1);
+        trace->mouse_x = SDL_clamp(event->motion.x - trace->display_side, 0, STUNT_WIDTH - 1);
         trace->mouse_y = SDL_clamp(event->motion.y * vertical_scale, 0, STUNT_HEIGHT - 1);
         return;
     }
@@ -523,9 +570,21 @@ static uint16_t script_key(const char *name)
 /* Saves the indexed VGA frame with the current palette at 320x200. */
 static bool script_shot(Trace *trace, uc_engine *cpu, const char *path)
 {
-    SDL_Surface *surface = SDL_CreateSurface(STUNT_WIDTH, STUNT_HEIGHT, SDL_PIXELFORMAT_INDEX8);
+    /* Includes the widescreen strips of the last flip. */
+    int side = trace->wide && trace->renderer ? wide_side(trace->wide) : 0;
+    int width = STUNT_WIDTH + 2 * side;
+    SDL_Surface *surface = SDL_CreateSurface(width, STUNT_HEIGHT, SDL_PIXELFORMAT_INDEX8);
     SDL_Palette *palette = surface ? SDL_CreateSurfacePalette(surface) : NULL;
-    bool ok = palette && uc_mem_read(cpu, 0xa0000, surface->pixels, STUNT_FRAME_BYTES) == UC_ERR_OK;
+    uint8_t vga[STUNT_FRAME_BYTES];
+    uint8_t *frame = side ? malloc((size_t)width * STUNT_HEIGHT) : vga;
+    bool ok = palette && frame && uc_mem_read(cpu, 0xa0000, vga, sizeof(vga)) == UC_ERR_OK;
+    if (ok && side)
+        wide_compose(trace->wide, vga, frame);
+    for (int y = 0; ok && y < STUNT_HEIGHT; ++y)
+        memcpy((uint8_t *)surface->pixels + (size_t)y * surface->pitch,
+               frame + (size_t)y * width, (size_t)width);
+    if (frame != vga)
+        free(frame);
     for (int index = 0; ok && index < 256; ++index) {
         const uint8_t *rgb = trace->palette + index * 3;
         palette->colors[index] = (SDL_Color){ (Uint8)(rgb[0] * 255 / 63), (Uint8)(rgb[1] * 255 / 63),
@@ -613,6 +672,9 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
 {
     (void)size;
     Trace *trace = user;
+    /* A widescreen side pass replays guest code on a snapshot. */
+    if (wide_in_pass(trace->wide))
+        return;
     trace->last_block = address;
     if (trace->sound_resume && address == trace->sound_resume) {
         trace->sound_resume = 0;
@@ -691,6 +753,15 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
                 toggle_speed(trace);
             continue;
         }
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F10 &&
+            (trace->hires || trace->wide)) {
+            if (!event.key.repeat) {
+                trace->enhanced = !trace->enhanced;
+                update_side(trace);
+                set_title(trace);
+            }
+            continue;
+        }
         if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F12) {
             if (!trace->snapshot && !event.key.repeat)
                 set_mouse_capture(trace, !SDL_GetWindowRelativeMouseMode(trace->window));
@@ -721,8 +792,9 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
                    SDL_GetWindowRelativeMouseMode(trace->window)) {
             mouse_event(trace, &event);
         }
-        trace->redraw |= event.type == SDL_EVENT_WINDOW_EXPOSED ||
-                         event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED;
+        trace->redraw |= event.type == SDL_EVENT_WINDOW_EXPOSED;
+        if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
+            update_side(trace);
     }
 
     /* Each flip presents its frame. Poll VGA memory for everything else, such
@@ -741,6 +813,8 @@ static void flip_done(uc_engine *cpu, uint64_t address, uint32_t size, void *use
     Trace *trace = user;
     if (trace->hires)
         hires_flip_done(trace->hires, cpu);
+    if (trace->wide && wide_flip_done(trace->wide))
+        trace->redraw = true;
     if (trace->mode13 && trace->renderer)
         show_frame(trace, cpu);
 }
@@ -759,11 +833,19 @@ static void show_frame(Trace *trace, uc_engine *cpu)
         return;
 
     const uint8_t *frame = indices;
-    if (trace->hires) {
+    int width = STUNT_WIDTH;
+    int side = trace->wide ? wide_side(trace->wide) : 0;
+    if (trace->hires && trace->enhanced) {
         hires_compose(trace->hires, cpu, indices, trace->hires_frame);
         frame = trace->hires_frame;
+    } else if (side) {
+        wide_compose(trace->wide, indices, trace->wide_frame);
+        frame = trace->wide_frame;
+        width += 2 * side;
     }
-    if (!stunt_video_set_palette(&trace->video, trace->palette) ||
+    trace->display_side = side;
+    if (!stunt_video_resize(&trace->video, trace->renderer, width, frame_scale(trace)) ||
+        !stunt_video_set_palette(&trace->video, trace->palette) ||
         !stunt_video_draw(&trace->video, trace->renderer, frame)) {
         trace->video_failed = true;
         uc_emu_stop(cpu);
@@ -816,6 +898,44 @@ static uc_err calibrate_read(const Trace *trace, uc_engine *cpu, const DosRegs *
     return uc_mem_write(cpu, first, table + (first - trace->controls.calibration), last - first);
 }
 
+/* True for the DOS calls a side pass may make: opening a file for reading
+   and reading, seeking, and closing the files it opened. A pass must not
+   move the position of a file the game holds open. */
+static bool side_pass_call(const Trace *trace, uc_engine *cpu, uint32_t vector)
+{
+    uint32_t ax = 0, bx = 0;
+    if (vector != 0x21 || uc_reg_read(cpu, UC_X86_REG_AX, &ax) != UC_ERR_OK ||
+        uc_reg_read(cpu, UC_X86_REG_BX, &bx) != UC_ERR_OK)
+        return false;
+    unsigned function = (ax >> 8) & 0xff;
+    bx &= 0xffff;
+    if (function == 0x3d)
+        return (ax & 0x07) == 0;
+    return (function == 0x3e || function == 0x3f || function == 0x42) &&
+           bx < DOS_FILE_HANDLES && trace->side_pass_files[bx];
+}
+
+static void track_side_pass_file(Trace *trace, const DosRegs *before, const DosRegs *after)
+{
+    unsigned function = before->ax >> 8;
+    if (function == 0x3d && !(after->flags & 1) && after->ax < DOS_FILE_HANDLES)
+        trace->side_pass_files[after->ax] = true;
+    else if (function == 0x3e && before->bx < DOS_FILE_HANDLES)
+        trace->side_pass_files[before->bx] = false;
+}
+
+/* Closes the files an abandoned side pass left open. */
+static void close_side_pass_files(Trace *trace)
+{
+    for (int handle = 0; handle < DOS_FILE_HANDLES; ++handle) {
+        if (trace->side_pass_files[handle] && trace->dos.files[handle]) {
+            fclose(trace->dos.files[handle]);
+            trace->dos.files[handle] = NULL;
+        }
+        trace->side_pass_files[handle] = false;
+    }
+}
+
 static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
 {
     Trace *trace = user;
@@ -829,6 +949,14 @@ static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
         &r.ax, &r.bx, &r.cx, &r.dx, &r.ds, &r.es, &r.cs, &r.ip, &r.flags
     };
 
+    /* A widescreen side pass may only load models: the scene traversal
+       reads the models of objects outside the main view from disk. Anything
+       else abandons the pass. A divide fault goes to the renderer's
+       handler. */
+    if (vector != 0 && wide_in_pass(trace->wide) && !side_pass_call(trace, cpu, vector)) {
+        trace->error = uc_emu_stop(cpu);
+        return;
+    }
     trace->error = uc_reg_read_batch(cpu, registers, values, SDL_arraysize(registers));
     bool handled = false;
     if (trace->error == UC_ERR_OK) {
@@ -915,6 +1043,8 @@ static void trace_interrupt(uc_engine *cpu, uint32_t vector, void *user)
         {
             DosRegs before = r;
             handled = dos_interrupt(&trace->dos, cpu, &r);
+            if (handled && wide_in_pass(trace->wide))
+                track_side_pass_file(trace, &before, &r);
             if (handled)
                 trace->error = calibrate_read(trace, cpu, &before, &r);
             if (trace->error != UC_ERR_OK)
@@ -1069,6 +1199,27 @@ static uc_err enter_irq(uc_engine *cpu, unsigned interrupt, uint64_t return_addr
     return uc_reg_write_batch(cpu, registers, values, SDL_arraysize(registers));
 }
 
+typedef struct {
+    Trace *trace;
+    uc_context *context;
+    size_t marker;
+} FaultState;
+
+/* Enters the renderer's divide fault handler during a widescreen side
+   pass, as the run loop does for the game itself. */
+static bool side_pass_fault(void *user, uc_engine *cpu, uint64_t *resume)
+{
+    FaultState *state = user;
+    Trace *trace = state->trace;
+    if (!trace->divide_pending || trace->error != UC_ERR_OK)
+        return false;
+    trace->divide_pending = false;
+    uc_err error = clear_fault_marker(cpu, state->context, state->marker);
+    if (error == UC_ERR_OK)
+        error = enter_irq(cpu, 0, trace->last_block, resume);
+    return error == UC_ERR_OK;
+}
+
 static void quick_free(QuickSlot *slot)
 {
     if (!slot)
@@ -1136,6 +1287,10 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     SDL_Gamepad *gamepad = trace->gamepad;
     Hires *hires = trace->hires;
     uint8_t *hires_frame = trace->hires_frame;
+    Wide *wide = trace->wide;
+    uint8_t *wide_frame = trace->wide_frame;
+    Report *report = trace->report;
+    bool enhanced = trace->enhanced;
     MidiOutput *midi_output = trace->midi_output;
     SDL_AudioStream *stream = trace->sound.stream;
     bool audio_attempted = trace->sound.audio_attempted;
@@ -1146,6 +1301,12 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     trace->gamepad = gamepad;
     trace->hires = hires;
     trace->hires_frame = hires_frame;
+    trace->wide = wide;
+    trace->wide_frame = wide_frame;
+    trace->report = report;
+    trace->enhanced = enhanced;
+    if (wide)
+        wide_reset(wide);
     /* The high-resolution images are derived from guest memory. */
     if (hires)
         hires_reset(hires);
@@ -1170,7 +1331,8 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
 }
 
 static bool run_game(uint8_t *image, const MzEntry *entry, int root,
-                     int config_root, int state_root, const char *snapshot, int hires)
+                     int config_root, int state_root, const char *snapshot, int hires,
+                     bool wide)
 {
     const char *script = getenv("STUNT_SCRIPT");
     uc_engine *cpu = NULL;
@@ -1205,6 +1367,7 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
         .mouse_y = STUNT_HEIGHT / 2,
         .clock_real = SDL_GetTicksNS(),
         .speed = 1,
+        .enhanced = true,
         .log_interrupts = getenv("STUNT_TRACE") != NULL,
         .dos = {
             .root = root, .config_root = config_root, .state_root = state_root,
@@ -1272,6 +1435,20 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
             fprintf(stderr, "stunt-sdl3: no matching 3D renderer routines; drawing at 320x200\n");
         }
     }
+    if (error == UC_ERR_OK && wide) {
+        trace.wide = wide_create(cpu, image, entry->image_size, (uint32_t)image_address,
+                                 &trace.render);
+        trace.wide_frame = trace.wide ? malloc((size_t)(STUNT_WIDTH + 2 * WIDE_MAX_SIDE) *
+                                               STUNT_HEIGHT) : NULL;
+        if (!trace.wide_frame) {
+            wide_destroy(trace.wide);
+            trace.wide = NULL;
+            fprintf(stderr, "stunt-sdl3: no matching 3D view routines; widescreen is off\n");
+        } else if (trace.hires) {
+            fprintf(stderr, "stunt-sdl3: --wide does not work with --hires yet; "
+                            "F10 still switches the enhanced view\n");
+        }
+    }
     const char *report = getenv("STUNT_REPORT");
     if (error == UC_ERR_OK && report && *report) {
         trace.report = report_create(cpu, image, entry->image_size, (uint32_t)image_address,
@@ -1287,6 +1464,7 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
                         "repeated divide faults may stop the game\n");
     else if (trace.log_interrupts)
         printf("Unicorn fault marker at context offset %zu\n", fault_marker);
+    FaultState fault_state = { &trace, fault_context, fault_marker };
     uint64_t deadline = SDL_GetTicksNS() + UINT64_C(5000000000);
     QuickSlot *slot = NULL;
     while (error == UC_ERR_OK) {
@@ -1303,8 +1481,15 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
             error = trace.error;
         if (error != UC_ERR_OK)
             break;
-        /* A divide fault supplies its faulting PC. Other events stop at a block boundary. */
-        if (trace.divide_pending) {
+        /* A divide fault supplies its faulting PC, and the side passes resume
+           the view they stopped. Other events stop at a block boundary. */
+        if (wide_pending(trace.wide)) {
+            error = wide_run(trace.wide, cpu, side_pass_fault, &fault_state, &start);
+            close_side_pass_files(&trace);
+            trace.divide_pending = false;
+            if (error == UC_ERR_OK)
+                error = trace.error;
+        } else if (trace.divide_pending) {
             error = clear_fault_marker(cpu, fault_context, fault_marker);
             if (error == UC_ERR_OK)
                 error = enter_irq(cpu, 0, trace.last_block, &start);
@@ -1328,6 +1513,8 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
     report_destroy(trace.report);
     hires_destroy(trace.hires);
     free(trace.hires_frame);
+    wide_destroy(trace.wide);
+    free(trace.wide_frame);
     uc_close(cpu);
 
     if (error != UC_ERR_OK)
@@ -1544,6 +1731,7 @@ static void print_help(void)
          "  -h, --help    Show this help and exit.\n"
          "  --lod8        Enable the 8x renderer detail patch in memory.\n"
          "  --hires[=N]   Draw the 3D view at N times 320x200 (2-8, default 4).\n"
+         "  --wide        Extend full-width 3D views into the window's sides.\n"
          "  --            Treat all remaining arguments as paths.\n"
          "\n"
          "Set STUNT_TRACE=1 to log guest interrupts and CPU startup state.\n"
@@ -1558,6 +1746,7 @@ int main(int argc, char **argv)
     unsigned count = 0;
     bool lod8 = false;
     int hires = 0;
+    bool wide = false;
     bool options = true;
     for (int index = 1; index < argc; ++index) {
         const char *argument = argv[index];
@@ -1568,6 +1757,8 @@ int main(int argc, char **argv)
             return 0;
         } else if (options && !strcmp(argument, "--lod8")) {
             lod8 = true;
+        } else if (options && !strcmp(argument, "--wide")) {
+            wide = true;
         } else if (options && !strcmp(argument, "--hires")) {
             hires = 4;
         } else if (options && !strncmp(argument, "--hires=", 8)) {
@@ -1659,7 +1850,7 @@ int main(int argc, char **argv)
                 int config_root, state_root;
                 if (dos_open_user_dirs(&config_root, &state_root)) {
                     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-                        ok = run_game(image, &entry, root, config_root, state_root, output, hires);
+                        ok = run_game(image, &entry, root, config_root, state_root, output, hires, wide);
                         SDL_Quit();
                     } else {
                         fprintf(stderr, "stunt-sdl3: could not initialize SDL3: %s\n",

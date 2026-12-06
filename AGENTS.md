@@ -44,7 +44,7 @@ camera reports on stdout), `STUNT_SOUNDFONT` (set it to empty
 to mute MIDI), `STUNT_SCRIPT` (scripted input, screenshots, and memory
 dumps for unattended runs; see README.md), and `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. For quick
 iteration without Nix, compile with the same command the flake uses:
-`cc -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 unicorn fluidsynth) -o stunt-sdl3 src/startup-probe.c src/mz.c src/dos.c src/video.c src/sound.c src/midi.c src/controls.c src/render.c src/signature.c src/hires.c src/report.c src/scene.c $(pkg-config --libs sdl3 unicorn fluidsynth) -lm`.
+`cc -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 unicorn fluidsynth) -o stunt-sdl3 src/startup-probe.c src/mz.c src/dos.c src/video.c src/sound.c src/midi.c src/controls.c src/render.c src/signature.c src/hires.c src/report.c src/scene.c src/wide.c $(pkg-config --libs sdl3 unicorn fluidsynth) -lm`.
 When adding a source file, update the source list in `flake.nix` (`mkNative`).
 
 ## Architecture (`src/`)
@@ -96,7 +96,12 @@ When adding a source file, update the source list in `flake.nix` (`mkNative`).
   handler dispatch and on the per-view routine print mode and camera
   changes.
 - `scene.c` locates the view routine (`6511`) and the viewport
-  variables by signature. `report.c` uses it.
+  variables by signature. `report.c` and `wide.c` share it.
+- `wide.c` implements `--wide`: a hook before the camera setup
+  snapshots guest memory, and the run loop draws the sky and scene
+  once more per side with a moved projection center, then restores
+  the guest. The strips join the frame at the flip. During a pass the
+  host allows only the model loader's read-only file calls.
 - `hires.c` implements `--hires`: hooks on the 3D interpreter's
   primitives redraw them in floating point into a scaled copy of each
   draw buffer, and `show_frame` presents the composed scaled frame.

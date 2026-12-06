@@ -2,9 +2,21 @@
 
 #include "video.h"
 
-bool stunt_video_init(StuntVideo *video, SDL_Renderer *renderer, int display_height, int scale)
+bool stunt_video_init(StuntVideo *video, SDL_Renderer *renderer, int display_height,
+                      int width, int scale)
 {
-    video->width = STUNT_WIDTH * scale;
+    video->display_height = display_height;
+    video->texture = NULL;
+    return stunt_video_resize(video, renderer, width, scale);
+}
+
+bool stunt_video_resize(StuntVideo *video, SDL_Renderer *renderer, int width, int scale)
+{
+    if (video->texture && video->width == width * scale && video->height == STUNT_HEIGHT * scale)
+        return true;
+    if (video->texture)
+        SDL_DestroyTexture(video->texture);
+    video->width = width * scale;
     video->height = STUNT_HEIGHT * scale;
     video->texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
                                        SDL_TEXTUREACCESS_STREAMING,
@@ -15,7 +27,7 @@ bool stunt_video_init(StuntVideo *video, SDL_Renderer *renderer, int display_hei
     /* A high-resolution frame is usually shown smaller than its size. */
     SDL_ScaleMode mode = scale > 1 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST;
     return SDL_SetTextureScaleMode(video->texture, mode) &&
-           SDL_SetRenderLogicalPresentation(renderer, STUNT_WIDTH, display_height,
+           SDL_SetRenderLogicalPresentation(renderer, width, video->display_height,
                                             SDL_LOGICAL_PRESENTATION_LETTERBOX);
 }
 
