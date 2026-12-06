@@ -7,6 +7,7 @@
 #include "midi.h"
 #include "hires.h"
 #include "render.h"
+#include "report.h"
 #include "signature.h"
 #include "sound.h"
 #include "video.h"
@@ -56,6 +57,7 @@ typedef struct {
     Render render;
     Hires *hires;
     uint8_t *hires_frame;
+    Report *report;
     unsigned joystick_reads, joystick_axis[4];
     uint64_t joystick_at, throttle_at;
     uint16_t throttle;
@@ -620,6 +622,7 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
         return;
 
     uint64_t now = guest_time(trace, SDL_GetTicksNS());
+    report_set_time(trace->report, now);
     bool dsp_ready = trace->sound.deadline && now >= trace->sound.deadline;
     bool pit_ready = trace->pit_period && now >= trace->pit_deadline;
     if (dsp_ready || pit_ready) {
@@ -1269,6 +1272,14 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
             fprintf(stderr, "stunt-sdl3: no matching 3D renderer routines; drawing at 320x200\n");
         }
     }
+    const char *report = getenv("STUNT_REPORT");
+    if (error == UC_ERR_OK && report && *report) {
+        trace.report = report_create(cpu, image, entry->image_size, (uint32_t)image_address,
+                                     atoi(report) > 1 ? 2 : 1);
+        if (!trace.report)
+            fprintf(stderr, "stunt-sdl3: no matching main loop and view routines; "
+                            "STUNT_REPORT is off\n");
+    }
     size_t fault_marker = find_fault_marker();
     uc_context *fault_context = NULL;
     if (!fault_marker || uc_context_alloc(cpu, &fault_context) != UC_ERR_OK)
@@ -1314,6 +1325,7 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
         uc_context_free(fault_context);
     free(trace.script);
     dos_close_files(&trace.dos);
+    report_destroy(trace.report);
     hires_destroy(trace.hires);
     free(trace.hires_frame);
     uc_close(cpu);

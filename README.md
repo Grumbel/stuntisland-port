@@ -68,6 +68,12 @@ original pixels. It slows emulation by roughly a quarter to a half. See
 visible frame, at 320×200 or at the `--hires` size, from a bounded run of up to five seconds. Set
 `SDL_VIDEODRIVER=dummy` when there is no display server. Set
 `STUNT_TRACE=1` to log startup registers and guest interrupts.
+Set `STUNT_REPORT=1` to print the game's state to stdout: each change
+of mode (the main loop's idle and key handlers, named for the original
+release) and each change of a 3D view's camera, zoom, or viewport.
+`STUNT_REPORT=2` adds a once-per-second line with the 3D views per
+second and the camera's eye position and angles. See
+[Game modes](docs/REVERSE_ENGINEERING.md#game-modes).
 Set `STUNT_SCRIPT=FILE` to drive the game from a script of
 `SECONDS COMMAND [ARGUMENTS]` lines, timed in guest seconds since
 start. Blank lines and lines starting with `#` are skipped. A script
