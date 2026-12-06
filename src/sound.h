@@ -21,6 +21,10 @@ typedef struct {
 unsigned stunt_sound_in(StuntSound *sound, unsigned port);
 void stunt_sound_out(StuntSound *sound, uc_engine *cpu, unsigned port, uint8_t value, uint64_t now);
 void stunt_sound_repeat(StuntSound *sound, uc_engine *cpu, uint64_t now);
+/* A host-side stall (a widescreen pass) lets the device drain while guest
+   time is frozen. Queues silence for the part of stall_ns the buffer does
+   not already cover, and moves the deadlines forward by that pad. */
+void stunt_sound_cover(StuntSound *sound, uint64_t stall_ns);
 void stunt_sound_destroy(StuntSound *sound);
 
 #endif

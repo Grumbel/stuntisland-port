@@ -1488,11 +1488,20 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
         /* A divide fault supplies its faulting PC, and the side passes resume
            the view they stopped. Other events stop at a block boundary. */
         if (wide_pending(trace.wide)) {
+            /* The pass replays a snapshot, so an interrupt pending on the
+               real guest has to wait until the guest is restored. Guest time
+               stays put for the wall time the pass spends: the device keeps
+               draining, and stunt_sound_cover fills only a real underrun. */
+            uint64_t stalled_at = SDL_GetTicksNS();
             error = wide_run(trace.wide, cpu, side_pass_fault, &fault_state, &start);
             close_side_pass_files(&trace);
+            trace.clock_real += SDL_GetTicksNS() - stalled_at;
+            stunt_sound_cover(&trace.sound, SDL_GetTicksNS() - stalled_at);
             trace.divide_pending = false;
             if (error == UC_ERR_OK)
                 error = trace.error;
+            if (error == UC_ERR_OK && trace.pending_irq)
+                error = enter_irq(cpu, trace.pending_irq, start, &start);
         } else if (trace.divide_pending) {
             error = clear_fault_marker(cpu, fault_context, fault_marker);
             if (error == UC_ERR_OK)

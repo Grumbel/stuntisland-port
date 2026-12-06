@@ -75,6 +75,31 @@ static void start_dma(StuntSound *sound, uc_engine *cpu, unsigned samples, uint6
     sound->deadline = sound->end;
 }
 
+void stunt_sound_cover(StuntSound *sound, uint64_t stall_ns)
+{
+    if (!sound->stream || sound->muted || !stall_ns || !sound->rate)
+        return;
+    int queued = SDL_GetAudioStreamQueued(sound->stream);
+    if (queued < 0)
+        queued = 0;
+    uint64_t queued_ns = (uint64_t)queued * SDL_NS_PER_SECOND / sound->rate;
+    if (queued_ns >= stall_ns)
+        return;
+    unsigned pad = (unsigned)((stall_ns - queued_ns) * sound->rate / SDL_NS_PER_SECOND);
+    uint8_t silence[4096];
+    SDL_memset(silence, 0x80, sizeof(silence));
+    for (unsigned count; pad; pad -= count) {
+        count = SDL_min(pad, (unsigned)sizeof(silence));
+        if (!SDL_PutAudioStreamData(sound->stream, silence, (int)count))
+            return;
+        uint64_t extra = (uint64_t)count * SDL_NS_PER_SECOND / sound->rate;
+        if (sound->end)
+            sound->end += extra;
+        if (sound->deadline)
+            sound->deadline += extra;
+    }
+}
+
 void stunt_sound_repeat(StuntSound *sound, uc_engine *cpu, uint64_t now)
 {
     if (sound->repeat && !sound->paused && !sound->deadline)
