@@ -18,6 +18,8 @@ typedef struct {
        to scene_done draws the sky and the scene but not the overlay
        text. */
     uint32_t camera_setup;
+    /* 653c: the sky has returned and the scene traversal is next. */
+    uint32_t sky_done;
     /* 6541: the instruction after the call of the scene traversal. */
     uint32_t scene_done;
     /* Offset of the renderer data segment word. */

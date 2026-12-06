@@ -732,13 +732,19 @@ pillarbox beside full-width views (clip rectangle 0–319).
 
 1. A code hook at `651c`, before the camera setup, saves the CPU
    context and the 1 MB address space and stops emulation.
-2. For each side, the run loop writes a clip rectangle of columns
-   `0..W-1` (`41c0`/`41c4`, `91e2`/`91e6`), moves the center `41c8` to
-   `cx + W` for the left strip or `cx - 320` for the right strip, sets
-   `91ee` to the larger distance from the center to a clip edge, and
-   runs from `651c` until a second code hook at `6541`. Rows and
-   `91f0` stay unchanged. The pass then copies the strip out of the
-   draw buffer and restores every changed 4 KB page and the context.
+2. The left strip uses columns `0..W-1` with projection center
+   `cx + W`. The right strip uses columns `320-W..319` with center
+   `cx - W`. The sky clip spans the strip and the shifted projection
+   center. When every horizon line misses the clip, the sky routine
+   chooses a uniform sky or water color from the camera orientation.
+   Including the center lets it see horizon lines between that point
+   and the strip. The VGA and high-resolution rasterizers clip the
+   resulting spans and polygons to the strip throughout. At `653c`
+   the host narrows the renderer clip for the scene traversal. The
+   horizontal frustum factor `91ee` uses the strip's far edge. The row
+   bounds and `91f0` stay unchanged. At
+   `6541` the host copies the strip out of the draw buffer and restores
+   the guest state.
 3. Emulation resumes at `651c`, and the hook lets the main view run
    once. The strips go into the frame at the next flip.
 

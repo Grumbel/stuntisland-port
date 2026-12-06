@@ -20,9 +20,9 @@ static const Signature view = SIGNATURE(
     0x9a, ANY, ANY, ANY, ANY,                 /* call far flat sky */
     0xeb, 0x05,
     0x9a, ANY, ANY, ANY, ANY,                 /* call far sky */
-    0x5b, 0x53, 0xe8, ANY, ANY,               /* pop bx; push bx; call scene */
+    0x5b, 0x53, 0xe8, ANY, ANY,               /* 653c: pop bx; push bx; call scene */
     0x5b);                                    /* 6541: pop bx */
-enum { VIEW_CAMERA_SETUP = 11, VIEW_SCENE_DONE = 48 };
+enum { VIEW_CAMERA_SETUP = 11, VIEW_SKY_DONE = 43, VIEW_SCENE_DONE = 48 };
 
 /* 6718: sets the viewport from AX, BX (left, top) and CX, DX (width,
    height). */
@@ -76,6 +76,7 @@ bool scene_find(const uint8_t *image, size_t size, uint32_t image_address, Scene
         return false;
     map->view = image_address + (uint32_t)view_at;
     map->camera_setup = map->view + VIEW_CAMERA_SETUP;
+    map->sky_done = map->view + VIEW_SKY_DONE;
     map->scene_done = map->view + VIEW_SCENE_DONE;
     map->renderer = word(v, VIEWPORT_RENDERER);
     map->left = word(v, VIEWPORT_LEFT);

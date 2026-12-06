@@ -27,13 +27,14 @@ typedef struct {
 
 struct Wide {
     uc_engine *cpu;
-    uc_hook hook, done_hook;
+    uc_hook hook, sky_hook, done_hook;
     Hires *hires;
     /* The scale of the strips: the --hires scale, or 1. */
     int scale;
     SceneMap map;
     uint16_t draw_buffer;
-    int side;
+    int side, pass_left;
+    uc_err pass_error;
     bool pending, passing, pass_started, pass_done, skip;
     bool service, in_live, live_if, live_returned;
     uint64_t pass_resume;
@@ -99,6 +100,31 @@ static void on_camera_setup(uc_engine *cpu, uint64_t address, uint32_t size, voi
         return;
     wide->pending = true;
     uc_emu_stop(cpu);
+}
+
+static uc_err renderer_clip(uc_engine *cpu, const SceneMap *map,
+                            uint16_t renderer, int left, int right)
+{
+    uc_err error = put_word(cpu, renderer, map->clip_left, left);
+    if (error == UC_ERR_OK)
+        error = put_word(cpu, renderer, map->clip_right, right);
+    return error;
+}
+
+/* Once the background is in place, restrict the scene to the strip. */
+static void on_sky_done(uc_engine *cpu, uint64_t address, uint32_t size, void *user)
+{
+    (void)address;
+    (void)size;
+    Wide *wide = user;
+    if (wide_in_pass(wide)) {
+        uint16_t ds = reg16(cpu, UC_X86_REG_DS);
+        uint16_t renderer = guest_word(cpu, ds, wide->map.renderer);
+        wide->pass_error = renderer_clip(cpu, &wide->map, renderer, wide->pass_left,
+                                         wide->pass_left + wide->side - 1);
+        if (wide->pass_error != UC_ERR_OK)
+            uc_emu_stop(cpu);
+    }
 }
 
 /* Stops at the end of the scene traversal, including on cached blocks. */
@@ -175,9 +201,9 @@ static uc_err with_live(Wide *wide, uc_engine *cpu, WideLive live, void *user)
     return error;
 }
 
-/* Draws one strip into columns 0 to side - 1 of the draw buffer. The
-   strip's projection center lies outside it, so the clip rectangle holds
-   only the strip while the projection matches the full view's. */
+/* Keep the projection aligned with the main view. The sky's fallback
+   color assumes the clip contains the projection center, so include
+   the center while drawing the background, then clip to the strip. */
 static uc_err run_pass(Wide *wide, uc_engine *cpu, int which, WideFault fault, WideLive live,
                        void *user, bool *drawn)
 {
@@ -187,28 +213,35 @@ static uc_err run_pass(Wide *wide, uc_engine *cpu, int which, WideFault fault, W
     uint16_t renderer = guest_word(cpu, ds, map->renderer);
     int side = wide->side;
     int center_x = (int16_t)guest_word(cpu, renderer, map->center_x);
-    int center = which == 0 ? center_x + side : center_x - WIDTH;
-    int reach = SDL_max(side - 1 - center, center);
+    int left = which == 0 ? 0 : WIDTH - side;
+    int right = left + side - 1;
+    int center = which == 0 ? center_x + side : center_x - side;
+    int reach = SDL_max(right - center, center - left);
     if (reach > 255)
         return UC_ERR_OK;
+    if (wide->hires && !hires_pass_begin(wide->hires, left, side))
+        return UC_ERR_OK;
 
-    uc_err error = put_word(cpu, renderer, map->clip_left, 0);
+    /* The VGA driver clips the resulting spans to the strip throughout. */
+    uc_err error = put_word(cpu, ds, map->left, left);
     if (error == UC_ERR_OK)
-        error = put_word(cpu, ds, map->left, 0);
+        error = put_word(cpu, ds, map->right, right);
     if (error == UC_ERR_OK)
-        error = put_word(cpu, renderer, map->clip_right, side - 1);
-    if (error == UC_ERR_OK)
-        error = put_word(cpu, ds, map->right, side - 1);
+        error = renderer_clip(cpu, map, renderer, SDL_min(left, center), SDL_max(right, center));
     if (error == UC_ERR_OK)
         error = put_word(cpu, renderer, map->center_x, center);
     if (error == UC_ERR_OK)
         error = put_word(cpu, ds, map->frustum_x, reach << 8);
 
     uint64_t start = map->camera_setup;
+    wide->pass_left = left;
+    wide->pass_error = UC_ERR_OK;
     wide->pass_started = false;
     for (int faults = 0; error == UC_ERR_OK;) {
         wide->pass_done = false;
         error = uc_emu_start(cpu, start, MEMORY_SIZE, 0, 0);
+        if (error == UC_ERR_OK)
+            error = wide->pass_error;
         if (error != UC_ERR_OK)
             break;
         if (wide->service) {
@@ -232,13 +265,13 @@ static uc_err run_pass(Wide *wide, uc_engine *cpu, int which, WideFault fault, W
     int bottom = SDL_min(HEIGHT - 1, wide->drawn.bottom);
     uint8_t *pixels = wide->drawn.pixels[which];
     if (wide->hires) {
-        hires_pass_end(wide->hires, side, top, bottom, pixels,
+        hires_pass_end(wide->hires, top, bottom, pixels,
                        (size_t)WIDE_MAX_SIDE * wide->scale);
         return UC_ERR_OK;
     }
     uint16_t buffer = guest_word(cpu, ds, wide->draw_buffer);
     for (int y = top; y <= bottom && error == UC_ERR_OK; ++y)
-        error = uc_mem_read(cpu, (uint32_t)buffer * 16 + (uint32_t)y * WIDTH,
+        error = uc_mem_read(cpu, (uint32_t)buffer * 16 + (uint32_t)y * WIDTH + left,
                             pixels + y * WIDE_MAX_SIDE, (size_t)side);
     return error;
 }
@@ -266,11 +299,10 @@ uc_err wide_run(Wide *wide, uc_engine *cpu, WideFault fault, WideLive live, void
     wide->passing = true;
     for (int which = 0; which < 2 && error == UC_ERR_OK; ++which) {
         bool drawn = false;
-        if (!wide->hires || hires_pass_begin(wide->hires))
-            error = run_pass(wide, cpu, which, fault, live, user, &drawn);
+        error = run_pass(wide, cpu, which, fault, live, user, &drawn);
         /* Undoes a pass that did not finish. */
         if (wide->hires)
-            hires_pass_end(wide->hires, 0, 0, 0, NULL, 0);
+            hires_pass_end(wide->hires, 0, 0, NULL, 0);
         wide->drawn.valid[which] = drawn;
         if (which == 0 && error == UC_ERR_OK)
             error = restore_guest(wide, cpu);
@@ -429,8 +461,15 @@ Wide *wide_create(uc_engine *cpu, const uint8_t *image, size_t size, uint32_t im
         free_wide(wide);
         return NULL;
     }
+    if (uc_hook_add(cpu, &wide->sky_hook, UC_HOOK_CODE, on_sky_done, wide,
+                    wide->map.sky_done, wide->map.sky_done) != UC_ERR_OK) {
+        uc_hook_del(cpu, wide->hook);
+        free_wide(wide);
+        return NULL;
+    }
     if (uc_hook_add(cpu, &wide->done_hook, UC_HOOK_CODE, on_scene_done, wide,
                     wide->map.scene_done, wide->map.scene_done) != UC_ERR_OK) {
+        uc_hook_del(cpu, wide->sky_hook);
         uc_hook_del(cpu, wide->hook);
         free_wide(wide);
         return NULL;
@@ -443,6 +482,7 @@ void wide_destroy(Wide *wide)
     if (!wide)
         return;
     uc_hook_del(wide->cpu, wide->hook);
+    uc_hook_del(wide->cpu, wide->sky_hook);
     uc_hook_del(wide->cpu, wide->done_hook);
     free_wide(wide);
 }

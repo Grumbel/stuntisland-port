@@ -205,6 +205,7 @@ struct Hires {
     /* The state a side pass changes, saved by hires_pass_begin. */
     struct {
         Surface *surface;
+        int left, width;
         Surface saved;
         uint8_t *image;
         bool absorb;
@@ -380,6 +381,10 @@ static void clip_rect(const Hires *h, double *x0, double *x1, double *y0, double
 {
     *x0 = data16(h, CLIP) * h->scale;
     *x1 = (data16(h, CLIP + 2) + 1) * h->scale;
+    if (h->pass.surface) {
+        *x0 = fmax(*x0, h->pass.left * h->scale);
+        *x1 = fmin(*x1, (h->pass.left + h->pass.width) * h->scale);
+    }
     *y0 = data16(h, CLIP + 4) * h->scale;
     *y1 = (data16(h, CLIP + 6) + 1) * h->scale;
 }
@@ -584,15 +589,23 @@ static void fill_sky_band(const Hires *h, Surface *s, int color)
     clip_rect(h, &x0, &x1, &y0, &y1);
     /* The sky routine extends the bottom clip row by one while it runs. */
     y1 -= k;
+    /* Solve ta <= slope * (x + 0.5) + py < tb for each row. */
+    double slope = h->sky.nx / k;
     size_t pitch = (size_t)WIDTH * h->scale;
     for (int y = (int)y0; y < (int)y1; ++y) {
-        uint8_t *row = s->image + (size_t)y * pitch;
         double py = h->sky.ny * (y + 0.5) / k;
-        for (int x = (int)x0; x < (int)x1; ++x) {
-            double t = h->sky.nx * (x + 0.5) / k + py;
-            if (t >= ta && t < tb)
-                row[x] = (uint8_t)color;
+        double left = x0, right = x1;
+        if (slope > 0) {
+            left = fmax(left, ceil((ta - py) / slope - 0.5));
+            right = fmin(right, ceil((tb - py) / slope - 0.5));
+        } else if (slope < 0) {
+            left = fmax(left, floor((tb - py) / slope - 0.5) + 1);
+            right = fmin(right, floor((ta - py) / slope - 0.5) + 1);
+        } else if (py < ta || py >= tb) {
+            continue;
         }
+        if (left < right)
+            memset(s->image + (size_t)y * pitch + (int)left, color, (size_t)(right - left));
     }
 }
 
@@ -786,13 +799,15 @@ uc_err hires_compose(Hires *h, uc_engine *cpu, const uint8_t *vga, uint8_t *out)
     return UC_ERR_OK;
 }
 
-bool hires_pass_begin(Hires *h)
+bool hires_pass_begin(Hires *h, int left, int width)
 {
     Surface *s = surface(h);
     size_t bytes = (size_t)PIXELS * h->scale * h->scale;
     if (!s || (!h->pass.image && !(h->pass.image = malloc(bytes))))
         return false;
     h->pass.surface = s;
+    h->pass.left = left;
+    h->pass.width = width;
     h->pass.saved = *s;
     memcpy(h->pass.image, s->image, bytes);
     h->pass.absorb = h->absorb;
@@ -801,7 +816,7 @@ bool hires_pass_begin(Hires *h)
     return true;
 }
 
-void hires_pass_end(Hires *h, int width, int top, int bottom, uint8_t *out, size_t pitch)
+void hires_pass_end(Hires *h, int top, int bottom, uint8_t *out, size_t pitch)
 {
     Surface *s = h->pass.surface;
     if (!s)
@@ -809,9 +824,10 @@ void hires_pass_end(Hires *h, int width, int top, int bottom, uint8_t *out, size
     h->pass.surface = NULL;
     size_t k = (size_t)h->scale, from_pitch = WIDTH * k;
     /* Pixels the game wrote outside the hooked primitives. */
-    if (out && sync(h) == s && width > 0 && width <= WIDTH && top >= 0 && bottom < HEIGHT) {
+    if (out && sync(h) == s && top >= 0 && bottom < HEIGHT) {
         for (size_t y = (size_t)top * k; y < (size_t)(bottom + 1) * k; ++y)
-            memcpy(out + y * pitch, s->image + y * from_pitch, (size_t)width * k);
+            memcpy(out + y * pitch, s->image + y * from_pitch + (size_t)h->pass.left * k,
+                   (size_t)h->pass.width * k);
     }
     *s = h->pass.saved;
     memcpy(s->image, h->pass.image, PIXELS * k * k);
