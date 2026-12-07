@@ -16,9 +16,10 @@ text. Sample banks and dialogue become 6944 Hz WAV. 3D objects
 whose bytecode decodes become glTF meshes. Y is flipped so that up
 is positive, and X is flipped with it so the mesh stays right-handed
 and sign text reads left to right. Colors come from the 240-color
-sprite table. Discs,
-ellipses, and sub-objects that the game pulls from the live scene
-are left out.
+sprite table. Opcode 56 billboards from FASTSPR.RES are textured
+squares at the default flight zoom; the frame is the first of the
+rotation table. Discs, ellipses, and sub-objects that the game pulls
+from the live scene are left out.
 """
 
 import argparse
@@ -59,10 +60,15 @@ def png_chunk(tag: bytes, data: bytes) -> bytes:
         ">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
 
-def write_png(path: Path, width: int, height: int, pixels: bytes,
-              palette: list[tuple[int, int, int]] | None = None) -> None:
-    """Write an 8-bit indexed or 24-bit RGB PNG. pixels is row-major."""
-    if palette is None:
+def png_bytes(width: int, height: int, pixels: bytes,
+              palette: list[tuple[int, int, int]] | None = None,
+              alpha: bool = False) -> bytes:
+    """8-bit indexed, 24-bit RGB, or 32-bit RGBA PNG. pixels is row-major."""
+    if alpha:
+        raw = b"".join(b"\x00" + pixels[y * width * 4:(y + 1) * width * 4]
+                       for y in range(height))
+        color_type = 6
+    elif palette is None:
         raw = b"".join(b"\x00" + pixels[y * width * 3:(y + 1) * width * 3]
                        for y in range(height))
         color_type = 2
@@ -72,12 +78,18 @@ def write_png(path: Path, width: int, height: int, pixels: bytes,
         color_type = 3
     ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
     parts = [b"\x89PNG\r\n\x1a\n", png_chunk(b"IHDR", ihdr)]
-    if palette is not None:
+    if palette is not None and not alpha:
         plte = b"".join(bytes(rgb) for rgb in palette)
         parts.append(png_chunk(b"PLTE", plte))
     parts.append(png_chunk(b"IDAT", zlib.compress(raw, 9)))
     parts.append(png_chunk(b"IEND", b""))
-    path.write_bytes(b"".join(parts))
+    return b"".join(parts)
+
+
+def write_png(path: Path, width: int, height: int, pixels: bytes,
+              palette: list[tuple[int, int, int]] | None = None) -> None:
+    """Write an 8-bit indexed or 24-bit RGB PNG. pixels is row-major."""
+    path.write_bytes(png_bytes(width, height, pixels, palette))
 
 
 def gray_palette() -> list[tuple[int, int, int]]:
@@ -584,11 +596,13 @@ def _word(data: bytes, offset: int) -> int | None:
     return struct.unpack_from("<H", data, offset)[0]
 
 
-def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
-    """Run a 3D object program and return (color, vertices) polygons.
+def model_polygons(data: bytes) -> tuple[list, list]:
+    """Run a 3D object program.
 
-    The program starts at byte 0x0A. An empty list means the resource is
-    not a mesh we can decode, or it drew nothing but discs and ellipses.
+    Returns (polygons, sprites). A polygon is (color, vertices). A
+    sprite is (FASTSPR member, x, y, z, side). An empty pair means the
+    resource is not a mesh we can decode, or it drew nothing but discs
+    and ellipses.
     Facing tests are exclusive. Each side starts from the slots at the
     test and stops where the sides meet, so the rest of the program
     runs once. The depth test (opcode 88) keeps the near, detailed side.
@@ -599,8 +613,9 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
     object. The later vector ops then stay inside 16 bits.
     """
     if len(data) < 16 or struct.unpack_from("<H", data, 0)[0] != 0x000C:
-        return []
+        return [], []
     polygons = []
+    sprites = []
     steps = [0]
 
     def run(ip: int, bx: int, dx: int, bp: int, tx: int, ty: int, tz: int,
@@ -811,6 +826,33 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
                     return (tx, ty, tz, saved)
                 ip += 4 + 6 * count
                 continue
+            if opcode == 56:
+                # Slot, scale, an angle base, a count, then that many
+                # sprite ids. The id's high byte is the RS archive id.
+                # 0x1F is FASTSPR.RES. The game picks a frame from the
+                # camera angle; angle 0 is the first id. The on-screen
+                # side is (scale * [8070]) >> 8 / z. At the default
+                # flight zoom [8070] is 0x7FFF and the focal length is
+                # 256, so the object-space side is scale * 0x7FFF / 65536.
+                # The bitmap is stretched to a square centered on the slot.
+                slot = _word(data, ip)
+                scale = _word(data, ip + 2)
+                count = _word(data, ip + 6)
+                if (slot is None or scale is None or count is None
+                        or count > 64 or ip + 8 + 2 * count > len(data)):
+                    return (tx, ty, tz, saved)
+                sprite_id = _word(data, ip + 8)
+                ip += 8 + 2 * count
+                if sprite_id is None or (sprite_id >> 8) != 0x1F:
+                    continue
+                x, y, z = get(slot)
+                side = scale * 0x7FFF // 65536
+                if side < 2:
+                    continue
+                sprites.append((sprite_id & 0xFF,
+                                _i16(x + tx), _i16(y + ty), _i16(z + tz),
+                                side))
+                continue
             if opcode == 45:
                 return (tx, ty, tz, saved)
             if opcode == 46:
@@ -877,12 +919,33 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
             continue
         have.add(polygon)
         unique.append(polygon)
-    return unique
+    unique_sprites = []
+    seen_sprites = set()
+    for sprite in sprites:
+        if sprite in seen_sprites:
+            continue
+        seen_sprites.add(sprite)
+        unique_sprites.append(sprite)
+    return unique, unique_sprites
+
+
+def _gltf_point(x: int, y: int, z: int) -> tuple[float, float, float]:
+    # File +Y is down, matching VGA, and glTF is Y-up.
+    # Negate X as well: one flip would mirror the mesh, so sign
+    # text would read backwards.
+    return (float(-x), float(-y), float(z))
 
 
 def write_glb(path: Path, polygons: list[tuple[int, tuple]],
-              colors240: list[tuple[int, int, int]] | None = None) -> bool:
-    """Write one glTF mesh. File X and Y are negated; +Y in the file is down."""
+              colors240: list[tuple[int, int, int]] | None = None,
+              images: list | None = None) -> bool:
+    """Write one glTF mesh. File X and Y are negated; +Y in the file is down.
+
+    images entries are (png, (x, y, z), side) for a square billboard in
+    the file's x/y plane, centered on the point. Color 0 in the PNG is
+    transparent.
+    """
+    images = images or []
     positions = []
     colors = []
     indices = []
@@ -893,51 +956,153 @@ def write_glb(path: Path, polygons: list[tuple[int, tuple]],
         else:
             red = green = blue = 0.6
         for x, y, z in vertices:
-            # File +Y is down, matching VGA, and glTF is Y-up.
-            # Negate X as well: one flip would mirror the mesh, so sign
-            # text would read backwards.
-            positions.extend((float(-x), float(-y), float(z)))
+            positions.extend(_gltf_point(x, y, z))
             colors.extend((red, green, blue))
         for index in range(1, len(vertices) - 1):
             indices.extend((base, base + index, base + index + 1))
-    if not indices or len(indices) > 65535:
+    sprite_pos = []
+    sprite_uv = []
+    sprite_idx = []
+    for png, (x, y, z), side in images:
+        del png
+        half = side / 2
+        base = len(sprite_pos) // 3
+        # Smaller file Y is up. After the Y negation that corner is glTF +Y.
+        corners = (
+            (x - half, y - half, z),
+            (x + half, y - half, z),
+            (x + half, y + half, z),
+            (x - half, y + half, z),
+        )
+        for corner in corners:
+            sprite_pos.extend(_gltf_point(*corner))
+        sprite_uv.extend((0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0))
+        sprite_idx.extend((base, base + 1, base + 2, base, base + 2, base + 3))
+    if (not indices and not sprite_idx) or len(indices) + len(sprite_idx) > 65535:
         return False
-    pos = struct.pack(f"<{len(positions)}f", *positions)
-    col = struct.pack(f"<{len(colors)}f", *colors)
-    idx = struct.pack(f"<{len(indices)}H", *indices)
-    # Align each view to 4 bytes.
+
     def pad(blob: bytes) -> bytes:
         return blob + b"\x00" * ((4 - len(blob) % 4) % 4)
-    blob = pad(pos) + pad(col) + pad(idx)
-    pos_end = len(pad(pos))
-    col_end = pos_end + len(pad(col))
+
+    parts = []
+    views = []
+    accessors = []
+
+    def add_view(blob: bytes, target: int) -> int:
+        view = len(views)
+        offset = sum(len(part) for part in parts)
+        parts.append(pad(blob))
+        views.append({"buffer": 0, "byteOffset": offset,
+                      "byteLength": len(blob), "target": target})
+        return view
+
+    primitives = []
+    if indices:
+        pos = struct.pack(f"<{len(positions)}f", *positions)
+        col = struct.pack(f"<{len(colors)}f", *colors)
+        idx = struct.pack(f"<{len(indices)}H", *indices)
+        pos_view = add_view(pos, 34962)
+        col_view = add_view(col, 34962)
+        idx_view = add_view(idx, 34963)
+        accessors.extend([
+            {"bufferView": pos_view, "componentType": 5126,
+             "count": len(positions) // 3, "type": "VEC3",
+             "min": [min(positions[0::3]), min(positions[1::3]),
+                     min(positions[2::3])],
+             "max": [max(positions[0::3]), max(positions[1::3]),
+                     max(positions[2::3])]},
+            {"bufferView": col_view, "componentType": 5126,
+             "count": len(colors) // 3, "type": "VEC3"},
+            {"bufferView": idx_view, "componentType": 5123,
+             "count": len(indices), "type": "SCALAR"},
+        ])
+        primitives.append({
+            "attributes": {"POSITION": 0, "COLOR_0": 1},
+            "indices": 2,
+            "mode": 4,
+        })
+    textures = []
+    gltf_images = []
+    materials = []
+    if sprite_idx:
+        unique_png = []
+        which = []
+        for png, _point, _side in images:
+            if png not in unique_png:
+                unique_png.append(png)
+            which.append(unique_png.index(png))
+        image_accessors = []
+        for png in unique_png:
+            view = add_view(png, 0)  # no target; overwritten below
+            views[-1].pop("target")
+            image_accessors.append(view)
+        pos = struct.pack(f"<{len(sprite_pos)}f", *sprite_pos)
+        uv = struct.pack(f"<{len(sprite_uv)}f", *sprite_uv)
+        groups = {}
+        for quad, image_index in enumerate(which):
+            groups.setdefault(image_index, []).extend(
+                sprite_idx[quad * 6:(quad + 1) * 6])
+        pos_view = add_view(pos, 34962)
+        uv_view = add_view(uv, 34962)
+        pos_acc = len(accessors)
+        accessors.append({
+            "bufferView": pos_view, "componentType": 5126,
+            "count": len(sprite_pos) // 3, "type": "VEC3",
+            "min": [min(sprite_pos[0::3]), min(sprite_pos[1::3]),
+                    min(sprite_pos[2::3])],
+            "max": [max(sprite_pos[0::3]), max(sprite_pos[1::3]),
+                    max(sprite_pos[2::3])],
+        })
+        uv_acc = len(accessors)
+        accessors.append({
+            "bufferView": uv_view, "componentType": 5126,
+            "count": len(sprite_uv) // 2, "type": "VEC2",
+        })
+        for image_index, png in enumerate(unique_png):
+            gltf_images.append({
+                "bufferView": image_accessors[image_index],
+                "mimeType": "image/png",
+            })
+            textures.append({"source": image_index})
+            materials.append({
+                "doubleSided": True,
+                "alphaMode": "MASK",
+                "alphaCutoff": 0.5,
+                "pbrMetallicRoughness": {
+                    "baseColorTexture": {"index": image_index},
+                    "metallicFactor": 0,
+                    "roughnessFactor": 1,
+                },
+            })
+            quad_idx = groups[image_index]
+            idx = struct.pack(f"<{len(quad_idx)}H", *quad_idx)
+            idx_view = add_view(idx, 34963)
+            idx_acc = len(accessors)
+            accessors.append({
+                "bufferView": idx_view, "componentType": 5123,
+                "count": len(quad_idx), "type": "SCALAR",
+            })
+            primitives.append({
+                "attributes": {"POSITION": pos_acc, "TEXCOORD_0": uv_acc},
+                "indices": idx_acc,
+                "material": image_index,
+                "mode": 4,
+            })
+    blob = b"".join(parts)
     document = {
         "asset": {"version": "2.0", "generator": "stunt-extract"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0, "name": path.stem}],
-        "meshes": [{"primitives": [{
-            "attributes": {"POSITION": 0, "COLOR_0": 1},
-            "indices": 2,
-            "mode": 4,
-        }]}],
+        "meshes": [{"primitives": primitives}],
         "buffers": [{"byteLength": len(blob)}],
-        "bufferViews": [
-            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos), "target": 34962},
-            {"buffer": 0, "byteOffset": pos_end, "byteLength": len(col), "target": 34962},
-            {"buffer": 0, "byteOffset": col_end, "byteLength": len(idx), "target": 34963},
-        ],
-        "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": len(positions) // 3,
-             "type": "VEC3",
-             "min": [min(positions[0::3]), min(positions[1::3]), min(positions[2::3])],
-             "max": [max(positions[0::3]), max(positions[1::3]), max(positions[2::3])]},
-            {"bufferView": 1, "componentType": 5126, "count": len(colors) // 3,
-             "type": "VEC3"},
-            {"bufferView": 2, "componentType": 5123, "count": len(indices),
-             "type": "SCALAR"},
-        ],
+        "bufferViews": views,
+        "accessors": accessors,
     }
+    if gltf_images:
+        document["images"] = gltf_images
+        document["textures"] = textures
+        document["materials"] = materials
     text = json.dumps(document, separators=(",", ":")).encode()
     text += b" " * ((4 - len(text) % 4) % 4)
     length = 12 + 8 + len(text) + 8 + len(blob)
@@ -948,16 +1113,47 @@ def write_glb(path: Path, polygons: list[tuple[int, tuple]],
     return True
 
 
+def sprite_image(member: bytes,
+                 colors240: list[tuple[int, int, int]] | None) -> bytes | None:
+    """RGBA PNG of a raw sprite. Palette index 0 is transparent."""
+    decoded = raw_sprite(member)
+    if decoded is None or colors240 is None:
+        return None
+    width, height, pixels = decoded
+    palette = sprite_palette(pixels, [], colors240)
+    rgba = bytearray()
+    for index in pixels:
+        if index == 0:
+            rgba.extend((0, 0, 0, 0))
+            continue
+        red, green, blue = palette[index]
+        rgba.extend((red, green, blue, 255))
+    return png_bytes(width, height, bytes(rgba), alpha=True)
+
+
 def convert_resource(suffix: str, stem: str, index: int, data: bytes,
                      out_dir: Path, notes: list[str],
                      schemes: list[list[tuple[int, int, int]]] | None = None,
-                     colors240: list[tuple[int, int, int]] | None = None) -> None:
+                     colors240: list[tuple[int, int, int]] | None = None,
+                     fastspr: list[bytes] | None = None) -> None:
     del index
     (out_dir / f"{stem}.bin").write_bytes(data)
     if suffix == ".res":
-        polygons = model_polygons(data)
-        if polygons and write_glb(out_dir / f"{stem}.glb", polygons, colors240):
-            notes.append(f"{stem}.glb: {len(polygons)} polygons")
+        polygons, sprites = model_polygons(data)
+        images = []
+        for member, point_x, point_y, point_z, side in sprites:
+            if not fastspr or member >= len(fastspr):
+                continue
+            image = sprite_image(fastspr[member], colors240)
+            if image is None:
+                continue
+            images.append((image, (point_x, point_y, point_z), side))
+        if (polygons or images) and write_glb(
+                out_dir / f"{stem}.glb", polygons, colors240, images):
+            note = f"{stem}.glb: {len(polygons)} polygons"
+            if images:
+                note += f", {len(images)} sprites"
+            notes.append(note)
     if suffix == ".res" and data.startswith(b"FORM"):
         try:
             width, height, pixels, palette = decode_ilbm(data)
@@ -1008,6 +1204,13 @@ def extract_rs(path: Path, out_root: Path, game: Path, convert: bool,
                 shared_res = []
             colors240 = next((parsed for blob in shared_res
                               if (parsed := palette_240(blob))), None)
+    fastspr = None
+    fast_path = game / "RES" / "FASTSPR.RES"
+    if fast_path.is_file():
+        try:
+            _, fastspr, _ = rs_parse(fast_path.read_bytes())
+        except ValueError:
+            fastspr = None
     names = member_names(name_blob, len(resources))
     lines = [f"{relative}  id {archive_id:#06x}  {len(resources)} resources",
              ""]
@@ -1020,7 +1223,7 @@ def extract_rs(path: Path, out_root: Path, game: Path, convert: bool,
         lines.append(f"{stem}  {len(blob)} bytes")
         if convert:
             convert_resource(path.suffix.lower(), stem, index, blob, dest, notes,
-                             schemes, colors240)
+                             schemes, colors240, fastspr)
         else:
             (dest / f"{stem}.bin").write_bytes(blob)
     (dest / "index.txt").write_text("\n".join(lines) + "\n")
@@ -1107,7 +1310,8 @@ def main() -> None:
              "Sample WAVs are unsigned 8-bit mono at 6944 Hz.",
              "3D objects that decode become .glb meshes. The mesh negates X and Y",
              "so glTF is Y-up and text is not mirrored. Colors come from the",
-             "240-color sprite table.",
+             "240-color sprite table. Opcode 56 billboards are FASTSPR frames",
+             "on a square at the default flight zoom; color 0 is transparent.",
              ""]
     if notes:
         lines.append("conversions:")

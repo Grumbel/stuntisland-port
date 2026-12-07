@@ -65,7 +65,14 @@ is written as glTF (.glb). The file's Y grows downward, as on the
 VGA, so the exporter negates Y for glTF's Y-up space. It also negates
 X. A single flip would mirror the mesh, and sign text would read
 backwards. Face colors
-come from the 240-color table in SPRITES.RES. Discs, ellipses, and
+come from the 240-color table in SPRITES.RES. Opcode 56 draws a
+scaled bitmap. Its words are a slot, a scale, an angle base, a count,
+and that many sprite ids. The id's high byte is the low byte of an RS
+archive id (0x1F is FASTSPR.RES) and the low byte is the member. The
+game picks one id from the camera angle. stunt-extract uses the first
+id, angle 0. At the default flight zoom the bitmap is a square of
+side scale × 0x7FFF / 65536, centered on the slot, stretched to that
+square, with palette index 0 left transparent. Discs, ellipses, and
 those live objects are omitted. Resources that begin with 0x0022 are
 not this program.
 
