@@ -74,8 +74,11 @@ The step routine reads command bytes until 0xFF.
             use 0x3CCC. Channel 10 climbs through a shot and resets
             when the view changes. The view itself is not a channel.
 
-0x90–0x97   Mode byte 0–7. No payload. Stored only when the film
-            object is already live.
+0x90–0x97   Camera slot 0–7. No payload. The game stores it only
+            while the film object is live, which both playback
+            loops set before the first step. The slot holds until
+            the next one of these bytes. Slot 0 is the subject's
+            own eye. A packet that contains several uses the last.
 0x98        Sets a one-byte flag. No payload.
 0x99        Two NUL-terminated strings. The first is the title
             ("DISNEY INTRO REEL", "The Highway"). The second is empty
@@ -110,16 +113,18 @@ name table; the title is entry 0, so the name at that index is the
 one the set editor shows when the table has a title plus one name
 per resource.
 
-A camera cut is whichever object of shape 0x3A26 receives a position
-keyframe in that packet. A stretch that keys none of them is the
-subject's own eye, slot 0. Films often omit the shape word (flag bit
-1 clear). The matching SETS\<name>.SET still stores it: props begin
-at byte 0x54 plus 67 times the event count at byte 0x53, each prop
-is 64 bytes, and the shape is the u16 at prop byte 4. INTRO and
-LOCATION carry 0x3A26 in the film itself.
+The cut is the 0x90–0x97 byte, not which object was keyed. A take
+records a position for every live camera on every packet, and the
+opcode names the one on screen. Edited reels usually key only that
+camera, and the opcode carries the same slot number. Films often
+omit the camera's shape word (flag bit 1 clear). The matching
+SETS\<name>.SET still stores it: props begin at byte 0x54 plus 67
+times the event count at byte 0x53, each prop is 64 bytes, and the
+shape is the u16 at prop byte 4. A contest take is named SCN##
+rather than after that set. INTRO and LOCATION carry 0x3A26 in the
+film itself.
 
 stunt-film plays these packets with SDL3 and OpenGL ES 2. It draws
-each keyed object as an oriented wedge. The eye is the keyed
-Camera#2 pose, or slot 0 when none is keyed, looking along the
-wedge nose. Field of view scales as 0x2000 / channel 6. It does not
-yet draw the shape mesh or audio.
+each keyed object as an oriented wedge. The eye is the camera slot
+from 0x90–0x97, looking along the wedge nose. Field of view scales
+as 0x2000 / channel 6. It does not yet draw the shape mesh or audio.

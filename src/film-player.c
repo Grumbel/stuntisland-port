@@ -11,7 +11,6 @@
 
 #include <math.h>
 #include <stdbool.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,16 +36,14 @@ typedef struct {
     Sample *samples;
 } Slot;
 
-/* One entry per packet. camera is filled in after the sibling .SET
- * marks Camera#2 slots: the slot of that shape keyed in this packet,
- * or -1 for the subject's own eye. keyed remembers which slots got a
- * position. zoom is channel 6 and holds until the next write. 0x2000
- * is the flight default. */
+/* One entry per packet. camera is the slot from the latest 0x90–0x97
+ * opcode and holds until the next one. 0 is the subject's own eye.
+ * zoom is channel 6 and holds until the next write. 0x2000 is the
+ * flight default. */
 typedef struct {
     int time;
     int camera;
     int zoom;
-    uint64_t keyed;
 } Shot;
 
 typedef struct {
@@ -142,6 +139,7 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
     size_t pos = 6;
     int clock = 0;
     int zoom = 0x2000;
+    int camera = 0;
     while (pos < size) {
         size_t start = pos;
         unsigned dt = data[pos++];
@@ -151,9 +149,7 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
         }
         clock += (int)dt;
         Sample pending[MAX_SLOTS];
-        int keyed[MAX_SLOTS];
         memset(pending, 0, sizeof pending);
-        memset(keyed, 0, sizeof keyed);
 
         while (pos < size) {
             unsigned op = data[pos++];
@@ -202,8 +198,6 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
                     return false;
                 sample.time = clock;
                 pending[slot] = sample;
-                if (sample.has_pos)
-                    keyed[slot] = 1;
             } else if (op < 0x90 || (op >= 0xa0 && op <= 0xaf)) {
                 if (!need(pos, 2, size))
                     return false;
@@ -213,7 +207,9 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
                     zoom = (int)value;
                 pos += 2;
             } else if (op < 0x98 || op == 0x98) {
-                /* Mode or flag. No payload. */
+                /* 0x90–0x97 select camera slot 0–7. 0x98 has no payload. */
+                if (op <= 0x97)
+                    camera = (int)op - 0x90;
             } else if (op == 0x99) {
                 int which = 0;
                 size_t title_at = 0;
@@ -256,13 +252,8 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
         film->shots = grown;
         Shot *shot = &film->shots[film->shot_count++];
         shot->time = clock;
-        shot->camera = -1;
+        shot->camera = camera;
         shot->zoom = zoom;
-        shot->keyed = 0;
-        for (int i = 0; i < MAX_SLOTS; i++) {
-            if (keyed[i])
-                shot->keyed |= (uint64_t)1 << i;
-        }
         for (int i = 0; i < MAX_SLOTS; i++) {
             if (!pending[i].has_pos && !pending[i].has_ang && !film->slots[i].used)
                 continue;
@@ -349,18 +340,10 @@ done:
     free(data);
 }
 
-static void resolve_shots(Film *film)
+static void mark_film_cameras(Film *film)
 {
     for (int i = 0; i < MAX_SLOTS; i++)
         mark_camera(film, i, film->slots[i].shape);
-    for (int s = 0; s < film->shot_count; s++) {
-        Shot *shot = &film->shots[s];
-        shot->camera = -1;
-        for (int i = 0; i < MAX_SLOTS; i++) {
-            if ((shot->keyed & ((uint64_t)1 << i)) && film->slots[i].camera)
-                shot->camera = i;
-        }
-    }
 }
 
 static Shot shot_at(const Film *film, double time)
@@ -449,7 +432,7 @@ static int dump_film(const Film *film, unsigned flags)
         if (camera == shown)
             continue;
         shown = camera;
-        if (camera < 0)
+        if (camera == 0)
             printf("  frame %d  cockpit  zoom %d\n",
                    film->shots[s].time, film->shots[s].zoom);
         else
@@ -907,7 +890,7 @@ static int play(Film *film)
         if (film->frames > 0 && frame > film->frames)
             frame = film->frames;
         char label[64];
-        if (film_cam && shot.camera >= 0)
+        if (film_cam && shot.camera > 0)
             snprintf(label, sizeof label, "FRAME %d / %d  CAM %d",
                      frame, film->frames, shot.camera);
         else if (film_cam)
@@ -984,7 +967,7 @@ int main(int argc, char **argv)
     }
     free(data);
     load_set_cameras(&film, path);
-    resolve_shots(&film);
+    mark_film_cameras(&film);
     int status = dump ? dump_film(&film, flags) : play(&film);
     free_film(&film);
     return status;
