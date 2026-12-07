@@ -68,11 +68,11 @@ The step routine reads command bytes until 0xFF.
 0x80–0x8F   One u16 written into channel (byte & 15) of the pose
             snapshot (the same double buffer as a keyframe).
 0xA0–0xAF   One u16 written straight into channel (byte & 15).
-            Sixteen channels. On the shipped reels they carry small
-            integers and the occasional changing word (CTRY channel 10
-            climbs steadily). They are not object positions. Camera
-            cuts and similar director state live here and are not
-            fully mapped.
+            Sixteen channels. They are not object positions. Channel 6
+            is the camera zoom and holds until the next write. 0x2000
+            is the flight default; external shots on the shipped reels
+            use 0x3CCC. Channel 10 climbs through a shot and resets
+            when the view changes. The view itself is not a channel.
 
 0x90–0x97   Mode byte 0–7. No payload. Stored only when the film
             object is already live.
@@ -110,6 +110,16 @@ name table; the title is entry 0, so the name at that index is the
 one the set editor shows when the table has a title plus one name
 per resource.
 
+A camera cut is whichever object of shape 0x3A26 receives a position
+keyframe in that packet. A stretch that keys none of them is the
+subject's own eye, slot 0. Films often omit the shape word (flag bit
+1 clear). The matching SETS\<name>.SET still stores it: props begin
+at byte 0x54 plus 67 times the event count at byte 0x53, each prop
+is 64 bytes, and the shape is the u16 at prop byte 4. INTRO and
+LOCATION carry 0x3A26 in the film itself.
+
 stunt-film plays these packets with SDL3 and OpenGL ES 2. It draws
-each keyed object as an oriented wedge at the recorded pose. It does
-not yet draw the shape mesh, the channel camera, or audio.
+each keyed object as an oriented wedge. The eye is the keyed
+Camera#2 pose, or slot 0 when none is keyed, looking along the
+wedge nose. Field of view scales as 0x2000 / channel 6. It does not
+yet draw the shape mesh or audio.

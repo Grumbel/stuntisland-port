@@ -11,6 +11,7 @@
 
 #include <math.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,7 @@ typedef struct {
 
 typedef struct {
     int used;
+    int camera;
     unsigned flags;
     unsigned shape;
     int count;
@@ -35,10 +37,24 @@ typedef struct {
     Sample *samples;
 } Slot;
 
+/* One entry per packet. camera is filled in after the sibling .SET
+ * marks Camera#2 slots: the slot of that shape keyed in this packet,
+ * or -1 for the subject's own eye. keyed remembers which slots got a
+ * position. zoom is channel 6 and holds until the next write. 0x2000
+ * is the flight default. */
+typedef struct {
+    int time;
+    int camera;
+    int zoom;
+    uint64_t keyed;
+} Shot;
+
 typedef struct {
     char title[64];
     int frames;
     int packets;
+    int shot_count;
+    Shot *shots;
     Slot slots[MAX_SLOTS];
 } Film;
 
@@ -125,6 +141,7 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
 
     size_t pos = 6;
     int clock = 0;
+    int zoom = 0x2000;
     while (pos < size) {
         size_t start = pos;
         unsigned dt = data[pos++];
@@ -134,7 +151,9 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
         }
         clock += (int)dt;
         Sample pending[MAX_SLOTS];
+        int keyed[MAX_SLOTS];
         memset(pending, 0, sizeof pending);
+        memset(keyed, 0, sizeof keyed);
 
         while (pos < size) {
             unsigned op = data[pos++];
@@ -183,9 +202,15 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
                     return false;
                 sample.time = clock;
                 pending[slot] = sample;
+                if (sample.has_pos)
+                    keyed[slot] = 1;
             } else if (op < 0x90 || (op >= 0xa0 && op <= 0xaf)) {
                 if (!need(pos, 2, size))
                     return false;
+                unsigned channel = op & 0xf;
+                unsigned value = rd16(data + pos);
+                if (channel == 6)
+                    zoom = (int)value;
                 pos += 2;
             } else if (op < 0x98 || op == 0x98) {
                 /* Mode or flag. No payload. */
@@ -225,6 +250,19 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
         if (start + span != pos)
             return false;
         film->packets++;
+        Shot *grown = realloc(film->shots, (size_t)film->packets * sizeof *grown);
+        if (!grown)
+            return false;
+        film->shots = grown;
+        Shot *shot = &film->shots[film->shot_count++];
+        shot->time = clock;
+        shot->camera = -1;
+        shot->zoom = zoom;
+        shot->keyed = 0;
+        for (int i = 0; i < MAX_SLOTS; i++) {
+            if (keyed[i])
+                shot->keyed |= (uint64_t)1 << i;
+        }
         for (int i = 0; i < MAX_SLOTS; i++) {
             if (!pending[i].has_pos && !pending[i].has_ang && !film->slots[i].used)
                 continue;
@@ -240,8 +278,108 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
 
 static void free_film(Film *film)
 {
+    free(film->shots);
     for (int i = 0; i < MAX_SLOTS; i++)
         free(film->slots[i].samples);
+}
+
+/* Camera#2 props are shape 0x3A26. A film often omits that word; the
+ * matching SETS\<name>.SET still has it at prop byte 4. */
+static void mark_camera(Film *film, int slot, unsigned shape)
+{
+    if (slot < 0 || slot >= MAX_SLOTS)
+        return;
+    if (shape == 0x3a26)
+        film->slots[slot].camera = 1;
+}
+
+static void load_set_cameras(Film *film, const char *film_path)
+{
+    const char *base = strrchr(film_path, '/');
+    base = base ? base + 1 : film_path;
+    char stem[16];
+    size_t stem_len = 0;
+    while (base[stem_len] && base[stem_len] != '.' && stem_len + 1 < sizeof stem) {
+        char c = base[stem_len];
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 'a' + 'A');
+        stem[stem_len++] = c;
+    }
+    stem[stem_len] = 0;
+
+    char path[1024];
+    const char *slash = strrchr(film_path, '/');
+    FILE *file = NULL;
+    if (slash) {
+        int dir = (int)(slash - film_path);
+        snprintf(path, sizeof path, "%.*s/../SETS/%s.SET", dir, film_path, stem);
+        file = fopen(path, "rb");
+    }
+    if (!file) {
+        snprintf(path, sizeof path, "SETS/%s.SET", stem);
+        file = fopen(path, "rb");
+    }
+    if (!file)
+        return;
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return;
+    }
+    long length = ftell(file);
+    rewind(file);
+    uint8_t *data = length > 0 ? malloc((size_t)length) : NULL;
+    if (!data || fread(data, 1, (size_t)length, file) != (size_t)length) {
+        free(data);
+        fclose(file);
+        return;
+    }
+    fclose(file);
+    if (length < 0x54)
+        goto done;
+    int events = data[0x53];
+    size_t props = 0x54u + 67u * (size_t)events;
+    for (size_t at = props; at + 64 <= (size_t)length; at += 64) {
+        int slot = rd16(data + at);
+        unsigned shape = rd16(data + at + 4);
+        mark_camera(film, slot, shape);
+        if (slot >= 0 && slot < MAX_SLOTS && film->slots[slot].shape == 0)
+            film->slots[slot].shape = shape;
+    }
+done:
+    free(data);
+}
+
+static void resolve_shots(Film *film)
+{
+    for (int i = 0; i < MAX_SLOTS; i++)
+        mark_camera(film, i, film->slots[i].shape);
+    for (int s = 0; s < film->shot_count; s++) {
+        Shot *shot = &film->shots[s];
+        shot->camera = -1;
+        for (int i = 0; i < MAX_SLOTS; i++) {
+            if ((shot->keyed & ((uint64_t)1 << i)) && film->slots[i].camera)
+                shot->camera = i;
+        }
+    }
+}
+
+static Shot shot_at(const Film *film, double time)
+{
+    Shot none = {0, -1, 0x2000};
+    if (!film->shot_count)
+        return none;
+    if (time <= film->shots[0].time)
+        return film->shots[0];
+    int lo = 0;
+    int hi = film->shot_count - 1;
+    while (lo < hi) {
+        int mid = (lo + hi + 1) / 2;
+        if (film->shots[mid].time <= time)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    return film->shots[lo];
 }
 
 static Sample pose_at(const Slot *slot, double time)
@@ -298,8 +436,25 @@ static int dump_film(const Film *film, unsigned flags)
         const Slot *slot = &film->slots[i];
         if (!slot->used)
             continue;
-        printf("  slot %2d  flags %02x  shape %04x  samples %d\n",
-               i, slot->flags, slot->shape, slot->count);
+        printf("  slot %2d  flags %02x  shape %04x  samples %d%s\n",
+               i, slot->flags, slot->shape, slot->count,
+               slot->camera ? "  camera" : "");
+    }
+    int shown = -2;
+    for (int s = 0; s < film->shot_count; s++) {
+        if (s + 1 < film->shot_count &&
+            film->shots[s + 1].time == film->shots[s].time)
+            continue;
+        int camera = film->shots[s].camera;
+        if (camera == shown)
+            continue;
+        shown = camera;
+        if (camera < 0)
+            printf("  frame %d  cockpit  zoom %d\n",
+                   film->shots[s].time, film->shots[s].zoom);
+        else
+            printf("  frame %d  camera %d  zoom %d\n",
+                   film->shots[s].time, camera, film->shots[s].zoom);
     }
     return 0;
 }
@@ -405,6 +560,104 @@ static void rotate_point(float yaw, float pitch, float roll,
     *oz = z2;
 }
 
+/* 5×7 glyphs, seven rows, the low five bits, top row first. */
+static int glyph_row(char c, int row)
+{
+    static const uint8_t digit[10][7] = {
+        {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E},
+        {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E},
+        {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F},
+        {0x0E, 0x11, 0x01, 0x06, 0x01, 0x11, 0x0E},
+        {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02},
+        {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E},
+        {0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E},
+        {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08},
+        {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E},
+        {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E},
+    };
+    static const uint8_t letter[26][7] = {
+        {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11},
+        {0},
+        {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E},
+        {0},
+        {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F},
+        {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10},
+        {0}, {0},
+        {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E},
+        {0},
+        {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11},
+        {0},
+        {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11},
+        {0},
+        {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E},
+        {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10},
+        {0},
+        {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11},
+        {0},
+        {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04},
+    };
+    if (row < 0 || row > 6)
+        return 0;
+    if (c >= '0' && c <= '9')
+        return digit[c - '0'][row];
+    if (c >= 'a' && c <= 'z')
+        c = (char)(c - 'a' + 'A');
+    if (c >= 'A' && c <= 'Z')
+        return letter[c - 'A'][row];
+    if (c == '/')
+        return (int)(0x01 << row);
+    return 0;
+}
+
+static void ortho(float *m, float w, float h)
+{
+    memset(m, 0, 16 * sizeof *m);
+    m[0] = 2.f / w;
+    m[5] = 2.f / h;
+    m[10] = -1.f;
+    m[12] = -1.f;
+    m[13] = -1.f;
+    m[15] = 1.f;
+}
+
+static int push_quad(float *verts, int n, int cap,
+                     float x, float y, float w, float h,
+                     float r, float g, float b)
+{
+    if (n + 6 > cap)
+        return n;
+    float corners[6][2] = {
+        {x, y}, {x + w, y}, {x, y + h},
+        {x, y + h}, {x + w, y}, {x + w, y + h},
+    };
+    for (int i = 0; i < 6; i++) {
+        float *v = &verts[n * 6];
+        v[0] = corners[i][0];
+        v[1] = corners[i][1];
+        v[2] = 0;
+        v[3] = r; v[4] = g; v[5] = b;
+        n++;
+    }
+    return n;
+}
+
+static int push_text(float *verts, int n, int cap, float x, float y, const char *text)
+{
+    for (const char *p = text; *p; p++) {
+        for (int row = 0; row < 7; row++) {
+            int bits = glyph_row(*p, row);
+            for (int col = 0; col < 5; col++) {
+                if (bits & (0x10 >> col))
+                    n = push_quad(verts, n, cap,
+                                  x + col * 2.f, y + (6 - row) * 2.f, 2.f, 2.f,
+                                  1.f, 1.f, 1.f);
+            }
+        }
+        x += 12.f;
+    }
+    return n;
+}
+
 static int play(Film *film)
 {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -457,6 +710,7 @@ static int play(Film *film)
     }
     double film_time = 0;
     int paused = 0;
+    int film_cam = 1;
     Uint64 last = SDL_GetTicks();
     int running = 1;
     while (running) {
@@ -473,6 +727,8 @@ static int play(Film *film)
                     film_time += TICK_HZ * 2;
                 if (event.key.key == SDLK_LEFT)
                     film_time -= TICK_HZ * 2;
+                if (event.key.key == SDLK_C)
+                    film_cam = !film_cam;
                 if (event.key.key == SDLK_TAB) {
                     for (int n = 1; n <= MAX_SLOTS; n++) {
                         int i = (chase + n) % MAX_SLOTS;
@@ -481,6 +737,23 @@ static int play(Film *film)
                             break;
                         }
                     }
+                }
+            }
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+                event.button.button == SDL_BUTTON_LEFT && film->frames > 0) {
+                int ww = 1, wh = 1, pw = 1, ph = 1;
+                SDL_GetWindowSize(window, &ww, &wh);
+                SDL_GetWindowSizeInPixels(window, &pw, &ph);
+                float mx = ww ? event.button.x * (float)pw / (float)ww : 0;
+                float my = wh ? event.button.y * (float)ph / (float)wh : 0;
+                if (ph - my < 36.f) {
+                    float span = (float)pw - 24.f;
+                    float t = span > 1.f ? (mx - 12.f) / span : 0;
+                    if (t < 0)
+                        t = 0;
+                    if (t > 1)
+                        t = 1;
+                    film_time = t * (double)film->frames;
                 }
             }
         }
@@ -494,7 +767,19 @@ static int play(Film *film)
         if (film->frames > 0 && film_time > film->frames)
             film_time = film->frames;
 
-        Sample hero = pose_at(&film->slots[chase], film_time);
+        Shot shot = shot_at(film, film_time);
+        int eye_slot = chase;
+        int use_film = 0;
+        if (film_cam) {
+            int slot = shot.camera >= 0 ? shot.camera : 0;
+            if (film->slots[slot].count) {
+                eye_slot = slot;
+                use_film = 1;
+            }
+        }
+        Sample hero = pose_at(&film->slots[eye_slot], film_time);
+        if (use_film && !hero.has_pos)
+            use_film = 0;
         int w = 1, h = 1;
         SDL_GetWindowSizeInPixels(window, &w, &h);
         glViewport(0, 0, w, h);
@@ -504,7 +789,22 @@ static int play(Film *film)
 
         float eye_x = -80, eye_y = 40, eye_z = -120;
         float at_x = 0, at_y = 0, at_z = 0;
-        if (hero.has_ang) {
+        float fovy = 0.9f;
+        if (use_film) {
+            float yaw = hero.has_ang ? hero.yaw * 6.2831853f : 0;
+            float pitch = hero.has_ang ? hero.pitch * 6.2831853f : 0;
+            float roll = hero.has_ang ? hero.roll * 6.2831853f : 0;
+            rotate_point(yaw, pitch, roll, 1, 0, 0, &at_x, &at_y, &at_z);
+            eye_x = 0;
+            eye_y = 0;
+            eye_z = 0;
+            int zoom = shot.zoom > 0 ? shot.zoom : 0x2000;
+            fovy = 0.9f * (8192.f / (float)zoom);
+            if (fovy < 0.15f)
+                fovy = 0.15f;
+            if (fovy > 1.6f)
+                fovy = 1.6f;
+        } else if (hero.has_ang) {
             float ox, oy, oz;
             rotate_point(hero.yaw * 6.2831853f, 0, 0, -1, 0, 0, &ox, &oy, &oz);
             eye_x = ox * 140.f;
@@ -512,13 +812,15 @@ static int play(Film *film)
             eye_y = 50;
         }
         float proj[16], view[16], mvp[16];
-        perspective(proj, 0.9f, h ? (float)w / (float)h : 1.f, 1.f, 20000.f);
+        perspective(proj, fovy, h ? (float)w / (float)h : 1.f, 1.f, 20000.f);
         look(view, eye_x, eye_y, eye_z, at_x, at_y, at_z);
         multiply(mvp, proj, view);
 
         float verts[MAX_SLOTS * 18 * 6];
         int nverts = 0;
         for (int i = 0; i < MAX_SLOTS; i++) {
+            if (use_film && i == eye_slot)
+                continue;
             Sample pose = pose_at(&film->slots[i], film_time);
             if (!pose.has_pos)
                 continue;
@@ -555,7 +857,7 @@ static int play(Film *film)
                 }
             }
         }
-        /* A short ground cross under the chased object, 200 ft each way. */
+        /* A short ground cross under the eye, 200 ft each way. */
         float ground[] = {
             -200, 0, 0, 0.3f, 0.35f, 0.3f, 200, 0, 0, 0.3f, 0.35f, 0.3f,
             0, 0, -200, 0.3f, 0.35f, 0.3f, 0, 0, 200, 0.3f, 0.35f, 0.3f,
@@ -571,6 +873,54 @@ static int play(Film *film)
             glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts);
             glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts + 3);
             glDrawArrays(GL_LINES, 0, nverts);
+        }
+
+        glDisable(GL_DEPTH_TEST);
+        float hud_m[16];
+        ortho(hud_m, (float)w, (float)h);
+        glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, hud_m);
+        float hud[4096 * 6];
+        int nhud = 0;
+        float bar_w = (float)w - 24.f;
+        if (bar_w < 1.f)
+            bar_w = 1.f;
+        nhud = push_quad(hud, nhud, 4096, 12, 10, bar_w, 8, 0.08f, 0.08f, 0.08f);
+        float played = film->frames > 0 ? (float)(film_time / film->frames) : 0;
+        if (played < 0)
+            played = 0;
+        if (played > 1)
+            played = 1;
+        nhud = push_quad(hud, nhud, 4096, 12, 10, bar_w * played, 8, 0.95f, 0.85f, 0.35f);
+        int mark = -2;
+        for (int s = 0; s < film->shot_count; s++) {
+            if (film->shots[s].camera == mark)
+                continue;
+            mark = film->shots[s].camera;
+            float x = 12.f;
+            if (film->frames > 0)
+                x += bar_w * ((float)film->shots[s].time / (float)film->frames);
+            nhud = push_quad(hud, nhud, 4096, x, 8, 2, 12, 1.f, 1.f, 1.f);
+        }
+        int frame = (int)film_time;
+        if (frame < 0)
+            frame = 0;
+        if (film->frames > 0 && frame > film->frames)
+            frame = film->frames;
+        char label[64];
+        if (film_cam && shot.camera >= 0)
+            snprintf(label, sizeof label, "FRAME %d / %d  CAM %d",
+                     frame, film->frames, shot.camera);
+        else if (film_cam)
+            snprintf(label, sizeof label, "FRAME %d / %d  COCKPIT",
+                     frame, film->frames);
+        else
+            snprintf(label, sizeof label, "FRAME %d / %d  CHASE %d",
+                     frame, film->frames, chase);
+        nhud = push_text(hud, nhud, 4096, 12, 26, label);
+        if (nhud) {
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), hud);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), hud + 3);
+            glDrawArrays(GL_TRIANGLES, 0, nhud);
         }
         SDL_GL_SwapWindow(window);
     }
@@ -590,7 +940,8 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             printf("Usage: stunt-film [--dump] FILM.FLM\n"
                    "Plays a Stunt Island .FLM or .TKE.\n"
-                   "Space pauses. Left and right seek. Tab follows the next object.\n");
+                   "Space pauses. Left and right seek. C toggles the film camera.\n"
+                   "Tab follows the next object. Click the timeline to seek.\n");
             return 0;
         } else if (!path) {
             path = argv[i];
@@ -632,6 +983,8 @@ int main(int argc, char **argv)
         return 1;
     }
     free(data);
+    load_set_cameras(&film, path);
+    resolve_shots(&film);
     int status = dump ? dump_film(&film, flags) : play(&film);
     free_film(&film);
     return status;
