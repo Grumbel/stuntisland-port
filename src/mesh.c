@@ -18,6 +18,9 @@
 #define SLOT_MAX 24576
 #define SEEN_MAX 80000
 #define MESH_FEET (1.f / 655.36f)
+/* The island hangs several hundred scenery models, and a film adds its
+ * own shapes. The cache used to stop at 128 and then return nothing. */
+#define MESH_CACHE 2048
 
 typedef struct {
     unsigned id;
@@ -36,7 +39,7 @@ static Archive archives[24];
 static int archive_count;
 static float palette[256][3];
 static int have_palette;
-static Cache cache[128];
+static Cache cache[MESH_CACHE];
 static int cache_count;
 
 static int i16(int value)
@@ -770,35 +773,81 @@ int mesh_load(const char *res_dir)
     return archive_count ? 0 : -1;
 }
 
-const Mesh *mesh_shape(unsigned shape)
+/* 1000:d53 treats the RS offset table as the model directory.
+ * Model 0 is that directory and model 1 is the name table. Model
+ * N (N >= 2) is the span from the dword at file offset N*4, which
+ * is RS member N-2. */
+static const uint8_t *shape_bytes(unsigned shape, size_t *size)
 {
-    for (int i = 0; i < cache_count; i++)
-        if (cache[i].shape == shape)
-            return cache[i].mesh.verts ? &cache[i].mesh : NULL;
-    if (cache_count >= 128)
-        return NULL;
+    *size = 0;
     unsigned id = shape >> 8;
     unsigned index = shape & 0xff;
-    const uint8_t *bytes = NULL;
-    size_t size = 0;
-    /* 1000:d53 treats the RS offset table as the model directory.
-     * Model 0 is that directory and model 1 is the name table. Model
-     * N (N >= 2) is the span from the dword at file offset N*4, which
-     * is RS member N-2. */
-    for (int i = 0; i < archive_count && index >= 2; i++) {
+    if (index < 2)
+        return NULL;
+    for (int i = 0; i < archive_count; i++) {
         unsigned member = index - 2;
         if (archives[i].id != id || (int)member >= archives[i].count)
             continue;
         uint32_t a = archives[i].offs[member];
         uint32_t b = archives[i].offs[member + 1];
         if (b < a || b > archives[i].size)
-            break;
-        bytes = archives[i].data + a;
-        size = b - a;
-        break;
+            return NULL;
+        *size = b - a;
+        return archives[i].data + a;
     }
+    return NULL;
+}
+
+const Mesh *mesh_shape(unsigned shape)
+{
+    for (int i = 0; i < cache_count; i++)
+        if (cache[i].shape == shape)
+            return cache[i].mesh.verts ? &cache[i].mesh : NULL;
+    if (cache_count >= MESH_CACHE)
+        return NULL;
+    size_t size = 0;
+    const uint8_t *bytes = shape_bytes(shape, &size);
     Cache *slot = &cache[cache_count++];
     slot->shape = shape;
     slot->mesh = bytes ? decode(bytes, size) : (Mesh){0};
     return slot->mesh.verts ? &slot->mesh : NULL;
+}
+
+int mesh_color(int index, float rgb[3])
+{
+    if (!have_palette || !rgb || index < 0 || index > 239)
+        return 0;
+    rgb[0] = palette[index][0];
+    rgb[1] = palette[index][1];
+    rgb[2] = palette[index][2];
+    return 1;
+}
+
+/* 77e0: neg the header word, sar by CL, then shl the same word by
+ * (16 - CL). CL is masked to 5 bits, as on an 80286. A shift of 0 and
+ * a word of 8 produces -524288, which is -80 feet of world-down. */
+static int32_t model_y_bias(int16_t word, unsigned shift)
+{
+    uint16_t bx = (uint16_t)(-(int)word);
+    unsigned cl = shift & 0xff;
+    unsigned sar_n = cl & 31;
+    int16_t dx = (int16_t)bx;
+    if (sar_n >= 16)
+        dx = dx < 0 ? -1 : 0;
+    else if (sar_n)
+        dx = (int16_t)(dx >> sar_n);
+    cl = (cl - 0x10) & 0xff;
+    cl = (-cl) & 0xff;
+    unsigned shl_n = cl & 31;
+    uint16_t low = shl_n >= 16 ? 0 : (uint16_t)(bx << shl_n);
+    return ((int32_t)dx << 16) | low;
+}
+
+int32_t mesh_y_bias(unsigned shape)
+{
+    size_t size = 0;
+    const uint8_t *data = shape_bytes(shape, &size);
+    if (!data || size < 10 || word_at(data, size, 0) != 0x000c)
+        return 0;
+    return model_y_bias((int16_t)word_at(data, size, 6), data[8]);
 }

@@ -459,6 +459,10 @@ memory on the next draw.
 
 `1f59:3ce3` draws one terrain polygon. ES:SI points to a color word,
 a vertex count, and that many near pointers to source vertex records.
+The pointers are offsets in the renderer's data segment (`318b` when
+the image is loaded at `1000h`), not in the world segment. `3ce3`
+switches DS to that segment before it reads a record, and offset 0 is
+the first vertex.
 For each record whose frame stamp at `+1f` differs from `[19a8]`,
 `2c27` rotates the words at `+04`, `+06`, and `+08` by the 1.15
 matrix at `80c0..80d0`. It adds the 32-bit camera offset at
@@ -470,7 +474,9 @@ x, y, and z as 32-bit values at `+00`, `+04`, and `+08`, then sx at
 `196a`, with the count at `1968`. `3d42` sets up and clips the
 polygon. It calls the driver thunk `1000:f3be` with CX set to the
 color, which returns to `1f59:3d3b`. The projection matches the model
-formula. All 45,975 checked vertices matched exactly.
+formula. All 45,975 checked vertices matched exactly. The source
+words at `+04`, `+06`, and `+08` are the high half of a world
+coordinate: one count is 10 feet.
 
 #### Sky
 
@@ -490,10 +496,17 @@ bottom row `41c6`. `0c2c` fills the strip between the previous line
 (`7450..7458`) and the new one (`745c..7464`) with color
 `0xef − [41b8]` through `f365`, which returns at `0ce1`, `0d58`,
 `0dd6`, or `0e4d`. When no horizon is visible, `0bab` and `0bb8`
-fill the whole view with color `0xd0` or `0xe0`. `0a05` increments
-`41c6` on entry and decrements it on exit. `0e4e` draws the sun as a
-disc of radius `0x600 × [8108]` in direction `8078..807c` through
-`4cf9`, using color `0xef`. `07dc` is a two-color horizon routine
+fill the whole view with color `0xd0` or `0xe0`. `41b8` starts at 15.
+Each in-front band is `0xef − [41b8]`, so the drawn bands run from
+`0xe0` overhead to `0xee` at the horizon. A point behind the eye
+before the first success consumes an index. The fill past the last
+line uses that formula, except a remaining count of 0 is replaced
+with `0xd0` after the sun call. `0xd0` is the ocean; terrain is drawn
+over it. `0xe0`–`0xee` is the gradient and `0xef` is the sun.
+`0a05` increments `41c6` on entry and decrements it on exit. `0e4e`
+draws the sun as a disc of radius `0x600 × [8108]` in direction
+`8078..807c` through `4cf9`, using color `0xef`. `07dc` is a
+two-color horizon routine
 that uses the table at `1948[810c]`. The intro does not use it.
 
 At 4×, the renderer computes each band line in floating point,
@@ -668,8 +681,12 @@ is the next free node) and linked into the list at `be4e`. They are
 drawn later, sorted into the world tree.
 
 **World tree.** The static island is a tree of nodes starting at
-offset 0 of the world data. `[bp+0]` is the node type, dispatched
-through the jump table at `2e2e`:
+offset 0 of the world data. That data is the executable's stack
+segment. Loaded at segment `1000h`, SS is `3E3Ah` and the bytes sit
+at image offset `2E3A0h`. The stack and the tree share the segment;
+the top of it is the `C3` fill the DOS loader uses for the stack.
+`[bp+0]` is twice the node type, the byte index into the jump table
+at `2e2e` (`jmp [bx+2e2e]`). The handlers are:
 
 | Type | Handler | Node |
 | --- | --- | --- |
@@ -680,15 +697,22 @@ through the jump table at `2e2e`:
 | 4 | `74bd` | Split on the z axis, like type 3 |
 | 5 | `77d2` | Model containing dynamic objects, drawn depth-sorted |
 | 6 | `7927` | Sphere cull plus maximum distance `[bp+2]`, child `[bp+c]`, next `[bp+e]` |
-| 7 | `7986` | Terrain patch. Drawn by `1f59:3ce3` when the eye is above its plane (normal·eye − d ≥ 0). |
+| 7 | `7986` | Terrain patch. Drawn by `1f59:3ce3` when `normal·eye_high − d < 0`. |
 | 8, 9 | `75d2`, `7620` | Diagonal splits |
 | 10 | `7597` | Child list |
 | 11 | `746f` | Translate by x and z |
 
 The translation accumulates as a 32-bit camera-relative position in
-`b940`–`b94a`. A second table at `2e46` is identical except that type 1
-goes straight to `76e8`. A node's children use it once the node's
-sphere is known to be inside the frustum.
+`b940`–`b94a`. The x, y, and z words on a translate node are the high
+half of that position, the same 10-foot unit as a 16.16 set prop.
+Terrain vertices are not translated: `2c27` multiplies the int16
+triple at the vertex by the camera matrix. A type 5 node places the
+RES model named by `[bp+2]` (the same archive and index word as a
+film shape; zero skips) at the accumulated translation, plus the
+model header's Y bias. That bias is the word at `es:6` negated and
+shifted by the byte at `es:8`. A second table at `2e46` is identical
+except that type 1 goes straight to `76e8`. A node's children use it
+once the node's sphere is known to be inside the frustum.
 
 **Level of detail.** `76e8` computes `[bp+6] − r/2`, multiplies it by
 `[91f2]`, and compares the result with the node's depth. When the node

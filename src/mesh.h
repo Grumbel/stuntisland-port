@@ -3,6 +3,8 @@
 #ifndef STUNT_MESH_H
 #define STUNT_MESH_H
 
+#include <stdint.h>
+
 /* Shape meshes from the game's RES archives. A shape id is the archive
  * id in the high byte and the model index in the low byte. Model 0 is
  * the archive directory and model 1 is the name table. Model N (N >= 2)
@@ -17,5 +19,14 @@ typedef struct {
  * skipped. Returns 0 when the directory was opened. */
 int mesh_load(const char *res_dir);
 const Mesh *mesh_shape(unsigned shape);
+
+/* Palette index from SPRITES.RES. Returns 0 when that table is absent
+ * or the index is outside it, and leaves rgb unchanged. */
+int mesh_color(int index, float rgb[3]);
+
+/* World-down Y added to a scenery model's origin. The model header
+ * stores a word at byte 6 and a shift at byte 8. Zero when the shape
+ * is not a mesh. */
+int32_t mesh_y_bias(unsigned shape);
 
 #endif

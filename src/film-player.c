@@ -3,11 +3,13 @@
 
 /* Play a Stunt Island .FLM or .TKE. The file is a list of timed poses,
  * documented in docs/formats/film.txt. This draws each shape's mesh
- * with OpenGL ES 2, or a wedge when the shape does not decode.
- * It does not run the flight model. --frame writes one picture and
- * exits; with no display it uses SDL's offscreen driver and Mesa
- * llvmpipe, then Xvfb if that driver cannot create a context. */
+ * with OpenGL ES 2, or a wedge when the shape does not decode, plus
+ * the sky bands and the island from STUNT.EXE. It does not run the
+ * flight model. --frame writes one picture and exits; with no display
+ * it uses SDL's offscreen driver and Mesa llvmpipe, then Xvfb if that
+ * driver cannot create a context. */
 
+#include "island.h"
 #include "mesh.h"
 
 #include <SDL3/SDL.h>
@@ -506,19 +508,24 @@ static int dump_film(const Film *film, unsigned flags)
     return 0;
 }
 
+/* Island vertices stay in absolute feet. mediump would lose the
+ * fraction at that magnitude, so the position math is highp. Objects
+ * and the sky pass a zero eye and are already in camera space. */
 static const char *vertex_src =
+    "precision highp float;\n"
     "attribute vec3 a_pos;\n"
     "attribute vec3 a_color;\n"
     "uniform mat4 u_mvp;\n"
-    "varying vec3 v_color;\n"
+    "uniform vec3 u_eye;\n"
+    "varying mediump vec3 v_color;\n"
     "void main() {\n"
-    "  gl_Position = u_mvp * vec4(a_pos, 1.0);\n"
+    "  gl_Position = u_mvp * vec4(a_pos - u_eye, 1.0);\n"
     "  v_color = a_color;\n"
     "}\n";
 
 static const char *fragment_src =
     "precision mediump float;\n"
-    "varying vec3 v_color;\n"
+    "varying mediump vec3 v_color;\n"
     "void main() {\n"
     "  gl_FragColor = vec4(v_color, 1.0);\n"
     "}\n";
@@ -867,10 +874,21 @@ static int resolve_game(const char *game, char **res_dir)
     return *res_dir ? 0 : 1;
 }
 
+static void load_world(const char *res_dir)
+{
+    mesh_load(res_dir);
+    char exe[1600];
+    snprintf(exe, sizeof exe, "%s/../STUNT.EXE", res_dir);
+    if (island_load_exe(exe) == -1) {
+        snprintf(exe, sizeof exe, "%s/STUNT.EXE", res_dir);
+        island_load_exe(exe);
+    }
+}
+
 static void load_meshes(const char *film_path, const char *res_dir)
 {
     if (res_dir) {
-        mesh_load(res_dir);
+        load_world(res_dir);
         return;
     }
     char dir[1024];
@@ -885,7 +903,7 @@ static void load_meshes(const char *film_path, const char *res_dir)
         char probe[1200];
         snprintf(probe, sizeof probe, "%s/RES", dir);
         if (res_has_planes(probe)) {
-            mesh_load(probe);
+            load_world(probe);
             return;
         }
         slash = strrchr(dir, '/');
@@ -930,6 +948,224 @@ static int save_bmp(const char *path, int w, int h)
     if (!ok)
         fprintf(stderr, "%s\n", SDL_GetError());
     return ok ? 0 : 1;
+}
+
+static int clamp15(float v)
+{
+    float s = v * 32767.f;
+    if (s >= 32767.f)
+        return 32767;
+    if (s <= -32768.f)
+        return -32768;
+    return (int)rintf(s);
+}
+
+static int isqrt_u32(uint32_t n)
+{
+    uint32_t r = (uint32_t)sqrt((double)n);
+    while ((uint64_t)r * r > n)
+        r--;
+    while ((uint64_t)(r + 1) * (r + 1) <= n)
+        r++;
+    return (int)r;
+}
+
+/* ((component >> 2) << 16) / bx, then an arithmetic shift of 4.
+ * bx == 0 forces 0x3fff before that shift. */
+static int band_component(int component, int bx)
+{
+    if (bx == 0)
+        return 0x3ff;
+    int32_t shifted = (int16_t)component >> 2;
+    int32_t quot = (int32_t)(((int64_t)shifted << 16) / bx);
+    return quot >> 4;
+}
+
+static void index_rgb(int index, float rgb[3])
+{
+    if (mesh_color(index, rgb))
+        return;
+    if (index == 0xD0) {
+        rgb[0] = 19.f / 255.f;
+        rgb[1] = 75.f / 255.f;
+        rgb[2] = 123.f / 255.f;
+        return;
+    }
+    if (index >= 0xE0 && index <= 0xEE) {
+        float t = (float)(index - 0xE0) / (float)(0xEE - 0xE0);
+        rgb[0] = (67.f + t * (211.f - 67.f)) / 255.f;
+        rgb[1] = (151.f + t * (227.f - 151.f)) / 255.f;
+        rgb[2] = (235.f + t * (255.f - 235.f)) / 255.f;
+        return;
+    }
+    rgb[0] = rgb[1] = rgb[2] = 0.5f;
+}
+
+typedef struct {
+    float x, y;
+} SkyPt;
+
+static int clip_half(const SkyPt *in, int n, SkyPt *out, float nx, float ny,
+                     float limit, int keep_greater)
+{
+    if (n <= 0)
+        return 0;
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        SkyPt a = in[i];
+        SkyPt b = in[(i + 1) % n];
+        float ta = nx * a.x + ny * a.y;
+        float tb = nx * b.x + ny * b.y;
+        int a_in = keep_greater ? ta >= limit : ta <= limit;
+        int b_in = keep_greater ? tb >= limit : tb <= limit;
+        if (a_in && m < 16)
+            out[m++] = a;
+        if (a_in != b_in && fabsf(ta - tb) >= 1e-8f && m < 16) {
+            float u = (limit - ta) / (tb - ta);
+            out[m].x = a.x + u * (b.x - a.x);
+            out[m].y = a.y + u * (b.y - a.y);
+            m++;
+        }
+    }
+    return m;
+}
+
+static void draw_fan(const SkyPt *p, int n, float r, float g, float b)
+{
+    if (n < 3)
+        return;
+    if (n > 16)
+        n = 16;
+    float v[16 * 6];
+    for (int i = 0; i < n; i++) {
+        v[i * 6] = p[i].x;
+        v[i * 6 + 1] = p[i].y;
+        v[i * 6 + 2] = 0.f;
+        v[i * 6 + 3] = r;
+        v[i * 6 + 4] = g;
+        v[i * 6 + 5] = b;
+    }
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), v);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), v + 3);
+    glDrawArrays(GL_TRIANGLE_FAN, 0, n);
+}
+
+static void draw_span(float nx, float ny, float lo, float hi, int color)
+{
+    if (lo > hi)
+        return;
+    SkyPt a[16], b[16];
+    a[0] = (SkyPt){-1.f, -1.f};
+    a[1] = (SkyPt){1.f, -1.f};
+    a[2] = (SkyPt){1.f, 1.f};
+    a[3] = (SkyPt){-1.f, 1.f};
+    int n = clip_half(a, 4, b, nx, ny, lo, 1);
+    n = clip_half(b, n, a, nx, ny, hi, 0);
+    float rgb[3];
+    index_rgb(color, rgb);
+    draw_fan(a, n, rgb[0], rgb[1], rgb[2]);
+}
+
+static int sky_front(int x, int yd, int z, int fx15, int fy15, int fz15)
+{
+    int64_t prod = (int64_t)x * fx15 + (int64_t)yd * fy15 + (int64_t)z * fz15;
+    return (prod >> 16) >= 0x100;
+}
+
+static int project_t(float rx, float ry, float rz, float ux, float uy, float uz,
+                     float fx, float fy, float fz, float focal, float aspect,
+                     float nx, float ny, int x, int yd, int z, float *t)
+{
+    float dx = (float)x;
+    float dy = -(float)yd;
+    float dz = (float)z;
+    float cam_z = fx * dx + fy * dy + fz * dz;
+    if (cam_z <= 1.f)
+        return 0;
+    float cam_x = rx * dx + ry * dy + rz * dz;
+    float cam_y = ux * dx + uy * dy + uz * dz;
+    *t = nx * ((focal / aspect) * cam_x / cam_z) + ny * (focal * cam_y / cam_z);
+    return 1;
+}
+
+/* 1f59:0a05. Bands run 0xE0 overhead through 0xEE at the horizon.
+ * The fill past the last line is 0xD0, unless a band falls behind the
+ * eye before the count reaches 0. A view with no horizon is flat
+ * 0xD0 looking down and flat 0xE0 looking up. The sun follows the
+ * time of day and is not drawn. */
+static void draw_sky(const float *view, float fovy, float aspect)
+{
+    if (aspect < 1e-4f)
+        aspect = 1.f;
+    float rx = view[0], ry = view[4], rz = view[8];
+    float ux = view[1], uy = view[5], uz = view[9];
+    float fx = -view[2], fy = -view[6], fz = -view[10];
+    float focal = 1.f / tanf(fovy * 0.5f);
+    float nx = (focal / aspect) * ry;
+    float ny = focal * uy;
+    float nlen = sqrtf(nx * nx + ny * ny);
+    if (nlen < 1e-3f) {
+        draw_span(0.f, 1.f, -1e8f, 1e8f, fy > 0.f ? 0xE0 : 0xD0);
+        return;
+    }
+    nx /= nlen;
+    ny /= nlen;
+
+    int cc = clamp15(fx);
+    int d0 = clamp15(fz);
+    int bx = isqrt_u32((uint32_t)((int64_t)cc * cc + (int64_t)d0 * d0));
+    int step_x = band_component(cc, bx);
+    int step_z = band_component(d0, bx);
+    int fx15 = clamp15(fx);
+    int fy15 = clamp15(-fy);
+    int fz15 = clamp15(fz);
+
+    int x = 0, yd = -2048, z = 0;
+    int band = 15;
+    int succeeded = 0;
+    float line_t[16];
+    int line_color[16];
+    int nlines = 0;
+    int ground = 0xD0;
+    while (band > 0 && nlines < 16) {
+        x += step_x;
+        yd += 128;
+        z += step_z;
+        float t = 0.f;
+        int front = sky_front(x, yd, z, fx15, fy15, fz15) &&
+                    project_t(rx, ry, rz, ux, uy, uz, fx, fy, fz, focal, aspect,
+                              nx, ny, x, yd, z, &t);
+        if (!front) {
+            if (!succeeded) {
+                if (--band == 0)
+                    break;
+                continue;
+            }
+            ground = 0xEF - band;
+            break;
+        }
+        succeeded = 1;
+        line_t[nlines] = t;
+        line_color[nlines] = 0xEF - band;
+        nlines++;
+        band--;
+    }
+    if (!succeeded) {
+        draw_span(0.f, 1.f, -1e8f, 1e8f, fy > 0.f ? 0xE0 : 0xD0);
+        return;
+    }
+    if (band == 0)
+        ground = 0xD0;
+    if (nlines >= 2 && line_t[1] > line_t[0]) {
+        nx = -nx;
+        ny = -ny;
+        for (int i = 0; i < nlines; i++)
+            line_t[i] = -line_t[i];
+    }
+    draw_span(nx, ny, line_t[0], 1e8f, line_color[0]);
+    for (int i = 0; i + 1 < nlines; i++)
+        draw_span(nx, ny, line_t[i + 1], line_t[i], line_color[i + 1]);
+    draw_span(nx, ny, -1e8f, line_t[nlines - 1], ground);
 }
 
 /* 3 means the GL context could not be created, so the caller may retry under Xvfb. */
@@ -986,6 +1222,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         return 1;
     }
     GLint mvp_loc = glGetUniformLocation(program, "u_mvp");
+    GLint eye_loc = glGetUniformLocation(program, "u_eye");
+    glDisable(GL_CULL_FACE);
 
     int chase = 0;
     for (int i = 0; i < MAX_SLOTS; i++) {
@@ -1079,9 +1317,10 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         int w = 1, h = 1;
         SDL_GetWindowSizeInPixels(window, &w, &h);
         glViewport(0, 0, w, h);
-        glClearColor(0.45f, 0.62f, 0.78f, 1.f);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        glEnable(GL_DEPTH_TEST);
+        float bg[3] = {19.f / 255.f, 75.f / 255.f, 123.f / 255.f};
+        mesh_color(0xD0, bg);
+        glClearColor(bg[0], bg[1], bg[2], 1.f);
+        glClear(GL_COLOR_BUFFER_BIT);
 
         float eye_x = -80, eye_y = 40, eye_z = -120;
         float at_x = 0, at_y = 0, at_z = 0;
@@ -1113,7 +1352,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             eye_z = oz * 140.f;
         }
         float proj[16], mvp[16];
-        perspective(proj, fovy, aspect, 1.f, 20000.f);
+        perspective(proj, fovy, aspect, 1.f, 800000.f);
         if (!film_view)
             look(view, eye_x, eye_y, eye_z, at_x, at_y, at_z);
         multiply(mvp, proj, view);
@@ -1209,20 +1448,45 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 }
             }
         }
-        /* A short ground cross under the eye, 200 ft each way.
-         * Capture frames leave it out so the picture is the objects. */
-        float ground[] = {
-            -200, 0, 0, 0.3f, 0.35f, 0.3f, 200, 0, 0, 0.3f, 0.35f, 0.3f,
-            0, 0, -200, 0.3f, 0.35f, 0.3f, 0, 0, 200, 0.3f, 0.35f, 0.3f,
-        };
         glUseProgram(program);
-        glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, mvp);
         glEnableVertexAttribArray(0);
         glEnableVertexAttribArray(1);
-        if (!capturing) {
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground);
-            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground + 3);
-            glDrawArrays(GL_LINES, 0, 4);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        float ident[16];
+        memset(ident, 0, sizeof ident);
+        ident[0] = ident[5] = ident[10] = ident[15] = 1.f;
+        glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, ident);
+        glUniform3f(eye_loc, 0.f, 0.f, 0.f);
+        draw_sky(view, fovy, aspect);
+        glDepthMask(GL_TRUE);
+        glEnable(GL_DEPTH_TEST);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        /* The aircraft is drawn after the island, so it wins a tie
+         * with the runway. */
+        glDepthFunc(GL_LEQUAL);
+        glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, mvp);
+        glUniform3f(eye_loc, 0.f, 0.f, 0.f);
+        if (hero.has_pos) {
+            /* Terrain first, then scenery, so a model wins a tie with
+             * the ground. 7986 draws a patch only on the front of its
+             * plane, and that depends on the camera. */
+            glUniform3f(eye_loc, hero.x, hero.y, hero.z);
+            int ground_n = 0;
+            const float *ground = island_terrain(hero.x, hero.y, hero.z, &ground_n);
+            if (ground && ground_n > 0) {
+                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground);
+                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground + 3);
+                glDrawArrays(GL_TRIANGLES, 0, ground_n);
+            }
+            int scenery_n = 0;
+            const float *scenery = island_scenery(&scenery_n);
+            if (scenery && scenery_n > 0) {
+                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), scenery);
+                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), scenery + 3);
+                glDrawArrays(GL_TRIANGLES, 0, scenery_n);
+            }
+            glUniform3f(eye_loc, 0.f, 0.f, 0.f);
         }
         if (nverts || nlines) {
             glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts);
@@ -1253,6 +1517,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         }
 
         glDisable(GL_DEPTH_TEST);
+        glUniform3f(eye_loc, 0.f, 0.f, 0.f);
         float hud_m[16];
         ortho(hud_m, (float)w, (float)h);
         glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, hud_m);
@@ -1318,7 +1583,8 @@ static void print_help(void)
          "                installer. The installer is unpacked with innoextract\n"
          "                into the XDG cache, the same cache stunt-sdl3 uses.\n"
          "                Shapes are read from RES. Without GAME, RES is sought\n"
-         "                above the film.\n"
+         "                above the film. The island and the sky come from\n"
+         "                STUNT.EXE and the SPRITES.RES palette.\n"
          "\n"
          "Options:\n"
          "  -h, --help       Show this help and exit.\n"

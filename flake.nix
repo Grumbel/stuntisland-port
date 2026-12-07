@@ -100,7 +100,7 @@ HELP
           };
           frame-viewer = mkNative "stunt-frame-viewer" "frame-viewer.c video.c"
             [ pkgs.sdl3 ] "sdl3";
-          film-player = (mkNative "stunt-film" "film-player.c mesh.c"
+          film-player = (mkNative "stunt-film" "film-player.c mesh.c island.c mz.c"
             [ pkgs.sdl3 pkgs.libglvnd ] "sdl3 glesv2").overrideAttrs (old: {
               nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.makeWrapper ];
               postInstall = ''

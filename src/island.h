@@ -1,0 +1,22 @@
+/* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
+
+#ifndef STUNT_ISLAND_H
+#define STUNT_ISLAND_H
+
+/* The static island stored in STUNT.EXE. Vertices are absolute Y-up
+ * feet, six floats each (position, then color). */
+
+/* 0 when the island was loaded. -1 when the file is missing, with no
+ * message. Any other nonzero value means the image did not unpack or
+ * has no world tree. An unpack error is printed. */
+int island_load_exe(const char *exe_path);
+
+/* Scenery models. The count is the number of vertices. */
+const float *island_scenery(int *count);
+
+/* Terrain on the camera's side of each patch plane. eye is absolute
+ * Y-up feet, the same space as a film pose. The pointer is valid
+ * until the next call. */
+const float *island_terrain(float eye_x, float eye_y, float eye_z, int *count);
+
+#endif

@@ -143,8 +143,19 @@ Shape 0 and GAME.RES ids (high byte 0x01) are not drawn; those records
 are not meshes, and the sprite pass is still missing.
 The eye is the camera slot from 0x90–0x97. The horizontal field of
 view is the game's: focal pixels are 256 times that camera's channel
-over 0x2000, across the 320-wide view, shown at 4:3. It does not yet
-draw billboard sprites, the white-on-black intro card, or audio.
+over 0x2000, across the 320-wide view, shown at 4:3.
+The sky is the game's 15 horizon bands. Colors 0xE0 through 0xEE run
+from overhead to the horizon, and the fill past the horizon is 0xD0,
+the ocean blue. A view with no horizon is flat 0xD0 when it looks
+down and flat 0xE0 when it looks up. The island is the world tree in
+STUNT.EXE: terrain polygons and the scenery models hung on that tree.
+Both use the same feet as a film pose. A terrain patch lists near
+pointers into the renderer's data segment. The int16 at each record's
++4, +6, and +8, and the tree's translation words, are 10-foot units,
+the high half of a world coordinate. A patch is drawn only when the
+camera is on the front of its plane (`normal · eye_high − d < 0`).
+It does not yet draw billboard sprites, the white-on-black intro card,
+or audio.
 
 --frame N FILE.bmp draws frame N at 640×480 and exits. The option can
 be repeated. With no DISPLAY, stunt-film asks SDL for its offscreen
