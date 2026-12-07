@@ -18,10 +18,10 @@ is positive, and X is flipped with it so the mesh stays right-handed
 and sign text reads left to right. Colors come from the 240-color
 sprite table. Opcode 56 billboards from FASTSPR.RES are textured
 squares at the default flight zoom; the frame is the first of the
-rotation table. Opcode 30 is a flat disc: the first slot is the
-center, the word after it is the radius, and the second slot is a
-point on the axis. With --convert, a resource the walk does not fully
-decode is reported on stderr.
+rotation table. Opcode 28 is a view-plane disc. Opcode 30 is a flat
+disc around a center slot. Opcode 80 is a colored point. With
+--convert, a resource the walk does not fully decode is reported
+on stderr.
 """
 
 import argparse
@@ -628,13 +628,14 @@ def _disc_polygon(center, axis, radius: int, steps: int = 32):
     return tuple(points)
 
 
-def model_polygons(data: bytes) -> tuple[list, list, list]:
+def model_polygons(data: bytes) -> tuple[list, list, list, list]:
     """Run a 3D object program.
 
-    Returns (polygons, sprites, gaps). A polygon is (color, vertices).
-    A sprite is (FASTSPR member, x, y, z, side). gaps names opcodes and
-    generators the walk did not fully decode. An empty polygon list
-    means the resource is not a mesh, or it drew nothing.
+    Returns (polygons, sprites, points, gaps). A polygon is
+    (color, vertices). A sprite is (FASTSPR member, x, y, z, side).
+    A point is (color, (x, y, z)). gaps names opcodes and generators
+    the walk did not fully decode. An empty polygon list means the
+    resource is not a mesh, or it drew nothing.
     Facing tests are exclusive. Each side starts from the slots at the
     test and stops where the sides meet, so the rest of the program
     runs once. The depth test (opcode 88) keeps the near, detailed side.
@@ -645,14 +646,16 @@ def model_polygons(data: bytes) -> tuple[list, list, list]:
     object. The later vector ops then stay inside 16 bits.
     """
     if len(data) < 16 or struct.unpack_from("<H", data, 0)[0] != 0x000C:
-        return [], [], []
+        return [], [], [], []
     polygons = []
+    points = []
     sprites = []
     gaps = []
     steps = [0]
 
     def run(ip: int, bx: int, dx: int, bp: int, tx: int, ty: int, tz: int,
-            saved: tuple, slots: dict, seen: set, color: list) -> tuple:
+            saved: tuple, slots: dict, seen: set, color: list,
+            ink: list) -> tuple:
         def get(slot):
             if slot is None:
                 return (0, 0, 0)
@@ -678,6 +681,23 @@ def model_polygons(data: bytes) -> tuple[list, list, list]:
         def gap(reason: str) -> None:
             if reason not in gaps:
                 gaps.append(reason)
+
+        def object_radius(word: int) -> int:
+            # Default flight zoom stores 0x7FFF in [8070]. A radius word
+            # then projects like a coordinate of this length.
+            return abs(_i16(word)) * 0x7FFF // 65536
+
+        def add_disc(center, axis, radius: int, face: int) -> None:
+            # A zero axis is a disc facing the default camera, in the
+            # file's x/y plane. A zero radius is the point form.
+            if radius < 1:
+                points.append((face & 0xFF, center))
+                return
+            if axis == (0, 0, 0):
+                axis = (0, 0, 1)
+            outline = _disc_polygon(center, axis, radius)
+            if outline is not None and len(set(outline)) >= 3:
+                polygons.append((face & 0xFF, outline))
 
         while steps[0] < 120000:
             state = (ip, bx, dx, bp, tx, ty, tz)
@@ -844,8 +864,17 @@ def model_polygons(data: bytes) -> tuple[list, list, list]:
                     polygons.append((face & 0xFF, tuple(vertices)))
                 continue
             if opcode == 28:
-                gap("opcode 28 disc")
+                # Screen-facing disc: a slot and a radius. The game draws
+                # it in the view plane, which is x/y when the camera
+                # looks along +Z. A zero radius is one pixel.
+                slot = _word(data, ip)
+                radius_word = _word(data, ip + 2)
                 ip += 4
+                if slot is None or radius_word is None:
+                    return abort("opcode 28 truncated")
+                x, y, z = get(slot)
+                add_disc((_i16(x + tx), _i16(y + ty), _i16(z + tz)),
+                         (0, 0, 1), object_radius(radius_word), color[0])
                 continue
             if opcode == 29:
                 # The other ellipse. Two words, then a rasterizer that
@@ -869,12 +898,7 @@ def model_polygons(data: bytes) -> tuple[list, list, list]:
                 ax, ay, az = get(axis_slot)
                 center = (_i16(x + tx), _i16(y + ty), _i16(z + tz))
                 axis = (_i16(ax - x), _i16(ay - y), _i16(az - z))
-                radius = abs(_i16(radius_word)) * 0x7FFF // 65536
-                outline = _disc_polygon(center, axis, radius)
-                if outline is None:
-                    gap("opcode 30 degenerate disc")
-                elif len(set(outline)) >= 3:
-                    polygons.append((color[0] & 0xFF, outline))
+                add_disc(center, axis, object_radius(radius_word), color[0])
                 continue
             if opcode == 33:
                 shade = _word(data, ip)
@@ -940,7 +964,7 @@ def model_polygons(data: bytes) -> tuple[list, list, list]:
                     return abort("truncated program")
                 tx, ty, tz, saved = run(
                     ip + _i16(disp), bx, dx, bp, tx, ty, tz, saved, slots,
-                    seen, color)
+                    seen, color, ink)
                 ip += 2
                 continue
             if opcode in (42, 43, 84, 85, 88):
@@ -959,9 +983,9 @@ def model_polygons(data: bytes) -> tuple[list, list, list]:
                 # common tail runs once; give each side the slots from here.
                 snap = dict(slots)
                 run(taken, bx, dx, bp, tx, ty, tz, saved, dict(snap),
-                    seen, [color[0]])
+                    seen, [color[0]], [ink[0]])
                 run(other, bx, dx, bp, tx, ty, tz, saved, snap,
-                    seen, [color[0]])
+                    seen, [color[0]], [ink[0]])
                 return (tx, ty, tz, saved)
             if opcode == 44:
                 first = _word(data, ip)
@@ -970,13 +994,30 @@ def model_polygons(data: bytes) -> tuple[list, list, list]:
                     return abort("truncated program")
                 tx, ty, tz, saved = run(
                     ip + _i16(first), bx, dx, bp, tx, ty, tz, saved, slots,
-                    seen, color)
+                    seen, color, ink)
                 tx, ty, tz, saved = run(
                     ip + 2 + _i16(second), bx, dx, bp, tx, ty, tz, saved,
-                    slots, seen, color)
+                    slots, seen, color, ink)
                 ip += 6
                 continue
-            if opcode in (20, 18, 19, 21, 23):
+            if opcode == 20:
+                # Point color, stored at [41ea]. Opcode 80 reads it.
+                shade = _word(data, ip)
+                if shade is None:
+                    return abort("truncated program")
+                ink[0] = shade & 0xFF
+                ip += 2
+                continue
+            if opcode == 80:
+                slot = _word(data, ip)
+                ip += 2
+                if slot is None:
+                    return abort("opcode 80 truncated")
+                x, y, z = get(slot)
+                points.append((ink[0] & 0xFF,
+                               (_i16(x + tx), _i16(y + ty), _i16(z + tz))))
+                continue
+            if opcode in (18, 19, 21, 23):
                 ip += 2
                 continue
             if opcode in (12, 24, 25):
@@ -984,7 +1025,7 @@ def model_polygons(data: bytes) -> tuple[list, list, list]:
             return abort(f"opcode {opcode}")
         return abort("step limit")
 
-    run(0x0A, 0, 0, 0, 0, 0, 0, (), {}, set(), [0])
+    run(0x0A, 0, 0, 0, 0, 0, 0, (), {}, set(), [0], [0])
     unique = []
     have = set()
     for polygon in polygons:
@@ -999,7 +1040,14 @@ def model_polygons(data: bytes) -> tuple[list, list, list]:
             continue
         seen_sprites.add(sprite)
         unique_sprites.append(sprite)
-    return unique, unique_sprites, gaps
+    unique_points = []
+    seen_points = set()
+    for point in points:
+        if point in seen_points:
+            continue
+        seen_points.add(point)
+        unique_points.append(point)
+    return unique, unique_sprites, unique_points, gaps
 
 
 def _gltf_point(x: int, y: int, z: int) -> tuple[float, float, float]:
@@ -1011,7 +1059,8 @@ def _gltf_point(x: int, y: int, z: int) -> tuple[float, float, float]:
 
 def write_glb(path: Path, polygons: list[tuple[int, tuple]],
               colors240: list[tuple[int, int, int]] | None = None,
-              images: list | None = None) -> bool:
+              images: list | None = None,
+              points: list | None = None) -> bool:
     """Write one glTF mesh. File X and Y are negated; +Y in the file is down.
 
     images entries are (png, (x, y, z), side) for a square billboard in
@@ -1019,6 +1068,7 @@ def write_glb(path: Path, polygons: list[tuple[int, tuple]],
     transparent.
     """
     images = images or []
+    points = points or []
     positions = []
     colors = []
     indices = []
@@ -1051,7 +1101,17 @@ def write_glb(path: Path, polygons: list[tuple[int, tuple]],
             sprite_pos.extend(_gltf_point(*corner))
         sprite_uv.extend((0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0))
         sprite_idx.extend((base, base + 1, base + 2, base, base + 2, base + 3))
-    if (not indices and not sprite_idx) or len(indices) + len(sprite_idx) > 65535:
+    point_pos = []
+    point_col = []
+    for color, (x, y, z) in points:
+        if colors240 is not None and color < len(colors240):
+            red, green, blue = (channel / 255 for channel in colors240[color])
+        else:
+            red = green = blue = 0.6
+        point_pos.extend(_gltf_point(x, y, z))
+        point_col.extend((red, green, blue))
+    if ((not indices and not sprite_idx and not point_pos)
+            or len(indices) + len(sprite_idx) > 65535):
         return False
 
     def pad(blob: bytes) -> bytes:
@@ -1093,6 +1153,29 @@ def write_glb(path: Path, polygons: list[tuple[int, tuple]],
             "attributes": {"POSITION": 0, "COLOR_0": 1},
             "indices": 2,
             "mode": 4,
+        })
+    if point_pos:
+        pos = struct.pack(f"<{len(point_pos)}f", *point_pos)
+        col = struct.pack(f"<{len(point_col)}f", *point_col)
+        pos_view = add_view(pos, 34962)
+        col_view = add_view(col, 34962)
+        pos_acc = len(accessors)
+        accessors.append({
+            "bufferView": pos_view, "componentType": 5126,
+            "count": len(point_pos) // 3, "type": "VEC3",
+            "min": [min(point_pos[0::3]), min(point_pos[1::3]),
+                    min(point_pos[2::3])],
+            "max": [max(point_pos[0::3]), max(point_pos[1::3]),
+                    max(point_pos[2::3])],
+        })
+        col_acc = len(accessors)
+        accessors.append({
+            "bufferView": col_view, "componentType": 5126,
+            "count": len(point_col) // 3, "type": "VEC3",
+        })
+        primitives.append({
+            "attributes": {"POSITION": pos_acc, "COLOR_0": col_acc},
+            "mode": 0,
         })
     textures = []
     gltf_images = []
@@ -1218,7 +1301,7 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
     (out_dir / f"{stem}.bin").write_bytes(data)
     understood = False
     if suffix == ".res" and len(data) >= 2 and data[:2] == b"\x0c\x00":
-        polygons, sprites, gaps = model_polygons(data)
+        polygons, sprites, points, gaps = model_polygons(data)
         images = []
         for member, point_x, point_y, point_z, side in sprites:
             image = None
@@ -1229,11 +1312,13 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
                     gaps.append(f"FASTSPR member {member}")
                 continue
             images.append((image, (point_x, point_y, point_z), side))
-        if (polygons or images) and write_glb(
-                out_dir / f"{stem}.glb", polygons, colors240, images):
+        if (polygons or images or points) and write_glb(
+                out_dir / f"{stem}.glb", polygons, colors240, images, points):
             note = f"{stem}.glb: {len(polygons)} polygons"
             if images:
                 note += f", {len(images)} sprites"
+            if points:
+                note += f", {len(points)} points"
             notes.append(note)
         if gaps:
             report_gap(label or stem, "; ".join(gaps))
@@ -1415,7 +1500,7 @@ def main() -> None:
              "so glTF is Y-up and text is not mirrored. Colors come from the",
              "240-color sprite table. Opcode 56 billboards are FASTSPR frames",
              "on a square at the default flight zoom; color 0 is transparent.",
-             "Opcode 30 discs are polygon ellipses around the center slot.",
+             "Opcode 28 and 30 discs are polygon ellipses. Opcode 80 is a point.",
              "A resource that is not fully decoded prints a warning.",
              ""]
     if notes:
