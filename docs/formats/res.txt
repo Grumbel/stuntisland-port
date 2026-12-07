@@ -7,7 +7,7 @@ enumerates RES\*.RES. This archive contains:
 File           Id      Resources  Contents
 ACTORS.RES     0x443B  67         3D actors
 ANIMS.RES      0x0681  5          animation scripts
-DIALOG.RES     0x6FBF  110        speech samples (same PCM layout as .SMP)
+DIALOG.RES     0x6FBF  110        speech (0x02 nibble codec, smp.txt)
 FASTSPR.RES    0x581F  87         sprite bitmaps and placement data
 GAME.RES       0x1101  16         small game data records
 LETTERS.RES    0xB43C  179        3D glyphs

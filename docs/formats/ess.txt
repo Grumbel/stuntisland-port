@@ -9,8 +9,8 @@ as XMIDI.
 Cue names match the other music banks: "Music #1", "action1", "bump1",
 "chase1", "country", and so on.
 
-Each resource is unsigned 8-bit PCM at 11025 Hz. It begins with
-01 01 00 00, a little-endian length at offset 5, and 0x0F at offset 9.
-The samples start at offset 10. Sizes in this archive run from about
-17 KB to about 100 KB. The length is close to the sample count and is
-not exact for every cue. The same header appears on some .SMP cues.
+Each resource begins with 01 01 00 00, a little-endian length, and
+0x0F. Sizes run from about 17 KB to about 100 KB. This is the same
+command stream as a 0x01 .SMP cue (smp.txt), not the 0x02 nibble codec
+and not raw PCM. The length is close to the remaining byte count and
+is not exact for every cue.

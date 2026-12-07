@@ -397,10 +397,83 @@ def convert_scenes(data: bytes) -> str:
     return "\n".join(lines) + "\n"
 
 
-# The manual's editable sounds are 11 kHz 8-bit mono, and the shipped
-# effects are the same unsigned PCM. The Sound Blaster time constant for
-# that rate is not stored in the resource.
+# The manual's editable sounds are 11 kHz 8-bit mono. The player keeps
+# that rate. A 0x02 cue is not raw samples: STUNT.EXE decodes it with
+# the nibble codec at image 0x2ac61 (two samples per byte, plus escapes).
+# These 16 rows are the signed deltas at CS:0x166. Nibble 0 is an escape,
+# not a delta. The predictor starts at 0x80, which is unsigned silence.
+DELTA_ROWS = (
+    (0, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7),
+    (0, -10, -8, -6, -5, -3, -2, -1, 0, 1, 2, 3, 5, 6, 8, 10),
+    (0, -16, -13, -10, -8, -6, -4, -2, 0, 2, 4, 6, 8, 10, 13, 16),
+    (0, -22, -18, -14, -11, -8, -5, -2, 0, 2, 5, 8, 11, 14, 18, 22),
+    (0, -29, -24, -19, -14, -10, -6, -3, 0, 3, 6, 10, 14, 19, 24, 29),
+    (0, -36, -29, -23, -17, -12, -8, -4, 0, 4, 8, 12, 17, 23, 29, 36),
+    (0, -43, -35, -28, -21, -15, -9, -4, 0, 4, 9, 15, 21, 28, 35, 43),
+    (0, -51, -41, -33, -25, -18, -11, -5, 0, 5, 11, 17, 24, 32, 41, 50),
+    (0, -59, -48, -38, -29, -20, -13, -6, 0, 6, 13, 20, 28, 37, 47, 58),
+    (0, -67, -54, -43, -33, -23, -15, -7, 0, 7, 15, 23, 33, 43, 54, 67),
+    (0, -76, -62, -49, -37, -26, -17, -8, 0, 8, 17, 26, 37, 49, 62, 76),
+    (0, -86, -70, -55, -42, -30, -19, -9, 0, 9, 19, 29, 41, 54, 69, 85),
+    (0, -95, -77, -61, -46, -33, -21, -10, 0, 10, 21, 33, 46, 61, 77, 95),
+    (0, -106, -86, -68, -52, -37, -23, -11, 0, 11, 23, 36, 51, 67, 85, 105),
+    (0, -117, -95, -75, -57, -40, -26, -12, 0, 12, 25, 40, 56, 74, 94, 116),
+    (0, -128, -104, -82, -62, -44, -28, -13, 0, 13, 28, 44, 62, 81, 103, 127),
+)
 SAMPLE_RATE = 11025
+
+
+def decode_adpcm(data: bytes) -> bytes:
+    """Decode one 0x02 cue the way the Sound Blaster filler does.
+
+    A byte with two nonzero nibbles is two deltas. A high nibble of 0
+    selects a delta row (the low nibble) and emits nothing. A low nibble
+    of 0 emits the high nibble, then takes the next byte as a new row in
+    its high nibble and a delta in its low nibble. A 0x00 byte followed
+    by a byte whose high nibble is also 0 ends the cue.
+    """
+    row = 0
+    predictor = 0x80
+    pos = 0
+    samples = bytearray()
+
+    def emit(nibble: int) -> None:
+        nonlocal predictor
+        predictor = (predictor + DELTA_ROWS[row][nibble]) & 0xFF
+        samples.append(predictor)
+
+    while pos < len(data):
+        byte = data[pos]
+        pos += 1
+        if byte >> 4 == 0:
+            low = byte & 0x0F
+            if low == 0:
+                if pos >= len(data):
+                    break
+                nxt = data[pos]
+                pos += 1
+                if nxt & 0xF0 == 0:
+                    break
+                pos -= 1
+                row = 0
+            else:
+                row = low
+            continue
+        emit(byte >> 4)
+        pending = byte
+        while True:
+            low = pending & 0x0F
+            if low != 0:
+                emit(low)
+                break
+            if pos >= len(data):
+                return bytes(samples)
+            pending = data[pos]
+            pos += 1
+            if pending == 0:
+                return bytes(samples)
+            row = pending >> 4
+    return bytes(samples)
 
 
 def write_wav(path: Path, samples: bytes, rate: int) -> None:
@@ -412,21 +485,18 @@ def write_wav(path: Path, samples: bytes, rate: int) -> None:
 
 
 def pcm_samples(data: bytes, suffix: str, archive: str) -> bytes | None:
-    """Return unsigned 8-bit samples, or None when this is not a cue.
+    """Return unsigned 8-bit samples, or None when this is not raw or 0x02 audio.
 
-    A 0x02 resource is a one-byte parameter plus samples. A 0x01 0x01
-    resource is a 10-byte header (a length at offset 5 and 0x0F at
-    offset 9) plus samples. Engine loops in a .SMP bank start with
-    0x00 and then samples.
-    A one-byte resource is an empty slot.
+    A 0x02 resource is a one-byte parameter plus the nibble stream
+    decode_adpcm reads. Engine loops in a .SMP bank start with 0x00 and
+    then raw samples. A 0x01 resource is a different bitstream and is
+    left as the .bin. A one-byte resource is an empty slot.
     """
-    audio = suffix in {".smp", ".ess"} or archive.upper() == "DIALOG"
+    audio = suffix == ".smp" or archive.upper() == "DIALOG"
     if not audio or len(data) <= 1:
         return None
     if data[0] == 2 and len(data) > 2:
-        return data[2:]
-    if (len(data) > 10 and data[:4] == b"\x01\x01\x00\x00" and data[9] == 0x0F):
-        return data[10:]
+        return decode_adpcm(data[2:])
     if suffix == ".smp" and data[0] == 0 and len(data) > 32:
         return data[1:]
     return None

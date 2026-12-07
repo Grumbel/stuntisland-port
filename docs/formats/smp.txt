@@ -9,23 +9,30 @@ RES\COMMNSND.SMP id 0x21C3   32 resources    "Common Sounds"
 
 Names are the cue names in the name table ("Explosion", engine loops,
 and the spoken lines whose text is also in COMMNSND.ZCR). A resource
-of length 1 is a placeholder. Longer resources are unsigned 8-bit PCM
-at 11025 Hz, the rate the manual gives for editable sounds. The center
-sample is 0x80. A leading run of 0x88 is the usual quiet pad, not a
-separate header.
+of length 1 is a placeholder. Playback is unsigned 8-bit mono at
+11025 Hz, the rate the manual gives for editable sounds. The center
+sample is 0x80.
 
-The first byte selects the header:
+The first byte selects the encoding:
 
-- 0x02, then one parameter byte, then samples. The parameter is a small
-  integer (often 0 or 1). It is not a sample and not a Sound Blaster
-  time constant.
-- 0x01 0x01 0x00 0x00, then a little-endian length at offset 5, then
-  0x0F at offset 9, then samples. The length is near the sample count
-  but is not always exact. The same header is used by .ESS.
-- 0x00, then samples. The common-sound engine loops use this.
+- 0x00, then raw samples. The common-sound engine loops use this.
+- 0x02, then one parameter byte, then a nibble stream. The parameter's
+  bits 2 and 3 pick one of four playback curves in the sound driver.
+  They do not change the decoded samples. Each byte usually holds two
+  deltas. The driver adds the delta to a predictor that starts at 0x80
+  and writes that byte. The 16 delta rows live in STUNT.EXE at CS:0x166.
+  A high nibble of 0 selects a new row (its low nibble is the row, and
+  the byte emits no sample). A low nibble of 0 emits the high nibble,
+  then reads the next byte as a row in the high nibble and a delta in
+  the low nibble. Nibble 8 is a zero step on every row, so 0x88 is
+  silence once a row is selected. A 0x00 byte whose following byte also
+  has a high nibble of 0 ends the cue.
+- 0x01 0x01 0x00 0x00, then a little-endian length, then 0x0F, then a
+  command stream rather than this nibble codec. The same header is
+  used by .ESS. It is not raw PCM.
+- 0x04, then bytes the PC-speaker player reads as pitches. Not PCM.
 
-DIALOG.RES uses the same 02 01 header and is speech rather than an
-effect bank. See res.txt.
+DIALOG.RES speech uses the 0x02 nibble stream. See res.txt.
 
 The manual's .VOC files are a different format the player can supply.
 See voc.txt. The shipped effects are .SMP, not .VOC.
