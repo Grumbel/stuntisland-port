@@ -62,7 +62,9 @@ stunt-extract walks this program. Facing tests keep both sides, each
 with the slots from the test, and stop where the two sides meet so
 the rest of the program runs once. The depth test keeps the near side. The mesh
 is written as glTF (.glb). The file's Y grows downward, as on the
-VGA, so the exporter negates Y for glTF's Y-up space. Face colors
+VGA, so the exporter negates Y for glTF's Y-up space. It also negates
+X. A single flip would mirror the mesh, and sign text would read
+backwards. Face colors
 come from the 240-color table in SPRITES.RES. Discs, ellipses, and
 those live objects are omitted. Resources that begin with 0x0022 are
 not this program.

@@ -13,8 +13,10 @@ pilot font becomes a PNG sheet, Creative Voice files become WAV, XMIDI
 members are saved without the leading type byte, and .SET scenes,
 pilots, configuration, film headers, and contest briefings become
 text. Sample banks and dialogue become 6944 Hz WAV. 3D objects
-whose bytecode decodes become glTF meshes, with Y flipped so that up
-is positive and with colors from the 240-color sprite table. Discs,
+whose bytecode decodes become glTF meshes. Y is flipped so that up
+is positive, and X is flipped with it so the mesh stays right-handed
+and sign text reads left to right. Colors come from the 240-color
+sprite table. Discs,
 ellipses, and sub-objects that the game pulls from the live scene
 are left out.
 """
@@ -880,7 +882,7 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
 
 def write_glb(path: Path, polygons: list[tuple[int, tuple]],
               colors240: list[tuple[int, int, int]] | None = None) -> bool:
-    """Write one glTF mesh. Object +Y becomes glTF up."""
+    """Write one glTF mesh. File X and Y are negated; +Y in the file is down."""
     positions = []
     colors = []
     indices = []
@@ -891,8 +893,10 @@ def write_glb(path: Path, polygons: list[tuple[int, tuple]],
         else:
             red = green = blue = 0.6
         for x, y, z in vertices:
-            # The file's +Y is down, matching VGA. glTF is Y-up.
-            positions.extend((float(x), float(-y), float(z)))
+            # File +Y is down, matching VGA, and glTF is Y-up.
+            # Negate X as well: one flip would mirror the mesh, so sign
+            # text would read backwards.
+            positions.extend((float(-x), float(-y), float(z)))
             colors.extend((red, green, blue))
         for index in range(1, len(vertices) - 1):
             indices.extend((base, base + index, base + index + 1))
@@ -1101,8 +1105,9 @@ def main() -> None:
              "With --convert, ILBM images and raw width/height sprites are PNG",
              "(raw sprites use the 16-color or 240-color palette stored with them).",
              "Sample WAVs are unsigned 8-bit mono at 6944 Hz.",
-             "3D objects that decode become .glb meshes. File Y grows downward,",
-             "so the mesh negates Y. Colors come from the 240-color sprite table.",
+             "3D objects that decode become .glb meshes. The mesh negates X and Y",
+             "so glTF is Y-up and text is not mirrored. Colors come from the",
+             "240-color sprite table.",
              ""]
     if notes:
         lines.append("conversions:")
