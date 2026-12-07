@@ -28,9 +28,34 @@ VEHICLES.RES   0x7441  115        3D ground vehicles
 
 Aircraft, scenery, vehicles, letters, actors, markers, and structures
 are the same object family. A resource usually begins with the word
-0x000C. The rest is the mesh and its display name. Prop names shown in
-the set editor come from these resources. The polygon layout is not
-decoded here.
+0x000C. PLANES.RES is half that and half resources that begin with
+0x0022. Prop names shown in the set editor come from the archive name
+table, which does not line up one resource per name.
+
+The body is threaded bytecode, not a vertex array. The interpreter
+in segment 1f59 (entry 0ec0; see docs/REVERSE_ENGINEERING.md) fetches
+a word and calls it. In the file that word is opcode × 9, the stub
+address. The stub rewrites itself to the handler on first execution.
+There are 108 opcodes.
+
+Vertex slots are 12-byte records (int16 x, y, z). The slot numbers in
+the program are byte offsets of those records. Opcodes 0–10 do vector
+arithmetic on an accumulator and on slots. Opcode 13 is a list of
+object-space points: a count, a destination slot, then that many int16
+triples, which the game rotates by the object matrix. Opcodes 26 and
+27 draw a flat polygon: a count, then that many slot words. Opcodes
+40 and 78 are the shaded form of that list, followed by one word whose
+low nibble is how many further words to skip. Opcode 45 returns,
+46 is a relative jump, and 47 is a relative call. Other opcodes test
+facing and distance and branch.
+
+A walk of those opcodes recovers a coherent mesh from PLANES.RES
+resource 0 (78 polygons). The same walk does not recover the other
+planes, glyphs, actors, vehicles, or scenery: their programs start
+with opcodes whose operands are not fully known, and without those
+the vertex slots stay empty. stunt-extract therefore leaves every 3D
+resource as the original bytes. A glTF export needs the rest of the
+interpreter, including the real program entry.
 
 ANIMS.RES is five binary scripts rather than meshes. Each script is a
 sequence of 8-byte steps (a word opcode, a word, and a dword). That
