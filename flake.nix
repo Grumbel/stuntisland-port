@@ -100,8 +100,14 @@ HELP
           };
           frame-viewer = mkNative "stunt-frame-viewer" "frame-viewer.c video.c"
             [ pkgs.sdl3 ] "sdl3";
-          film-player = mkNative "stunt-film" "film-player.c mesh.c"
-            [ pkgs.sdl3 pkgs.libglvnd ] "sdl3 glesv2";
+          film-player = (mkNative "stunt-film" "film-player.c mesh.c"
+            [ pkgs.sdl3 pkgs.libglvnd ] "sdl3 glesv2").overrideAttrs (old: {
+              nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.makeWrapper ];
+              postInstall = ''
+                wrapProgram "$out/bin/stunt-film" \
+                  --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.innoextract pkgs.coreutils ]}
+              '';
+            });
           stunt-sdl3 = (mkNative "stunt-sdl3" "startup-probe.c mz.c dos.c video.c sound.c midi.c controls.c render.c signature.c hires.c report.c scene.c wide.c"
             [ pkgs.sdl3 pkgs.unicorn pkgs.fluidsynth ] "sdl3 unicorn fluidsynth").overrideAttrs (old: {
               nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.makeWrapper ];

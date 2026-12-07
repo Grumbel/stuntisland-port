@@ -1,4 +1,5 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
+#define _POSIX_C_SOURCE 200809L
 
 /* Play a Stunt Island .FLM or .TKE. The file is a list of timed poses,
  * documented in docs/formats/film.txt. This draws one wedge per object
@@ -12,11 +13,18 @@
 
 #include <GLES2/gl2.h>
 
+#include <errno.h>
 #include <math.h>
+#include <spawn.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
 
 #define MAX_SLOTS 64
 #define TICK_HZ 18.2
@@ -644,8 +652,154 @@ static int push_text(float *verts, int n, int cap, float x, float y, const char 
     return n;
 }
 
-static void load_meshes(const char *film_path)
+static int mkdir_parents(char *path)
 {
+    for (char *slash = path + 1; *slash; slash++) {
+        if (*slash != '/')
+            continue;
+        *slash = '\0';
+        if (mkdir(path, 0755) && errno != EEXIST)
+            return -1;
+        *slash = '/';
+    }
+    if (mkdir(path, 0755) && errno != EEXIST)
+        return -1;
+    return 0;
+}
+
+static int run_command(char *const argv[])
+{
+    pid_t pid;
+    int error = posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ);
+    if (error) {
+        errno = error;
+        return -1;
+    }
+    int status;
+    if (waitpid(pid, &status, 0) < 0)
+        return -1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        return -1;
+    return 0;
+}
+
+static bool is_inno_setup(const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return false;
+    char buf[512 * 1024];
+    size_t n = fread(buf, 1, sizeof buf, file);
+    fclose(file);
+    const char mark[] = "Inno Setup";
+    if (n < sizeof mark - 1)
+        return false;
+    for (size_t i = 0; i <= n - (sizeof mark - 1); i++) {
+        if (memcmp(buf + i, mark, sizeof mark - 1) == 0)
+            return true;
+    }
+    return false;
+}
+
+/* Unpack the GOG installer the same way stunt-sdl3 does, and return
+ * the app directory. The caller frees it. */
+static char *extract_gog_app(const char *installer)
+{
+    struct stat info;
+    if (stat(installer, &info)) {
+        fprintf(stderr, "stunt-film: could not stat '%s': %s\n", installer, strerror(errno));
+        return NULL;
+    }
+    const char *cache_home = getenv("XDG_CACHE_HOME");
+    char cache[1024];
+    if (cache_home && cache_home[0] == '/')
+        snprintf(cache, sizeof cache, "%s/stunt-island/gog-%lld-%lld",
+                 cache_home, (long long)info.st_size, (long long)info.st_mtime);
+    else {
+        const char *home = getenv("HOME");
+        if (!home || home[0] != '/') {
+            fprintf(stderr, "stunt-film: HOME is unset; cannot cache the GOG installer\n");
+            return NULL;
+        }
+        snprintf(cache, sizeof cache, "%s/.cache/stunt-island/gog-%lld-%lld",
+                 home, (long long)info.st_size, (long long)info.st_mtime);
+    }
+    char app[1100];
+    snprintf(app, sizeof app, "%s/app", cache);
+    char exe[1200];
+    snprintf(exe, sizeof exe, "%s/STUNT.EXE", app);
+    if (access(exe, R_OK) == 0)
+        return strdup(app);
+
+    char *rm[] = {"rm", "-rf", cache, NULL};
+    if (run_command(rm)) {
+        fprintf(stderr, "stunt-film: could not clear '%s': %s\n", cache, strerror(errno));
+        return NULL;
+    }
+    if (mkdir_parents(cache)) {
+        fprintf(stderr, "stunt-film: could not create '%s': %s\n", cache, strerror(errno));
+        return NULL;
+    }
+    fprintf(stderr, "stunt-film: extracting '%s' with innoextract\n", installer);
+    char *extract[] = {
+        "innoextract", "-e", "-s", "-m", "-d", cache, "-I", "app", (char *)installer, NULL
+    };
+    if (run_command(extract) || access(exe, R_OK)) {
+        fprintf(stderr, "stunt-film: innoextract failed on '%s'\n", installer);
+        return NULL;
+    }
+    return strdup(app);
+}
+
+static int res_has_planes(const char *dir)
+{
+    char probe[1200];
+    snprintf(probe, sizeof probe, "%s/PLANES.RES", dir);
+    return access(probe, R_OK) == 0;
+}
+
+/* game is a directory or a GOG installer. *res_dir receives the RES
+ * directory. Returns 0, or 1 on error. */
+static int resolve_game(const char *game, char **res_dir)
+{
+    *res_dir = NULL;
+    struct stat info;
+    if (stat(game, &info)) {
+        fprintf(stderr, "stunt-film: could not stat '%s': %s\n", game, strerror(errno));
+        return 1;
+    }
+    char root[1100];
+    char *extracted = NULL;
+    if (S_ISDIR(info.st_mode)) {
+        snprintf(root, sizeof root, "%s", game);
+    } else if (is_inno_setup(game)) {
+        extracted = extract_gog_app(game);
+        if (!extracted)
+            return 1;
+        snprintf(root, sizeof root, "%s", extracted);
+    } else {
+        fprintf(stderr, "stunt-film: '%s' is not a game directory or a GOG installer\n", game);
+        return 1;
+    }
+    char res[1200];
+    snprintf(res, sizeof res, "%s/RES", root);
+    if (!res_has_planes(res) && res_has_planes(root))
+        snprintf(res, sizeof res, "%s", root);
+    free(extracted);
+    if (!res_has_planes(res)) {
+        fprintf(stderr, "stunt-film: no RES/PLANES.RES under '%s'\n", root);
+        return 1;
+    }
+    *res_dir = strdup(res);
+    return *res_dir ? 0 : 1;
+}
+
+static void load_meshes(const char *film_path, const char *res_dir)
+{
+    if (res_dir) {
+        mesh_load(res_dir);
+        return;
+    }
     char dir[1024];
     const char *slash = strrchr(film_path, '/');
     if (slash && (size_t)(slash - film_path) < sizeof dir) {
@@ -656,11 +810,8 @@ static void load_meshes(const char *film_path)
     }
     for (int up = 0; up < 5; up++) {
         char probe[1200];
-        snprintf(probe, sizeof probe, "%s/RES/PLANES.RES", dir);
-        FILE *file = fopen(probe, "rb");
-        if (file) {
-            fclose(file);
-            snprintf(probe, sizeof probe, "%s/RES", dir);
+        snprintf(probe, sizeof probe, "%s/RES", dir);
+        if (res_has_planes(probe)) {
             mesh_load(probe);
             return;
         }
@@ -995,28 +1146,78 @@ static int play(Film *film)
     return 0;
 }
 
+static void print_help(void)
+{
+    puts("Play a Stunt Island .FLM or .TKE with SDL3 and OpenGL ES 2.\n"
+         "\n"
+         "Usage: stunt-film [OPTIONS] FILM [GAME]\n"
+         "\n"
+         "  FILM          A .FLM film or a .TKE take.\n"
+         "  GAME          Game directory, or the GOG setup_stunt_island_*.exe\n"
+         "                installer. The installer is unpacked with innoextract\n"
+         "                into the XDG cache, the same cache stunt-sdl3 uses.\n"
+         "                Shapes are read from RES. Without GAME, RES is sought\n"
+         "                above the film.\n"
+         "\n"
+         "Options:\n"
+         "  -h, --help    Show this help and exit.\n"
+         "  --dump        Print packets, objects, and camera cuts, then exit.\n"
+         "  --game GAME   Same as the GAME argument.\n"
+         "  --            Treat all remaining arguments as paths.\n"
+         "\n"
+         "Space pauses. Left and Right seek. C toggles the film camera.\n"
+         "Tab follows the next object. Click the timeline to seek.");
+}
+
 int main(int argc, char **argv)
 {
     const char *path = NULL;
+    const char *game = NULL;
     int dump = 0;
+    bool options = true;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--dump") == 0)
-            dump = 1;
-        else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-            printf("Usage: stunt-film [--dump] FILM.FLM\n"
-                   "Plays a Stunt Island .FLM or .TKE.\n"
-                   "Space pauses. Left and right seek. C toggles the film camera.\n"
-                   "Tab follows the next object. Click the timeline to seek.\n");
+        const char *argument = argv[i];
+        if (options && strcmp(argument, "--") == 0) {
+            options = false;
+        } else if (options && (strcmp(argument, "--help") == 0 || strcmp(argument, "-h") == 0)) {
+            print_help();
             return 0;
+        } else if (options && strcmp(argument, "--dump") == 0) {
+            dump = 1;
+        } else if (options && strcmp(argument, "--game") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "stunt-film: --game needs a path. See --help.\n");
+                return 2;
+            }
+            if (game) {
+                fprintf(stderr, "stunt-film: game directory given twice. See --help.\n");
+                return 2;
+            }
+            game = argv[++i];
+        } else if (options && strncmp(argument, "--game=", 7) == 0) {
+            if (game) {
+                fprintf(stderr, "stunt-film: game directory given twice. See --help.\n");
+                return 2;
+            }
+            if (argument[7] == 0) {
+                fprintf(stderr, "stunt-film: --game needs a path. See --help.\n");
+                return 2;
+            }
+            game = argument + 7;
+        } else if (options && argument[0] == '-') {
+            fprintf(stderr, "stunt-film: unknown option '%s'. See --help.\n", argument);
+            return 2;
         } else if (!path) {
-            path = argv[i];
+            path = argument;
+        } else if (!game) {
+            game = argument;
         } else {
-            fprintf(stderr, "unexpected argument %s\n", argv[i]);
+            fprintf(stderr, "stunt-film: unexpected argument '%s'. See --help.\n", argument);
             return 2;
         }
     }
     if (!path) {
-        fprintf(stderr, "Usage: stunt-film [--dump] FILM.FLM\n");
+        fprintf(stderr, "stunt-film: expected a .FLM or .TKE. See --help.\n");
         return 2;
     }
     FILE *file = fopen(path, "rb");
@@ -1050,7 +1251,13 @@ int main(int argc, char **argv)
     free(data);
     load_set_cameras(&film, path);
     mark_film_cameras(&film);
-    load_meshes(path);
+    char *res_dir = NULL;
+    if (game && resolve_game(game, &res_dir)) {
+        free_film(&film);
+        return 1;
+    }
+    load_meshes(path, res_dir);
+    free(res_dir);
     int status = dump ? dump_film(&film, flags) : play(&film);
     free_film(&film);
     return status;
