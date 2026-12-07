@@ -97,7 +97,9 @@ Positions use the same units as a .SET prop. A horizontal dword is
 16.16 fixed point: feet = value / 6553.6 + 100000. Altitude is
 feet = −value / 6553.6, so a negative dword is up. Angles are the
 same 65536-per-turn units as the set editor. Order is roll, pitch,
-yaw, and the game negates yaw when it shows it.
+yaw, and the game negates yaw when it shows it. Stored values are
+signed half-turns. Passing half a turn jumps between just below +0.5
+and just above −0.5. Playback follows the short arc across that edge.
 
 Shape id
 --------

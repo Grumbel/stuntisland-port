@@ -424,6 +424,18 @@ static Shot shot_at(const Film *film, double time)
     return film->shots[lo];
 }
 
+/* Signed turns are [-0.5, 0.5). Past half a turn the value wraps, so
+ * the step that continues the motion is the short arc. */
+static float turn_delta(float from, float to)
+{
+    float d = to - from;
+    if (d > 0.5f)
+        d -= 1.f;
+    if (d < -0.5f)
+        d += 1.f;
+    return d;
+}
+
 static Sample pose_at(const Slot *slot, double time)
 {
     Sample pose = {0};
@@ -450,14 +462,9 @@ static Sample pose_at(const Slot *slot, double time)
         pose.has_pos = 1;
     }
     if (a->has_ang && b->has_ang) {
-        float dy = b->yaw - a->yaw;
-        if (dy > 0.5f)
-            dy -= 1.f;
-        if (dy < -0.5f)
-            dy += 1.f;
-        pose.roll = a->roll + (b->roll - a->roll) * t;
-        pose.pitch = a->pitch + (b->pitch - a->pitch) * t;
-        pose.yaw = a->yaw + dy * t;
+        pose.roll = a->roll + turn_delta(a->roll, b->roll) * t;
+        pose.pitch = a->pitch + turn_delta(a->pitch, b->pitch) * t;
+        pose.yaw = a->yaw + turn_delta(a->yaw, b->yaw) * t;
         pose.has_ang = 1;
     }
     return pose;
