@@ -1108,8 +1108,12 @@ static void draw_sky(const float *view, float fovy, float aspect)
     float ux = view[1], uy = view[5], uz = view[9];
     float fx = -view[2], fy = -view[6], fz = -view[10];
     float focal = 1.f / tanf(fovy * 0.5f);
-    float nx = (focal / aspect) * ry;
-    float ny = focal * uy;
+    /* A level ray through NDC (sx, sy) has camera direction
+     * (sx * aspect / focal, sy / focal, 1), so world Y is zero on
+     * aspect*ry*sx + uy*sy = -focal*fy. The projected up vector is
+     * short by aspect squared and tilts the bands off the island. */
+    float nx = aspect * ry;
+    float ny = uy;
     float nlen = sqrtf(nx * nx + ny * ny);
     if (nlen < 1e-3f) {
         draw_span(0.f, 1.f, -1e8f, 1e8f, fy > 0.f ? 0xE0 : 0xD0);

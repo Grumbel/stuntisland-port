@@ -483,7 +483,11 @@ coordinate: one count is 10 feet.
 `1f59:0a05` draws the sky as up to 16 bands parallel to the horizon.
 It scales `80c2` and `80c8` into `41bc` and `41be`, which are at most
 512. The horizon direction is (`80c8`, −`80c2`), and the normal is
-(`80c2`, `80c8`). `41b8` counts the bands down from 15. For each
+(`80c2`, `80c8`), both in that 320×200 pixel grid. Shown at 4:3, the
+same horizon in NDC has normal (aspect × the right vector's world Y,
+the up vector's world Y). The projected up vector is short by the
+square of the aspect and tilts the bands off the island during a roll.
+`41b8` counts the bands down from 15. For each
 band, `0bc2` steps the vector at `41b0..41b4` by `41b6`, `0x80`, and
 `41ba`, starting at y = `0xf800`. It rotates the vector through
 `06bb`, which multiplies the 3×3 matrix at SI by (AX, BX, CX). The
