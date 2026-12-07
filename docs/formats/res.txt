@@ -83,15 +83,24 @@ angle. stunt-extract uses the first id, angle 0. At the default
 flight zoom the bitmap is a square of side scale × 0x7FFF / 65536,
 centered on the slot, with palette index 0 left transparent.
 
+Opcode 11 kind 4 reads one word, the id of a live scene object, and
+draws that object from the scene rather than from this resource.
+Opcode 53, 82, and 83 each read one word that selects a rotation;
+angle 0 leaves the matrix unchanged. Opcode 54 saves that matrix and
+opcode 55 restores it. Opcode 62 reads a slot, a count, and that many
+pointers to live records; those points are not in the file. Opcode 81
+reads a slot and a radius and draws a square in the view plane,
+centered on the slot. A zero radius is a point.
+
 The walker follows these opcodes: 0–10 (vector math), 11 (kinds 0, 2,
-and 8), 12–21, 23–28, 30, 33, 34, 36–40, 42–50, 56, 77, 78, 80, and
-84, 85, and 88. With --convert, a resource that is not fully decoded
+4, and 8), 12–21, 23–28, 30, 33, 34, 36–40, 42–50, 53–56, 62, 77, 78,
+80–85, and 88. With --convert, a resource that is not fully decoded
 prints a warning. These are decoded far enough to skip, and the
-warning names them: opcode 11 kind 4 (a live scene object), kind 6
-(a sine-table curve), and opcode 29 (an ellipse whose radii come
-from data-segment parameters). Opcodes that stop the walk are not
-decoded: 22, 31, 32, 41, 51–55, 57–76, 79, 81–83, 86, 87, and 89–107.
-Opcode 90 is the other scaled-bitmap call.
+warning names them: opcode 11 kind 6 (a sine-table curve) and opcode
+29 (an ellipse whose radii come from data-segment parameters).
+Opcodes that stop the walk are not decoded: 22, 31, 32, 41, 51, 52,
+57–61, 63–76, 79, 86, 87, and 89–107. Opcode 90 is the other
+scaled-bitmap call.
 Resources that begin with 0x0022 are not this program.
 
 ANIMS.RES is five binary scripts rather than meshes. Each script is a

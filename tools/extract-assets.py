@@ -796,7 +796,8 @@ def model_polygons(data: bytes) -> tuple[list, list, list, list]:
                     put_many(parts[2], ((a, 0, -c), (a, 0, c),
                                         (-a, 0, c), (-a, 0, -c)))
                 elif kind == 4:
-                    gap("opcode 11 kind 4 live object")
+                    # One word names a live scene object. It has no
+                    # vertices in this resource.
                     ip += 2
                 elif kind == 6:
                     # Sine-table curve. It consumes no words after the kind.
@@ -1007,6 +1008,46 @@ def model_polygons(data: bytes) -> tuple[list, list, list, list]:
                     return abort("truncated program")
                 ink[0] = shade & 0xFF
                 ip += 2
+                continue
+            if opcode == 62:
+                # Slot, count, then one live-data pointer per count.
+                # The points are filled when the scene runs.
+                count = _word(data, ip + 2)
+                if (count is None or count > 64
+                        or ip + 4 + 2 * count > len(data)):
+                    return abort("opcode 62 truncated")
+                ip += 4 + 2 * count
+                continue
+            if opcode in (53, 82, 83):
+                # One word selects a rotation. Angle 0 leaves the
+                # object matrix as it is, which is this export.
+                if _word(data, ip) is None:
+                    return abort("truncated program")
+                ip += 2
+                continue
+            if opcode in (54, 55):
+                # 54 saves the object matrix and 55 restores it.
+                continue
+            if opcode == 81:
+                # Slot and radius. A square in the view plane, centered
+                # on the slot, half a side long. A zero radius is a point.
+                slot = _word(data, ip)
+                radius_word = _word(data, ip + 2)
+                ip += 4
+                if slot is None or radius_word is None:
+                    return abort("opcode 81 truncated")
+                x, y, z = get(slot)
+                x, y, z = _i16(x + tx), _i16(y + ty), _i16(z + tz)
+                radius = object_radius(radius_word)
+                if radius < 1:
+                    points.append((color[0] & 0xFF, (x, y, z)))
+                else:
+                    polygons.append((color[0] & 0xFF, (
+                        (x - radius, y - radius, z),
+                        (x + radius, y - radius, z),
+                        (x + radius, y + radius, z),
+                        (x - radius, y + radius, z),
+                    )))
                 continue
             if opcode == 80:
                 slot = _word(data, ip)
@@ -1500,7 +1541,9 @@ def main() -> None:
              "so glTF is Y-up and text is not mirrored. Colors come from the",
              "240-color sprite table. Opcode 56 billboards are FASTSPR frames",
              "on a square at the default flight zoom; color 0 is transparent.",
-             "Opcode 28 and 30 discs are polygon ellipses. Opcode 80 is a point.",
+             "Opcode 28 and 30 discs are polygon ellipses. Opcode 81 is a",
+             "view-plane square. Opcode 80 is a point. Live scene references",
+             "add no vertices.",
              "A resource that is not fully decoded prints a warning.",
              ""]
     if notes:
