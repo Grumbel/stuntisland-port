@@ -1477,6 +1477,160 @@ static void draw_sky(const float *view, float fovy, float aspect)
     draw_span(nx, ny, -1e8f, line_t[nlines - 1], ground);
 }
 
+/* Cruise is 200 ft/s. Shift and the left shoulder multiply it.
+ * Mouse and the right stick look. Arrows, the left stick, and the
+ * d-pad move along the view and strafe. Yaw 0 pitch 0 looks along +Z. */
+#define FREE_SPEED 200.f
+#define FREE_FAST 8.f
+#define FREE_MOUSE 0.0022f
+#define FREE_STICK 2.2f
+#define FREE_PITCH_MAX 1.553343f
+
+typedef struct {
+    int on;
+    int ready;
+    int eat_mouse;
+    float x, y, z;
+    float yaw, pitch;
+    int zoom;
+    float mouse_dx, mouse_dy;
+} FreeCam;
+
+static void open_gamepad(SDL_Gamepad **pad)
+{
+    if (*pad)
+        return;
+    int count = 0;
+    SDL_JoystickID *devices = SDL_GetGamepads(&count);
+    for (int i = 0; devices && i < count && !*pad; i++)
+        *pad = SDL_OpenGamepad(devices[i]);
+    SDL_free(devices);
+}
+
+static float stick_unit(int raw)
+{
+    const float dead = 8000.f;
+    float v = (float)raw;
+    float span = fabsf(v);
+    if (span <= dead)
+        return 0;
+    float unit = (span - dead) / (32767.f - dead);
+    if (unit > 1.f)
+        unit = 1.f;
+    return v < 0.f ? -unit : unit;
+}
+
+static void free_set(SDL_Window *window, FreeCam *cam, int on)
+{
+    if (cam->on == on)
+        return;
+    cam->on = on;
+    cam->ready = 0;
+    cam->eat_mouse = on ? 2 : 0;
+    cam->mouse_dx = 0;
+    cam->mouse_dy = 0;
+    SDL_SetWindowRelativeMouseMode(window, on);
+}
+
+static void free_forward(float yaw, float pitch, float *fx, float *fy, float *fz)
+{
+    float level = cosf(pitch);
+    *fx = sinf(yaw) * level;
+    *fy = sinf(pitch);
+    *fz = cosf(yaw) * level;
+}
+
+/* The film view has its eye at the origin. A chase view's eye is the
+ * offset look() used, in the chased object's space. */
+static void free_seed(FreeCam *cam, const float *view, float hx, float hy, float hz,
+                      int film_view, float chase_x, float chase_y, float chase_z, int zoom)
+{
+    if (film_view) {
+        cam->x = hx;
+        cam->y = hy;
+        cam->z = hz;
+    } else {
+        cam->x = hx + chase_x;
+        cam->y = hy + chase_y;
+        cam->z = hz + chase_z;
+    }
+    float fx = -view[2], fy = -view[6], fz = -view[10];
+    if (fy > 1.f)
+        fy = 1.f;
+    if (fy < -1.f)
+        fy = -1.f;
+    cam->pitch = asinf(fy);
+    cam->yaw = fabsf(cosf(cam->pitch)) > 1e-3f ? atan2f(fx, fz) : 0.f;
+    cam->zoom = zoom > 0 ? zoom : 0x2000;
+    cam->ready = 1;
+    cam->mouse_dx = 0;
+    cam->mouse_dy = 0;
+}
+
+static void free_move(FreeCam *cam, SDL_Gamepad *pad, float dt)
+{
+    float forward = 0, strafe = 0;
+    const bool *keys = SDL_GetKeyboardState(NULL);
+    if (keys[SDL_SCANCODE_UP])
+        forward += 1.f;
+    if (keys[SDL_SCANCODE_DOWN])
+        forward -= 1.f;
+    if (keys[SDL_SCANCODE_RIGHT])
+        strafe += 1.f;
+    if (keys[SDL_SCANCODE_LEFT])
+        strafe -= 1.f;
+    float look_x = 0, look_y = 0;
+    int fast = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+    if (pad) {
+        forward -= stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY));
+        strafe += stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX));
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP))
+            forward += 1.f;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN))
+            forward -= 1.f;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT))
+            strafe += 1.f;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT))
+            strafe -= 1.f;
+        look_x = stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX));
+        look_y = stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY));
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER))
+            fast = 1;
+    }
+    float mag = sqrtf(forward * forward + strafe * strafe);
+    if (mag > 1.f) {
+        forward /= mag;
+        strafe /= mag;
+    }
+    cam->yaw += cam->mouse_dx * FREE_MOUSE + look_x * FREE_STICK * dt;
+    cam->pitch -= cam->mouse_dy * FREE_MOUSE + look_y * FREE_STICK * dt;
+    cam->mouse_dx = 0;
+    cam->mouse_dy = 0;
+    if (cam->pitch > FREE_PITCH_MAX)
+        cam->pitch = FREE_PITCH_MAX;
+    if (cam->pitch < -FREE_PITCH_MAX)
+        cam->pitch = -FREE_PITCH_MAX;
+    float fx, fy, fz;
+    free_forward(cam->yaw, cam->pitch, &fx, &fy, &fz);
+    float step = FREE_SPEED * (fast ? FREE_FAST : 1.f) * dt;
+    cam->x += (forward * fx + strafe * cosf(cam->yaw)) * step;
+    cam->y += forward * fy * step;
+    cam->z += (forward * fz - strafe * sinf(cam->yaw)) * step;
+}
+
+static void free_view(const FreeCam *cam, float aspect, float *view, float *fovy)
+{
+    if (aspect < 1e-4f)
+        aspect = 1.f;
+    int zoom = cam->zoom > 0 ? cam->zoom : 0x2000;
+    float focal = 256.f * ((float)zoom / 8192.f);
+    if (focal < 16.f)
+        focal = 16.f;
+    float hfov = 2.f * atanf(160.f / focal);
+    *fovy = 2.f * atanf(tanf(hfov * 0.5f) / aspect);
+    object_basis(view, cam->yaw, cam->pitch, 0.f);
+}
+
 /* 3 means the GL context could not be created, so the caller may retry under Xvfb. */
 static int play(Film *film, const int *capture_frame, const char *const *capture_path,
                 int capture_n)
@@ -1535,6 +1689,11 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     GLint sat_loc = glGetUniformLocation(program, "u_sat");
     GLint bri_loc = glGetUniformLocation(program, "u_bri");
     glDisable(GL_CULL_FACE);
+    SDL_Gamepad *pad = NULL;
+    if (!capturing) {
+        SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+        open_gamepad(&pad);
+    }
 
     int chase = 0;
     for (int i = 0; i < MAX_SLOTS; i++) {
@@ -1547,8 +1706,11 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     int paused = 0;
     int film_cam = 1;
     int capture_i = 0;
+    FreeCam cam = {0};
+    cam.zoom = 0x2000;
     Uint64 last = SDL_GetTicks();
     int running = 1;
+    double dt = 0;
     while (running) {
         if (capturing) {
             film_time = capture_frame[capture_i];
@@ -1566,10 +1728,12 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                     running = 0;
                 if (event.key.key == SDLK_SPACE)
                     paused = !paused;
-                if (event.key.key == SDLK_RIGHT)
+                if (!cam.on && event.key.key == SDLK_RIGHT)
                     film_time += TICK_HZ * 2;
-                if (event.key.key == SDLK_LEFT)
+                if (!cam.on && event.key.key == SDLK_LEFT)
                     film_time -= TICK_HZ * 2;
+                if (event.key.key == SDLK_F && !event.key.repeat)
+                    free_set(window, &cam, !cam.on);
                 if (event.key.key == SDLK_C)
                     film_cam = !film_cam;
                 if (event.key.key == SDLK_TAB) {
@@ -1582,7 +1746,29 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                     }
                 }
             }
-            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+            if (event.type == SDL_EVENT_MOUSE_MOTION && cam.on && cam.ready && !cam.eat_mouse) {
+                cam.mouse_dx += event.motion.xrel;
+                cam.mouse_dy += event.motion.yrel;
+            }
+            if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED && cam.on) {
+                SDL_SetWindowRelativeMouseMode(window, true);
+                cam.eat_mouse = 2;
+                cam.mouse_dx = 0;
+                cam.mouse_dy = 0;
+            }
+            if (event.type == SDL_EVENT_GAMEPAD_REMOVED && pad &&
+                event.gdevice.which == SDL_GetGamepadID(pad)) {
+                SDL_CloseGamepad(pad);
+                pad = NULL;
+                open_gamepad(&pad);
+            } else if (event.type == SDL_EVENT_GAMEPAD_ADDED && !pad) {
+                open_gamepad(&pad);
+            } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && pad &&
+                       event.gbutton.which == SDL_GetGamepadID(pad) &&
+                       event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
+                free_set(window, &cam, !cam.on);
+            }
+            if (!cam.on && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
                 event.button.button == SDL_BUTTON_LEFT && film->frames > 0) {
                 int ww = 1, wh = 1, pw = 1, ph = 1;
                 SDL_GetWindowSize(window, &ww, &wh);
@@ -1600,9 +1786,11 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 }
             }
         }
+        if (cam.eat_mouse)
+            cam.eat_mouse--;
         if (!capturing) {
             Uint64 now = SDL_GetTicks();
-            double dt = (double)(now - last) / 1000.0;
+            dt = (double)(now - last) / 1000.0;
             last = now;
             if (!paused)
                 film_time += dt * TICK_HZ;
@@ -1665,10 +1853,21 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             eye_y = oy * 140.f + 50.f;
             eye_z = oz * 140.f;
         }
-        float proj[16], mvp[16];
-        perspective(proj, fovy, aspect, 1.f, 800000.f);
         if (!film_view)
             look(view, eye_x, eye_y, eye_z, at_x, at_y, at_z);
+        if (cam.on) {
+            if (!cam.ready) {
+                float hx = hero.has_pos ? hero.x : 0;
+                float hy = hero.has_pos ? hero.y : 0;
+                float hz = hero.has_pos ? hero.z : 0;
+                free_seed(&cam, view, hx, hy, hz, film_view, eye_x, eye_y, eye_z, shot.zoom);
+            }
+            float step_dt = dt > 0.1 ? 0.1f : (float)dt;
+            free_move(&cam, pad, step_dt);
+            free_view(&cam, aspect, view, &fovy);
+        }
+        float proj[16], mvp[16];
+        perspective(proj, fovy, aspect, 1.f, 800000.f);
         multiply(mvp, proj, view);
 
         static float *verts;
@@ -1683,15 +1882,23 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         }
         int nverts = 0;
         int nlines = 0;
+        float world_x = hero.x;
+        float world_y = hero.has_pos ? hero.y : 0;
+        float world_z = hero.z;
+        if (cam.on) {
+            world_x = cam.x;
+            world_y = cam.y;
+            world_z = cam.z;
+        }
         for (int i = 0; i < MAX_SLOTS; i++) {
-            if (use_film && i == eye_slot)
+            if (use_film && !cam.on && i == eye_slot)
                 continue;
             Sample pose = pose_at(&film->slots[i], film_time);
             if (!pose.has_pos)
                 continue;
-            float ox = pose.x - hero.x;
-            float oy = pose.y - (hero.has_pos ? hero.y : 0);
-            float oz = pose.z - hero.z;
+            float ox = pose.x - world_x;
+            float oy = pose.y - world_y;
+            float oz = pose.z - world_z;
             float yaw = pose.has_ang ? pose.yaw * 6.2831853f : 0;
             float pitch = pose.has_ang ? pose.pitch * 6.2831853f : 0;
             float roll = pose.has_ang ? pose.roll * 6.2831853f : 0;
@@ -1783,13 +1990,16 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         glDepthFunc(GL_LEQUAL);
         glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, mvp);
         glUniform3f(eye_loc, 0.f, 0.f, 0.f);
-        if (hero.has_pos) {
+        if (hero.has_pos || cam.on) {
             /* Terrain first, then scenery, so a model wins a tie with
              * the ground. 7986 draws a patch only on the front of its
              * plane, and that depends on the camera. */
-            glUniform3f(eye_loc, hero.x, hero.y, hero.z);
+            float eye_wx = cam.on ? cam.x : hero.x;
+            float eye_wy = cam.on ? cam.y : hero.y;
+            float eye_wz = cam.on ? cam.z : hero.z;
+            glUniform3f(eye_loc, eye_wx, eye_wy, eye_wz);
             int ground_n = 0;
-            const float *ground = island_terrain(hero.x, hero.y, hero.z, &ground_n);
+            const float *ground = island_terrain(eye_wx, eye_wy, eye_wz, &ground_n);
             if (ground && ground_n > 0) {
                 glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground);
                 glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground + 3);
@@ -1878,7 +2088,10 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         if (film->frames > 0 && frame > film->frames)
             frame = film->frames;
         char label[64];
-        if (film_cam && shot.camera > 0)
+        if (cam.on)
+            snprintf(label, sizeof label, "FRAME %d / %d  FREE",
+                     frame, film->frames);
+        else if (film_cam && shot.camera > 0)
             snprintf(label, sizeof label, "FRAME %d / %d  CAM %d",
                      frame, film->frames, shot.camera);
         else if (film_cam)
@@ -1895,6 +2108,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         }
         SDL_GL_SwapWindow(window);
     }
+    if (pad)
+        SDL_CloseGamepad(pad);
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();
@@ -1928,7 +2143,11 @@ static void print_help(void)
          "  --               Treat all remaining arguments as paths.\n"
          "\n"
          "Space pauses. Left and Right seek. C toggles the film camera.\n"
-         "Tab follows the next object. Click the timeline to seek.");
+         "Tab follows the next object. Click the timeline to seek.\n"
+         "F, or the gamepad Back button, toggles a free camera. The mouse\n"
+         "and the right stick look around. The arrow keys, the left stick,\n"
+         "and the d-pad move. Shift, or the left shoulder, moves faster.\n"
+         "While it is on, the arrow keys and the timeline do not seek.");
 }
 
 static void use_software_mesa(void)

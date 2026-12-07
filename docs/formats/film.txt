@@ -205,7 +205,14 @@ one pixel to the right drawn underneath. The grade does not apply
 to that ink.
 It does not yet draw billboard sprites or audio.
 Playback advances the film clock at 50 ticks per second. Left and
-Right seek two seconds. --frame N is a tick index, not a VGA frame.
+Right seek two seconds. F, or the gamepad Back button, toggles a
+free camera that starts on the current view. The mouse and the
+right stick look around. The arrow keys, the left stick, and the
+d-pad move along that view and strafe. Shift, or the left shoulder,
+moves faster. While it is on, the arrow keys and the timeline do
+not seek, and the picture keeps the zoom from the moment it was
+turned on.
+--frame N is a tick index, not a VGA frame.
 
 --frame N FILE.bmp draws frame N at 640×480 and exits. The option can
 be repeated. With no DISPLAY, stunt-film asks SDL for its offscreen
