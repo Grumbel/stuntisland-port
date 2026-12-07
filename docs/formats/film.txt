@@ -4,23 +4,112 @@
 Both extensions are one format. The manual calls .TKE a take (a flight
 the game recorded) and .FLM a film (a take after editing). Files live
 in VAULT\. INTRO.FLM is the Disney intro startup plays. MAKEONE reads a
-film and writes a .ALL companion; see all.txt.
+film and writes a .ALL companion; see all.txt. PLAYONE refuses a film
+that has no matching .ALL. The game itself plays .FLM and .TKE directly.
 
-Header, checked on every .FLM and .TKE in this archive:
+A file is a pose recording. Each packet stores object positions and
+angles. Playing it back does not need the flight model, the event
+scripts, or the .SET. The shape id on each object is the same word a
+.SET prop stores at byte 4, so the mesh comes from the RES libraries.
+
+Header
+------
 
 Offset  Size  Field
 0       4     ASCII "FILM"
 4       2     flags: 0 for .FLM, 0x8000 for .TKE
-6       1     0
 
-The rest is a byte-coded event stream. Edited films in this archive
-begin that stream with opcode 0x99 and a NUL-terminated title
-("DISNEY INTRO REEL", "The Highway"). Other leading opcodes (0x96 on
-BALLOON.FLM, for example) carry no title. Later bytes include runs of
-small integer tokens; the opcode set is not decoded.
+The game loads the file at offset 2 of its buffer and checks the words
+"FI" and "LM" there. The read cursor then starts at buffer offset 8,
+which is file offset 6. Every shipped file begins with a 0 time byte.
 
-A take is much larger than the film cut from it (BALLOON.TKE is 125 KB,
-BALLOON.FLM is 9 KB) because it still holds the recorded flight.
+Packet
+------
 
-Numbered contest takes are named from a template inside STUNT.EXE.
-This host rewrites that template to VAULT\SCN00.TKE. See docs/FILENAMES.md.
+The rest of the file is a doubly linked packet list. Forward:
+
+    u8   dt          duration of the previous pose, in playback frames
+    ...  commands, ending with the byte 0xFF
+    u16  size        byte distance from the first byte AFTER this word
+                     back to this packet's dt
+
+A dt with bit 7 set ends the film. Every shipped file uses 0xFF and
+the size word checks out for every packet. The theatre calls the step
+routine once per frame. The routine keeps the previous pose until that
+many frames have elapsed, then reads the next packet. The new commands
+are the pose at the end of that interval. The first packet's dt is 0,
+so its pose is the start of the film. Shipped films run from about
+1100 frames (a short edited reel) to several thousand (a raw take).
+
+Commands
+--------
+
+The step routine reads command bytes until 0xFF.
+
+0x00–0x3F   Object slot (the byte itself). The next byte is the flag
+            word's low byte, the same flags a .SET prop stores at byte 3.
+            Bit 0: a payload follows.
+            Bit 1 (0x02): one u16, the shape id.
+            Bit 3 (0x08) clear: three little-endian dwords, the 16.16
+              west/east position, altitude, and south/north position.
+            Bit 4 (0x10) clear: three u16 angles.
+            Edited films usually set bits 3 and 4 here and send the
+            numbers later as keyframes. The initial packet lists every
+            slot the film uses. 0x9B's byte is that count.
+
+0x40–0x7F   Keyframe for slot (byte & 0x3F). The flags stay as they were.
+            The payload is the parts those flags select, in this order:
+            Bit 3: the three position dwords.
+            Bit 4: three u16 angles, full turn = 65536.
+            Bit 5 (0x20): one extra u16.
+            The game keeps two copies and interpolates between them for
+            the frames inside dt.
+
+0x80–0x8F   One u16 written into channel (byte & 15) of the pose
+            snapshot (the same double buffer as a keyframe).
+0xA0–0xAF   One u16 written straight into channel (byte & 15).
+            Sixteen channels. On the shipped reels they carry small
+            integers and the occasional changing word (CTRY channel 10
+            climbs steadily). They are not object positions. Camera
+            cuts and similar director state live here and are not
+            fully mapped.
+
+0x90–0x97   Mode byte 0–7. No payload. Stored only when the film
+            object is already live.
+0x98        Sets a one-byte flag. No payload.
+0x99        Two NUL-terminated strings. The first is the title
+            ("DISNEY INTRO REEL", "The Highway"). The second is empty
+            on the shipped films.
+0x9B        One byte, the object count.
+0x9C        One byte and one u16 while playing forward. A reverse scan
+            skips the three bytes.
+0x9A        Unused. The player executes int3.
+
+Positions use the same units as a .SET prop. A horizontal dword is
+16.16 fixed point: feet = value / 6553.6 + 100000. Altitude is
+feet = −value / 6553.6, so a negative dword is up. Angles are the
+same 65536-per-turn units as the set editor. Order is roll, pitch,
+yaw, and the game negates yaw when it shows it.
+
+Shape id
+--------
+
+The u16 is (archive id & 0xFF) in the high byte and a resource index
+in the low byte. The low byte of each RS archive id is unique:
+
+    0x7F  PLANES.RES       0x3A  PRODTOOL.RES
+    0x41  VEHICLES.RES     0x40  STRUCTUR.RES
+    0x3B  ACTORS.RES       0x3C  LETTERS.RES
+    0x3D  MARKERS.RES      0x3E  MILITARY.RES
+    0x3F  MISCELLA.RES     0x02–0x07  SCENERY1–6.RES
+
+BALLOON's slot 10 is 0x412D, VEHICLES.RES resource 45, "Hot Air
+Balloon #2". The camera prop on the contest sets is 0x3A26,
+PRODTOOL.RES resource 38, "Camera#2". Resource names are the archive
+name table; the title is entry 0, so the name at that index is the
+one the set editor shows when the table has a title plus one name
+per resource.
+
+stunt-film plays these packets with SDL3 and OpenGL ES 2. It draws
+each keyed object as an oriented wedge at the recorded pose. It does
+not yet draw the shape mesh, the channel camera, or audio.

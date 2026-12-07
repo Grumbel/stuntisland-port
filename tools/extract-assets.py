@@ -332,7 +332,7 @@ def convert_film(data: bytes) -> str | None:
         title = cstring(data, 8)
         if title:
             lines.append(f"title: {title}")
-    lines.append("The rest of the event stream is not decoded.")
+    lines.append("Timed pose packets follow. See docs/formats/film.txt.")
     return "\n".join(lines) + "\n"
 
 

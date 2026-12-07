@@ -1,0 +1,638 @@
+/* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
+
+/* Play a Stunt Island .FLM or .TKE. The file is a list of timed poses,
+ * documented in docs/formats/film.txt. This draws one wedge per object
+ * with OpenGL ES 2. It does not run the flight model. */
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+
+#include <GLES2/gl2.h>
+
+#include <math.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_SLOTS 64
+#define TICK_HZ 18.2
+
+typedef struct {
+    int time;
+    int has_pos;
+    int has_ang;
+    float x, y, z;
+    float roll, pitch, yaw;
+} Sample;
+
+typedef struct {
+    int used;
+    unsigned flags;
+    unsigned shape;
+    int count;
+    int capacity;
+    Sample *samples;
+} Slot;
+
+typedef struct {
+    char title[64];
+    int frames;
+    int packets;
+    Slot slots[MAX_SLOTS];
+} Film;
+
+static uint32_t rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint16_t rd16(const uint8_t *p)
+{
+    return (uint16_t)(p[0] | (p[1] << 8));
+}
+
+static float horiz_feet(uint32_t raw)
+{
+    return (int32_t)raw / 6553.6f + 100000.f;
+}
+
+static float alt_feet(uint32_t raw)
+{
+    return -((int32_t)raw) / 6553.6f;
+}
+
+static float turns(uint16_t raw)
+{
+    return (int16_t)raw / 65536.f;
+}
+
+static int need(size_t pos, size_t n, size_t size)
+{
+    return pos + n <= size;
+}
+
+static bool add_sample(Slot *slot, Sample sample)
+{
+    if (slot->count == slot->capacity) {
+        int next = slot->capacity ? slot->capacity * 2 : 8;
+        Sample *grown = realloc(slot->samples, (size_t)next * sizeof *grown);
+        if (!grown)
+            return false;
+        slot->samples = grown;
+        slot->capacity = next;
+    }
+    slot->samples[slot->count++] = sample;
+    slot->used = 1;
+    return true;
+}
+
+static bool read_pose(const uint8_t *data, size_t size, size_t *pos,
+                      unsigned flags, Sample *sample)
+{
+    if (flags & 8) {
+        if (!need(*pos, 12, size))
+            return false;
+        sample->x = horiz_feet(rd32(data + *pos));
+        sample->y = alt_feet(rd32(data + *pos + 4));
+        sample->z = horiz_feet(rd32(data + *pos + 8));
+        sample->has_pos = 1;
+        *pos += 12;
+    }
+    if (flags & 0x10) {
+        if (!need(*pos, 6, size))
+            return false;
+        sample->roll = turns(rd16(data + *pos));
+        sample->pitch = turns(rd16(data + *pos + 2));
+        sample->yaw = -turns(rd16(data + *pos + 4));
+        sample->has_ang = 1;
+        *pos += 6;
+    }
+    if (flags & 0x20) {
+        if (!need(*pos, 2, size))
+            return false;
+        *pos += 2;
+    }
+    return true;
+}
+
+static bool load_film(const uint8_t *data, size_t size, Film *film)
+{
+    memset(film, 0, sizeof *film);
+    if (size < 8 || memcmp(data, "FILM", 4) != 0)
+        return false;
+
+    size_t pos = 6;
+    int clock = 0;
+    while (pos < size) {
+        size_t start = pos;
+        unsigned dt = data[pos++];
+        if (dt & 0x80) {
+            film->frames = clock;
+            return true;
+        }
+        clock += (int)dt;
+        Sample pending[MAX_SLOTS];
+        memset(pending, 0, sizeof pending);
+
+        while (pos < size) {
+            unsigned op = data[pos++];
+            if (op == 0xff)
+                break;
+            if (op < 0x40) {
+                if (pos >= size)
+                    return false;
+                unsigned flags = data[pos++];
+                film->slots[op].flags = flags;
+                film->slots[op].used = 1;
+                Sample sample = {0};
+                if (flags & 1) {
+                    if (flags & 2) {
+                        if (!need(pos, 2, size))
+                            return false;
+                        film->slots[op].shape = rd16(data + pos);
+                        pos += 2;
+                    }
+                    /* The definition payload uses the opposite sense of
+                     * bits 3 and 4 from a later keyframe. */
+                    unsigned as_key = 0;
+                    if (!(flags & 8))
+                        as_key |= 8;
+                    if (!(flags & 0x10))
+                        as_key |= 0x10;
+                    if (!read_pose(data, size, &pos, as_key, &sample))
+                        return false;
+                }
+                sample.time = clock;
+                pending[op] = sample;
+            } else if (op < 0x80) {
+                unsigned slot = op & 0x3f;
+                unsigned flags = film->slots[slot].flags;
+                Sample sample = pending[slot];
+                unsigned as_key = 0;
+                if (flags & 0x38) {
+                    if (flags & 8)
+                        as_key |= 8;
+                    if (flags & 0x10)
+                        as_key |= 0x10;
+                    if (flags & 0x20)
+                        as_key |= 0x20;
+                }
+                if (!read_pose(data, size, &pos, as_key, &sample))
+                    return false;
+                sample.time = clock;
+                pending[slot] = sample;
+            } else if (op < 0x90 || (op >= 0xa0 && op <= 0xaf)) {
+                if (!need(pos, 2, size))
+                    return false;
+                pos += 2;
+            } else if (op < 0x98 || op == 0x98) {
+                /* Mode or flag. No payload. */
+            } else if (op == 0x99) {
+                int which = 0;
+                size_t title_at = 0;
+                int take_title = film->title[0] == 0;
+                while (which < 2) {
+                    if (pos >= size)
+                        return false;
+                    unsigned char byte = data[pos++];
+                    if (byte == 0) {
+                        which++;
+                        continue;
+                    }
+                    if (which == 0 && take_title && title_at + 1 < sizeof film->title) {
+                        film->title[title_at++] = (char)byte;
+                        film->title[title_at] = 0;
+                    }
+                }
+            } else if (op == 0x9b) {
+                if (pos >= size)
+                    return false;
+                pos++;
+            } else if (op == 0x9c) {
+                if (!need(pos, 3, size))
+                    return false;
+                pos += 3;
+            } else {
+                return false;
+            }
+        }
+        if (!need(pos, 2, size))
+            return false;
+        unsigned span = rd16(data + pos);
+        pos += 2;
+        if (start + span != pos)
+            return false;
+        film->packets++;
+        for (int i = 0; i < MAX_SLOTS; i++) {
+            if (!pending[i].has_pos && !pending[i].has_ang && !film->slots[i].used)
+                continue;
+            if (!pending[i].has_pos && !pending[i].has_ang)
+                continue;
+            if (!add_sample(&film->slots[i], pending[i]))
+                return false;
+        }
+    }
+    film->frames = clock;
+    return true;
+}
+
+static void free_film(Film *film)
+{
+    for (int i = 0; i < MAX_SLOTS; i++)
+        free(film->slots[i].samples);
+}
+
+static Sample pose_at(const Slot *slot, double time)
+{
+    Sample pose = {0};
+    if (!slot->count)
+        return pose;
+    const Sample *samples = slot->samples;
+    if (time <= samples[0].time)
+        return samples[0];
+    int last = slot->count - 1;
+    if (time >= samples[last].time)
+        return samples[last];
+    int hi = 1;
+    while (hi < slot->count && samples[hi].time < time)
+        hi++;
+    const Sample *a = &samples[hi - 1];
+    const Sample *b = &samples[hi];
+    float span = (float)(b->time - a->time);
+    float t = span > 0 ? (float)((time - a->time) / span) : 0;
+    pose = *a;
+    if (a->has_pos && b->has_pos) {
+        pose.x = a->x + (b->x - a->x) * t;
+        pose.y = a->y + (b->y - a->y) * t;
+        pose.z = a->z + (b->z - a->z) * t;
+        pose.has_pos = 1;
+    }
+    if (a->has_ang && b->has_ang) {
+        float dy = b->yaw - a->yaw;
+        if (dy > 0.5f)
+            dy -= 1.f;
+        if (dy < -0.5f)
+            dy += 1.f;
+        pose.roll = a->roll + (b->roll - a->roll) * t;
+        pose.pitch = a->pitch + (b->pitch - a->pitch) * t;
+        pose.yaw = a->yaw + dy * t;
+        pose.has_ang = 1;
+    }
+    return pose;
+}
+
+static int dump_film(const Film *film, unsigned flags)
+{
+    int objects = 0;
+    for (int i = 0; i < MAX_SLOTS; i++)
+        if (film->slots[i].used)
+            objects++;
+    printf("%s  %d packets  %d frames  %d objects\n",
+           flags & 0x8000 ? "take" : "film",
+           film->packets, film->frames, objects);
+    if (film->title[0])
+        printf("title: %s\n", film->title);
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        const Slot *slot = &film->slots[i];
+        if (!slot->used)
+            continue;
+        printf("  slot %2d  flags %02x  shape %04x  samples %d\n",
+               i, slot->flags, slot->shape, slot->count);
+    }
+    return 0;
+}
+
+static const char *vertex_src =
+    "attribute vec3 a_pos;\n"
+    "attribute vec3 a_color;\n"
+    "uniform mat4 u_mvp;\n"
+    "varying vec3 v_color;\n"
+    "void main() {\n"
+    "  gl_Position = u_mvp * vec4(a_pos, 1.0);\n"
+    "  v_color = a_color;\n"
+    "}\n";
+
+static const char *fragment_src =
+    "precision mediump float;\n"
+    "varying vec3 v_color;\n"
+    "void main() {\n"
+    "  gl_FragColor = vec4(v_color, 1.0);\n"
+    "}\n";
+
+static GLuint compile_shader(GLenum type, const char *source)
+{
+    GLuint shader = glCreateShader(type);
+    glShaderSource(shader, 1, &source, NULL);
+    glCompileShader(shader);
+    GLint ok = 0;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512];
+        glGetShaderInfoLog(shader, sizeof log, NULL, log);
+        fprintf(stderr, "%s\n", log);
+        return 0;
+    }
+    return shader;
+}
+
+static void perspective(float *m, float fovy, float aspect, float near, float far)
+{
+    memset(m, 0, 16 * sizeof *m);
+    float f = 1.f / tanf(fovy * 0.5f);
+    m[0] = f / aspect;
+    m[5] = f;
+    m[10] = (far + near) / (near - far);
+    m[11] = -1.f;
+    m[14] = (2.f * far * near) / (near - far);
+}
+
+static void look(float *m, float eye_x, float eye_y, float eye_z,
+                 float at_x, float at_y, float at_z)
+{
+    float fx = at_x - eye_x, fy = at_y - eye_y, fz = at_z - eye_z;
+    float fl = sqrtf(fx * fx + fy * fy + fz * fz);
+    fx /= fl; fy /= fl; fz /= fl;
+    float ux = 0, uy = 1, uz = 0;
+    float sx = fy * uz - fz * uy;
+    float sy = fz * ux - fx * uz;
+    float sz = fx * uy - fy * ux;
+    float sl = sqrtf(sx * sx + sy * sy + sz * sz);
+    if (sl < 1e-4f) {
+        sx = 1; sy = 0; sz = 0; sl = 1;
+    }
+    sx /= sl; sy /= sl; sz /= sl;
+    ux = sy * fz - sz * fy;
+    uy = sz * fx - sx * fz;
+    uz = sx * fy - sy * fx;
+    memset(m, 0, 16 * sizeof *m);
+    m[0] = sx; m[4] = sy; m[8] = sz;
+    m[1] = ux; m[5] = uy; m[9] = uz;
+    m[2] = -fx; m[6] = -fy; m[10] = -fz;
+    m[12] = -(sx * eye_x + sy * eye_y + sz * eye_z);
+    m[13] = -(ux * eye_x + uy * eye_y + uz * eye_z);
+    m[14] = fx * eye_x + fy * eye_y + fz * eye_z;
+    m[15] = 1;
+}
+
+static void multiply(float *out, const float *a, const float *b)
+{
+    for (int col = 0; col < 4; col++) {
+        for (int row = 0; row < 4; row++) {
+            out[col * 4 + row] =
+                a[row] * b[col * 4] + a[4 + row] * b[col * 4 + 1] +
+                a[8 + row] * b[col * 4 + 2] + a[12 + row] * b[col * 4 + 3];
+        }
+    }
+}
+
+static void rotate_point(float yaw, float pitch, float roll,
+                         float x, float y, float z,
+                         float *ox, float *oy, float *oz)
+{
+    float cy = cosf(yaw), sy = sinf(yaw);
+    float cp = cosf(pitch), sp = sinf(pitch);
+    float cr = cosf(roll), sr = sinf(roll);
+    float x1 = cy * x + sy * z;
+    float z1 = -sy * x + cy * z;
+    float y1 = y;
+    float y2 = cp * y1 - sp * z1;
+    float z2 = sp * y1 + cp * z1;
+    float x2 = x1;
+    *ox = cr * x2 - sr * y2;
+    *oy = sr * x2 + cr * y2;
+    *oz = z2;
+}
+
+static int play(Film *film)
+{
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        fprintf(stderr, "%s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_Window *window = SDL_CreateWindow(film->title[0] ? film->title : "stunt-film",
+                                          960, 540, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+    if (!window) {
+        fprintf(stderr, "%s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_GLContext context = SDL_GL_CreateContext(window);
+    if (!context) {
+        fprintf(stderr, "%s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_GL_SetSwapInterval(1);
+
+    GLuint vs = compile_shader(GL_VERTEX_SHADER, vertex_src);
+    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fragment_src);
+    if (!vs || !fs)
+        return 1;
+    GLuint program = glCreateProgram();
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "a_pos");
+    glBindAttribLocation(program, 1, "a_color");
+    glLinkProgram(program);
+    GLint linked = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char log[512];
+        glGetProgramInfoLog(program, sizeof log, NULL, log);
+        fprintf(stderr, "%s\n", log);
+        return 1;
+    }
+    GLint mvp_loc = glGetUniformLocation(program, "u_mvp");
+
+    int chase = 0;
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        if (film->slots[i].count && film->slots[i].samples[0].has_pos) {
+            chase = i;
+            break;
+        }
+    }
+    double film_time = 0;
+    int paused = 0;
+    Uint64 last = SDL_GetTicks();
+    int running = 1;
+    while (running) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_QUIT)
+                running = 0;
+            if (event.type == SDL_EVENT_KEY_DOWN) {
+                if (event.key.key == SDLK_ESCAPE)
+                    running = 0;
+                if (event.key.key == SDLK_SPACE)
+                    paused = !paused;
+                if (event.key.key == SDLK_RIGHT)
+                    film_time += TICK_HZ * 2;
+                if (event.key.key == SDLK_LEFT)
+                    film_time -= TICK_HZ * 2;
+                if (event.key.key == SDLK_TAB) {
+                    for (int n = 1; n <= MAX_SLOTS; n++) {
+                        int i = (chase + n) % MAX_SLOTS;
+                        if (film->slots[i].count) {
+                            chase = i;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Uint64 now = SDL_GetTicks();
+        double dt = (double)(now - last) / 1000.0;
+        last = now;
+        if (!paused)
+            film_time += dt * TICK_HZ;
+        if (film_time < 0)
+            film_time = 0;
+        if (film->frames > 0 && film_time > film->frames)
+            film_time = film->frames;
+
+        Sample hero = pose_at(&film->slots[chase], film_time);
+        int w = 1, h = 1;
+        SDL_GetWindowSizeInPixels(window, &w, &h);
+        glViewport(0, 0, w, h);
+        glClearColor(0.45f, 0.62f, 0.78f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+
+        float eye_x = -80, eye_y = 40, eye_z = -120;
+        float at_x = 0, at_y = 0, at_z = 0;
+        if (hero.has_ang) {
+            float ox, oy, oz;
+            rotate_point(hero.yaw * 6.2831853f, 0, 0, -1, 0, 0, &ox, &oy, &oz);
+            eye_x = ox * 140.f;
+            eye_z = oz * 140.f;
+            eye_y = 50;
+        }
+        float proj[16], view[16], mvp[16];
+        perspective(proj, 0.9f, h ? (float)w / (float)h : 1.f, 1.f, 20000.f);
+        look(view, eye_x, eye_y, eye_z, at_x, at_y, at_z);
+        multiply(mvp, proj, view);
+
+        float verts[MAX_SLOTS * 18 * 6];
+        int nverts = 0;
+        for (int i = 0; i < MAX_SLOTS; i++) {
+            Sample pose = pose_at(&film->slots[i], film_time);
+            if (!pose.has_pos)
+                continue;
+            float ox = pose.x - hero.x;
+            float oy = pose.y - (hero.has_pos ? hero.y : 0);
+            float oz = pose.z - hero.z;
+            float yaw = pose.has_ang ? pose.yaw * 6.2831853f : 0;
+            float pitch = pose.has_ang ? pose.pitch * 6.2831853f : 0;
+            float roll = pose.has_ang ? pose.roll * 6.2831853f : 0;
+            float cr = (i * 47 % 255) / 255.f;
+            float cg = (i * 91 % 255) / 255.f;
+            float cb = (i * 163 % 255) / 255.f;
+            const float local[4][3] = {
+                {40, 0, 0}, {-20, 0, 18}, {-20, 0, -18}, {0, 12, 0},
+            };
+            float world[4][3];
+            for (int p = 0; p < 4; p++) {
+                rotate_point(yaw, pitch, roll, local[p][0], local[p][1], local[p][2],
+                             &world[p][0], &world[p][1], &world[p][2]);
+                world[p][0] += ox;
+                world[p][1] += oy;
+                world[p][2] += oz;
+            }
+            const int edges[6][2] = {{0, 1}, {1, 2}, {2, 0}, {0, 3}, {1, 3}, {2, 3}};
+            for (int e = 0; e < 6; e++) {
+                for (int end = 0; end < 2; end++) {
+                    float *v = &verts[nverts * 6];
+                    int pi = edges[e][end];
+                    v[0] = world[pi][0];
+                    v[1] = world[pi][1];
+                    v[2] = world[pi][2];
+                    v[3] = cr; v[4] = cg; v[5] = cb;
+                    nverts++;
+                }
+            }
+        }
+        /* A short ground cross under the chased object, 200 ft each way. */
+        float ground[] = {
+            -200, 0, 0, 0.3f, 0.35f, 0.3f, 200, 0, 0, 0.3f, 0.35f, 0.3f,
+            0, 0, -200, 0.3f, 0.35f, 0.3f, 0, 0, 200, 0.3f, 0.35f, 0.3f,
+        };
+        glUseProgram(program);
+        glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, mvp);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground + 3);
+        glDrawArrays(GL_LINES, 0, 4);
+        if (nverts) {
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts + 3);
+            glDrawArrays(GL_LINES, 0, nverts);
+        }
+        SDL_GL_SwapWindow(window);
+    }
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    const char *path = NULL;
+    int dump = 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--dump") == 0)
+            dump = 1;
+        else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            printf("Usage: stunt-film [--dump] FILM.FLM\n"
+                   "Plays a Stunt Island .FLM or .TKE.\n"
+                   "Space pauses. Left and right seek. Tab follows the next object.\n");
+            return 0;
+        } else if (!path) {
+            path = argv[i];
+        } else {
+            fprintf(stderr, "unexpected argument %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!path) {
+        fprintf(stderr, "Usage: stunt-film [--dump] FILM.FLM\n");
+        return 2;
+    }
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        perror(path);
+        return 1;
+    }
+    if (fseek(file, 0, SEEK_END) != 0) {
+        perror(path);
+        return 1;
+    }
+    long length = ftell(file);
+    if (length < 0) {
+        perror(path);
+        return 1;
+    }
+    rewind(file);
+    uint8_t *data = malloc((size_t)length);
+    if (!data || fread(data, 1, (size_t)length, file) != (size_t)length) {
+        fprintf(stderr, "could not read %s\n", path);
+        return 1;
+    }
+    fclose(file);
+    Film film;
+    unsigned flags = length >= 6 ? rd16(data + 4) : 0;
+    if (!load_film(data, (size_t)length, &film)) {
+        fprintf(stderr, "%s is not a film this player understands\n", path);
+        free(data);
+        return 1;
+    }
+    free(data);
+    int status = dump ? dump_film(&film, flags) : play(&film);
+    free_film(&film);
+    return status;
+}

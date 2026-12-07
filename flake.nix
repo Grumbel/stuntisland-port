@@ -100,6 +100,8 @@ HELP
           };
           frame-viewer = mkNative "stunt-frame-viewer" "frame-viewer.c video.c"
             [ pkgs.sdl3 ] "sdl3";
+          film-player = mkNative "stunt-film" "film-player.c"
+            [ pkgs.sdl3 pkgs.libglvnd ] "sdl3 glesv2";
           stunt-sdl3 = (mkNative "stunt-sdl3" "startup-probe.c mz.c dos.c video.c sound.c midi.c controls.c render.c signature.c hires.c report.c scene.c wide.c"
             [ pkgs.sdl3 pkgs.unicorn pkgs.fluidsynth ] "sdl3 unicorn fluidsynth").overrideAttrs (old: {
               nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.makeWrapper ];
@@ -131,11 +133,11 @@ HELP
             '';
           };
         in {
-          inherit stunt playone makeone capture-reference frame-viewer stunt-sdl3 patch3 stunt-extract;
+          inherit stunt playone makeone capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract;
           startup-probe = stunt-sdl3;
           default = pkgs.symlinkJoin {
             name = "stunt-island-reference";
-            paths = [ stunt playone makeone capture-reference frame-viewer stunt-sdl3 patch3 stunt-extract ];
+            paths = [ stunt playone makeone capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract ];
             meta.mainProgram = "stunt";
           };
         });
