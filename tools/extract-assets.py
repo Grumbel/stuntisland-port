@@ -491,16 +491,20 @@ def write_wav(path: Path, samples: bytes, rate: int) -> None:
 def pcm_samples(data: bytes, suffix: str, archive: str) -> bytes | None:
     """Return unsigned 8-bit samples, or None when this is not raw or 0x02 audio.
 
-    A 0x02 resource is a one-byte parameter plus the nibble stream
-    decode_adpcm reads. Engine loops in a .SMP bank start with 0x00 and
-    then raw samples. A 0x01 resource is a different bitstream and is
-    left as the .bin. A one-byte resource is an empty slot.
+    A 0x02 resource is the type byte followed by the nibble stream.
+    The first stream byte is usually a row-select escape (high nibble
+    0), which picks the initial delta row. Skipping it leaves the
+    predictor on row 0, so the clip integrates the wrong steps until
+    the next row change and then stays off center, which wraps loud
+    files. Engine loops in a .SMP bank start with 0x00 and then raw
+    samples. A 0x01 resource is a different bitstream and is left as
+    the .bin. A one-byte resource is an empty slot.
     """
     audio = suffix == ".smp" or archive.upper() == "DIALOG"
     if not audio or len(data) <= 1:
         return None
     if data[0] == 2 and len(data) > 2:
-        return decode_adpcm(data[2:])
+        return decode_adpcm(data[1:])
     if suffix == ".smp" and data[0] == 0 and len(data) > 32:
         return data[1:]
     return None
