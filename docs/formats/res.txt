@@ -65,16 +65,31 @@ is written as glTF (.glb). The file's Y grows downward, as on the
 VGA, so the exporter negates Y for glTF's Y-up space. It also negates
 X. A single flip would mirror the mesh, and sign text would read
 backwards. Face colors
-come from the 240-color table in SPRITES.RES. Opcode 56 draws a
-scaled bitmap. Its words are a slot, a scale, an angle base, a count,
-and that many sprite ids. The id's high byte is the low byte of an RS
-archive id (0x1F is FASTSPR.RES) and the low byte is the member. The
-game picks one id from the camera angle. stunt-extract uses the first
-id, angle 0. At the default flight zoom the bitmap is a square of
-side scale × 0x7FFF / 65536, centered on the slot, stretched to that
-square, with palette index 0 left transparent. Discs, ellipses, and
-those live objects are omitted. Resources that begin with 0x0022 are
-not this program.
+come from the 240-color table in SPRITES.RES.
+
+Opcode 30 draws a flat disc. The words are a center slot, a radius,
+and an axis slot. The disc is perpendicular to the vector between
+those slots. At the default flight zoom the radius word becomes an
+object-space radius of radius × 0x7FFF / 65536, the same projection
+scale as a coordinate. stunt-extract fills that disc with a 32-sided
+polygon. Opcode 56 draws a scaled bitmap. Its words are a slot, a
+scale, an angle base, a count, and that many sprite ids. The id's
+high byte is the low byte of an RS archive id (0x1F is FASTSPR.RES)
+and the low byte is the member. The game picks one id from the camera
+angle. stunt-extract uses the first id, angle 0. At the default
+flight zoom the bitmap is a square of side scale × 0x7FFF / 65536,
+centered on the slot, with palette index 0 left transparent.
+
+The walker follows these opcodes: 0–10 (vector math), 11 (kinds 0, 2,
+and 8), 12–21, 23–27, 30, 33, 34, 36–40, 42–50, 56, 77, 78, and 84,
+85, and 88. With --convert, a resource that is not fully decoded
+prints a warning. These are decoded far enough to skip, and the
+warning names them: opcode 11 kind 4 (a live scene object), kind 6
+(a sine-table curve), opcode 28 (a disc or point), and opcode 29 (an
+ellipse whose radii come from data-segment parameters). Opcodes that
+stop the walk are not decoded: 22, 31, 32, 41, 51–55, 57–76, 79–83,
+86, 87, and 89–107. Opcode 90 is the other scaled-bitmap call.
+Resources that begin with 0x0022 are not this program.
 
 ANIMS.RES is five binary scripts rather than meshes. Each script is a
 sequence of 8-byte steps (a word opcode, a word, and a dword). That
