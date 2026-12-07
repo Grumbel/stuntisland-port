@@ -49,13 +49,14 @@ low nibble is how many further words to skip. Opcode 45 returns,
 46 is a relative jump, and 47 is a relative call. Other opcodes test
 facing and distance and branch.
 
-A walk of those opcodes recovers a coherent mesh from PLANES.RES
-resource 0 (78 polygons). The same walk does not recover the other
-planes, glyphs, actors, vehicles, or scenery: their programs start
-with opcodes whose operands are not fully known, and without those
-the vertex slots stay empty. stunt-extract therefore leaves every 3D
-resource as the original bytes. A glTF export needs the rest of the
-interpreter, including the real program entry.
+The program of a 0x000C resource starts at byte 0x0A. Opcode 11
+builds a shape into slots. Its first word selects the shape: 0 is a
+box from three extents, 2 is a quad in the x/z plane, 8 is a quad in
+the x/y plane, and 4 names a live scene object and adds no vertices.
+stunt-extract walks this program, both sides of each branch, and
+writes a glTF mesh (.glb) in the game's object space. Discs,
+ellipses, and those live objects are omitted. Resources that begin
+with 0x0022 are not this program.
 
 ANIMS.RES is five binary scripts rather than meshes. Each script is a
 sequence of 8-byte steps (a word opcode, a word, and a dword). That

@@ -12,15 +12,16 @@ in a common form: IFF ILBM and raw indexed sprites become PNG, the
 pilot font becomes a PNG sheet, Creative Voice files become WAV, XMIDI
 members are saved without the leading type byte, and .SET scenes,
 pilots, configuration, film headers, and contest briefings become
-text. Sample banks and dialogue become 6944 Hz WAV. Model bytecode
-is not written as glTF; the polygon program is only partly decoded,
-so those resources stay binary.
+text. Sample banks and dialogue become 6944 Hz WAV. 3D objects
+whose bytecode decodes become glTF meshes. Discs, ellipses, and
+sub-objects that the game pulls from the live scene are left out.
 """
 
 import argparse
 import contextlib
 import importlib.util
 import io
+import json
 import struct
 import sys
 import zlib
@@ -555,12 +556,315 @@ def write_xmidi(data: bytes, path: Path) -> bool:
     return True
 
 
+# Bytecode stubs in segment 1f59 are opcode * 9. See docs/formats/res.txt.
+_MODEL_OP = {opcode * 9: opcode for opcode in range(108)}
+
+
+def _i16(value: int) -> int:
+    value &= 0xFFFF
+    return value - 0x10000 if value >= 0x8000 else value
+
+
+def _word(data: bytes, offset: int) -> int | None:
+    if offset < 0 or offset + 2 > len(data) or offset & 1:
+        return None
+    return struct.unpack_from("<H", data, offset)[0]
+
+
+def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
+    """Run a 3D object program and return (color, vertices) polygons.
+
+    The program starts at byte 0x0A. An empty list means the resource is
+    not a mesh we can decode, or it drew nothing but discs and ellipses.
+    """
+    if len(data) < 16 or struct.unpack_from("<H", data, 0)[0] != 0x000C:
+        return []
+    slots: dict[int, tuple[int, int, int]] = {}
+    polygons = []
+
+    def get(slot: int) -> tuple[int, int, int]:
+        return slots.get(slot, (0, 0, 0))
+
+    def put(slot: int, point: tuple[int, int, int]) -> None:
+        slots[slot] = tuple(_i16(part) for part in point)
+
+    def put_many(dest: int, points) -> None:
+        for index, point in enumerate(points):
+            if point is not None:
+                put(dest + 12 * index, point)
+
+    seen = set()
+    # ip, accumulator xyz, translation xyz, saved translations
+    work = [(0x0A, 0, 0, 0, 0, 0, 0, ())]
+    steps = 0
+    color = 0
+    while work and steps < 120000:
+        ip, bx, dx, bp, tx, ty, tz, saved = work.pop()
+        while steps < 120000:
+            state = (ip, bx, dx, bp, tx, ty, tz)
+            if state in seen:
+                break
+            word = _word(data, ip)
+            opcode = _MODEL_OP.get(word) if word is not None else None
+            if opcode is None:
+                break
+            seen.add(state)
+            steps += 1
+            ip += 2
+            if opcode == 0:
+                bx = dx = bp = 0
+                continue
+            if opcode == 1:
+                bx, dx, bp = get(_word(data, ip))
+                ip += 2
+                continue
+            if opcode == 2:
+                put(_word(data, ip), (bx, dx, bp))
+                ip += 2
+                continue
+            if opcode == 3:
+                x, y, z = get(_word(data, ip))
+                ip += 2
+                bx, dx, bp = _i16((bx + x) >> 1), _i16((dx + y) >> 1), _i16((bp + z) >> 1)
+                continue
+            if opcode == 4:
+                x, y, z = get(_word(data, ip))
+                ip += 2
+                bx, dx, bp = _i16(bx + x), _i16(dx + y), _i16(bp + z)
+                continue
+            if opcode == 5:
+                x, y, z = get(_word(data, ip))
+                ip += 2
+                bx, dx, bp = _i16(bx - x), _i16(dx - y), _i16(bp - z)
+                continue
+            if opcode == 6:
+                bx, dx, bp = _i16(-bx), _i16(-dx), _i16(-bp)
+                continue
+            if opcode == 7:
+                shift = _word(data, ip) & 31
+                ip += 2
+                bx, dx, bp = _i16(bx << shift), _i16(dx << shift), _i16(bp << shift)
+                continue
+            if opcode == 8:
+                shift = _word(data, ip) & 31
+                ip += 2
+                bx, dx, bp = bx >> shift, dx >> shift, bp >> shift
+                continue
+            if opcode == 9 or opcode == 10:
+                count = _word(data, ip)
+                dest = _word(data, ip + 2)
+                src = _word(data, ip + 4)
+                ip += 6
+                if count is None or count > 400:
+                    break
+                for index in range(count):
+                    x, y, z = get(src + 12 * index)
+                    if opcode == 10:
+                        put(dest + 12 * index, (-x, -y, -z))
+                    else:
+                        put(dest + 12 * index, (x + bx, y + dx, z + bp))
+                continue
+            if opcode == 11:
+                kind = _word(data, ip)
+                ip += 2
+                if kind == 0:
+                    x, y, z = (_i16(_word(data, ip + off)) for off in (0, 2, 4))
+                    dest = _word(data, ip + 6)
+                    ip += 8
+                    put_many(dest, [
+                        (x, y, -z), (x, y, z), (-x, y, z), (-x, y, -z),
+                        None, None,
+                        (-x, -y, z), (-x, -y, -z), (x, -y, -z), (x, -y, z),
+                    ])
+                elif kind == 2:
+                    a, c = _i16(_word(data, ip)), _i16(_word(data, ip + 2))
+                    dest = _word(data, ip + 4)
+                    ip += 6
+                    put_many(dest, ((a, 0, -c), (a, 0, c), (-a, 0, c), (-a, 0, -c)))
+                elif kind == 4:
+                    ip += 2  # a live scene object; nothing to bake in
+                elif kind == 8:
+                    a, c = _i16(_word(data, ip)), _i16(_word(data, ip + 2))
+                    dest = _word(data, ip + 4)
+                    ip += 6
+                    put_many(dest, ((a, c, 0), (-a, c, 0), (-a, -c, 0), (a, -c, 0)))
+                else:
+                    break
+                continue
+            if opcode == 13:
+                count = _word(data, ip)
+                dest = _word(data, ip + 2)
+                ip += 4
+                if not count or count > 400 or ip + 6 * count > len(data):
+                    break
+                for index in range(count):
+                    put(dest + 12 * index, struct.unpack_from("<hhh", data, ip))
+                    ip += 6
+                continue
+            if opcode == 14:
+                saved = saved + ((tx, ty, tz),)
+                continue
+            if opcode == 15:
+                if saved:
+                    tx, ty, tz = saved[-1]
+                    saved = saved[:-1]
+                continue
+            if opcode == 16:
+                x, y, z = get(_word(data, ip))
+                ip += 2
+                tx, ty, tz = _i16(tx + x), _i16(ty + y), _i16(tz + z)
+                continue
+            if opcode == 17:
+                ip += 4
+                continue
+            if opcode in (26, 27, 40, 78):
+                count = _word(data, ip)
+                ip += 2
+                if not count or count > 24 or ip + 2 * count > len(data):
+                    break
+                vertices = []
+                for _ in range(count):
+                    x, y, z = get(_word(data, ip))
+                    ip += 2
+                    vertices.append((_i16(x + tx), _i16(y + ty), _i16(z + tz)))
+                if opcode in (40, 78):
+                    extra = _word(data, ip) & 15
+                    ip += 2 + 2 * extra
+                if len(set(vertices)) >= 3:
+                    polygons.append((color & 0xFF, tuple(vertices)))
+                continue
+            if opcode == 28:
+                ip += 4  # disc or point; the outline is not a polygon
+                continue
+            if opcode == 30:
+                ip += 6
+                continue
+            if opcode == 33:
+                color = _word(data, ip)
+                ip += 2
+                continue
+            if opcode == 36:
+                color = _word(data, ip + 2)
+                ip += 4
+                continue
+            if opcode in (37, 77):
+                ip += 4
+                continue
+            if opcode in (48, 49, 50, 38, 34, 39):
+                count = _word(data, ip + 2)
+                if count is None or count > 800:
+                    break
+                ip += 4 + 6 * count
+                continue
+            if opcode == 45:
+                break
+            if opcode == 46:
+                ip = ip + _i16(_word(data, ip))
+                continue
+            if opcode == 47:
+                disp = _i16(_word(data, ip))
+                work.append((ip + 2, bx, dx, bp, tx, ty, tz, saved))
+                ip = ip + disp
+                continue
+            if opcode in (42, 43, 88, 84, 85):
+                disp_at = ip + 2
+                work.append((disp_at + 2, bx, dx, bp, tx, ty, tz, saved))
+                ip = disp_at + _i16(_word(data, disp_at))
+                continue
+            if opcode == 44:
+                work.append((ip + _i16(_word(data, ip)), bx, dx, bp, tx, ty, tz, saved))
+                work.append((ip + 2 + _i16(_word(data, ip + 2)), bx, dx, bp, tx, ty, tz, saved))
+                ip += 6
+                continue
+            if opcode in (20, 18, 19, 21, 23):
+                ip += 2
+                continue
+            if opcode in (12, 24, 25):
+                continue
+            break
+    unique = []
+    have = set()
+    for polygon in polygons:
+        if polygon in have:
+            continue
+        have.add(polygon)
+        unique.append(polygon)
+    return unique
+
+
+def write_glb(path: Path, polygons: list[tuple[int, tuple]]) -> bool:
+    """Write one glTF mesh. Coordinates stay in the game's object space."""
+    positions = []
+    colors = []
+    indices = []
+    for color, vertices in polygons:
+        base = len(positions) // 3
+        red = ((color * 47) & 255) / 255
+        green = ((color * 91 + 40) & 255) / 255
+        blue = ((color * 23 + 80) & 255) / 255
+        for x, y, z in vertices:
+            positions.extend((float(x), float(y), float(z)))
+            colors.extend((red, green, blue))
+        for index in range(1, len(vertices) - 1):
+            indices.extend((base, base + index, base + index + 1))
+    if not indices or len(indices) > 65535:
+        return False
+    pos = struct.pack(f"<{len(positions)}f", *positions)
+    col = struct.pack(f"<{len(colors)}f", *colors)
+    idx = struct.pack(f"<{len(indices)}H", *indices)
+    # Align each view to 4 bytes.
+    def pad(blob: bytes) -> bytes:
+        return blob + b"\x00" * ((4 - len(blob) % 4) % 4)
+    blob = pad(pos) + pad(col) + pad(idx)
+    pos_end = len(pad(pos))
+    col_end = pos_end + len(pad(col))
+    document = {
+        "asset": {"version": "2.0", "generator": "stunt-extract"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0, "name": path.stem}],
+        "meshes": [{"primitives": [{
+            "attributes": {"POSITION": 0, "COLOR_0": 1},
+            "indices": 2,
+            "mode": 4,
+        }]}],
+        "buffers": [{"byteLength": len(blob)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(pos), "target": 34962},
+            {"buffer": 0, "byteOffset": pos_end, "byteLength": len(col), "target": 34962},
+            {"buffer": 0, "byteOffset": col_end, "byteLength": len(idx), "target": 34963},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": len(positions) // 3,
+             "type": "VEC3",
+             "min": [min(positions[0::3]), min(positions[1::3]), min(positions[2::3])],
+             "max": [max(positions[0::3]), max(positions[1::3]), max(positions[2::3])]},
+            {"bufferView": 1, "componentType": 5126, "count": len(colors) // 3,
+             "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5123, "count": len(indices),
+             "type": "SCALAR"},
+        ],
+    }
+    text = json.dumps(document, separators=(",", ":")).encode()
+    text += b" " * ((4 - len(text) % 4) % 4)
+    length = 12 + 8 + len(text) + 8 + len(blob)
+    header = struct.pack("<III", 0x46546C67, 2, length)
+    chunks = (struct.pack("<II", len(text), 0x4E4F534A) + text
+              + struct.pack("<II", len(blob), 0x004E4942) + blob)
+    path.write_bytes(header + chunks)
+    return True
+
+
 def convert_resource(suffix: str, stem: str, index: int, data: bytes,
                      out_dir: Path, notes: list[str],
                      schemes: list[list[tuple[int, int, int]]] | None = None,
                      colors240: list[tuple[int, int, int]] | None = None) -> None:
     del index
     (out_dir / f"{stem}.bin").write_bytes(data)
+    if suffix == ".res":
+        polygons = model_polygons(data)
+        if polygons and write_glb(out_dir / f"{stem}.glb", polygons):
+            notes.append(f"{stem}.glb: {len(polygons)} polygons")
     if suffix == ".res" and data.startswith(b"FORM"):
         try:
             width, height, pixels, palette = decode_ilbm(data)
@@ -708,7 +1012,7 @@ def main() -> None:
              "With --convert, ILBM images and raw width/height sprites are PNG",
              "(raw sprites use the 16-color or 240-color palette stored with them).",
              "Sample WAVs are unsigned 8-bit mono at 6944 Hz.",
-             "Model bytecode stays binary.",
+             "3D objects that decode become .glb meshes in object space.",
              ""]
     if notes:
         lines.append("conversions:")
