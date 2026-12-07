@@ -567,6 +567,15 @@ def _i16(value: int) -> int:
     return value - 0x10000 if value >= 0x8000 else value
 
 
+def _obj(value: int) -> int:
+    """Scale one file coordinate the way an identity object matrix does.
+
+    The matrix is 1.15 fixed point. A 1 on the diagonal is 0x8000, and
+    the generator keeps the high word, which is an arithmetic shift by 1.
+    """
+    return _i16(value) >> 1
+
+
 def _word(data: bytes, offset: int) -> int | None:
     if offset < 0 or offset + 2 > len(data) or offset & 1:
         return None
@@ -583,7 +592,9 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
     runs once. The depth test (opcode 88) keeps the near, detailed side.
     A box generator writes eight corners: the negations of the first
     pair sit six records later, and the negations of the next pair sit
-    two records later.
+    two records later. Generator and point-list coordinates are stored
+    after the 1.15 object matrix, which halves them for an unrotated
+    object. The later vector ops then stay inside 16 bits.
     """
     if len(data) < 16 or struct.unpack_from("<H", data, 0)[0] != 0x000C:
         return []
@@ -690,7 +701,7 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
                     ip += 8
                     if None in parts:
                         return (tx, ty, tz, saved)
-                    x, y, z = (_i16(part) for part in parts[:3])
+                    x, y, z = (_obj(part) for part in parts[:3])
                     # Negations of 0 and 1 land six records later.
                     # Negations of 2 and 3 land two records later.
                     put_many(parts[3], [
@@ -702,7 +713,7 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
                     ip += 6
                     if None in parts:
                         return (tx, ty, tz, saved)
-                    a, c = _i16(parts[0]), _i16(parts[1])
+                    a, c = _obj(parts[0]), _obj(parts[1])
                     put_many(parts[2], ((a, 0, -c), (a, 0, c),
                                         (-a, 0, c), (-a, 0, -c)))
                 elif kind == 4:
@@ -712,7 +723,7 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
                     ip += 6
                     if None in parts:
                         return (tx, ty, tz, saved)
-                    a, c = _i16(parts[0]), _i16(parts[1])
+                    a, c = _obj(parts[0]), _obj(parts[1])
                     put_many(parts[2], ((a, c, 0), (-a, c, 0),
                                         (-a, -c, 0), (a, -c, 0)))
                 else:
@@ -726,7 +737,8 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
                         or ip + 6 * count > len(data)):
                     return (tx, ty, tz, saved)
                 for index in range(count):
-                    put(dest + 12 * index, struct.unpack_from("<hhh", data, ip))
+                    x, y, z = struct.unpack_from("<hhh", data, ip)
+                    put(dest + 12 * index, (_obj(x), _obj(y), _obj(z)))
                     ip += 6
                 continue
             if opcode == 14:

@@ -42,7 +42,9 @@ Vertex slots are 12-byte records (int16 x, y, z). The slot numbers in
 the program are byte offsets of those records. Opcodes 0–10 do vector
 arithmetic on an accumulator and on slots. Opcode 13 is a list of
 object-space points: a count, a destination slot, then that many int16
-triples, which the game rotates by the object matrix. Opcodes 26 and
+triples, which the game multiplies by the object matrix. That matrix
+is 1.15 fixed point, so an unrotated object stores each coordinate
+shifted right by one. The shape generators do the same. Opcodes 26 and
 27 draw a flat polygon: a count, then that many slot words. Opcodes
 40 and 78 are the shaded form of that list, followed by one word whose
 high byte is the base color and whose low nibble is how many further
