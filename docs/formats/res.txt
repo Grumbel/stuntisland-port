@@ -60,7 +60,10 @@ box from three extents, 2 is a quad in the x/z plane, 8 is a quad in
 the x/y plane, and 4 names a live scene object and adds no vertices.
 stunt-extract walks this program. Facing tests keep both sides, each
 with the slots from the test, and stop where the two sides meet so
-the rest of the program runs once. The depth test keeps the near side. The mesh
+the rest of the program runs once. A translation saved before the
+test is restored in that shared tail. The walk keeps the translation
+from the side that ran the tail. The other side stops on the visited
+tail and still has the unpopped value. The depth test keeps the near side. The mesh
 is written as glTF (.glb). The file's Y grows downward, as on the
 VGA, so the exporter negates Y for glTF's Y-up space. It also negates
 X. A single flip would mirror the mesh, and sign text would read

@@ -638,7 +638,11 @@ def model_polygons(data: bytes) -> tuple[list, list, list, list]:
     resource is not a mesh, or it drew nothing.
     Facing tests are exclusive. Each side starts from the slots at the
     test and stops where the sides meet, so the rest of the program
-    runs once. The depth test (opcode 88) keeps the near, detailed side.
+    runs once. A push before the test is popped in that shared tail.
+    The side that actually runs the tail is the one whose translation
+    is kept; the other side stops on the visited tail and still has
+    the unpopped translation. The depth test (opcode 88) keeps the
+    near, detailed side.
     A box generator writes eight corners: the negations of the first
     pair sit six records later, and the negations of the next pair sit
     two records later. Generator and point-list coordinates are stored
@@ -982,12 +986,18 @@ def model_polygons(data: bytes) -> tuple[list, list, list, list]:
                     continue
                 # The two sides meet again. Share the visited set so the
                 # common tail runs once; give each side the slots from here.
+                # A translation pushed before the test is popped in that
+                # tail. The side that reaches the tail first runs the pop.
+                # The other side stops on the visited pop and still holds
+                # the pushed translation, so keep the shorter stack.
                 snap = dict(slots)
-                run(taken, bx, dx, bp, tx, ty, tz, saved, dict(snap),
-                    seen, [color[0]], [ink[0]])
-                run(other, bx, dx, bp, tx, ty, tz, saved, snap,
-                    seen, [color[0]], [ink[0]])
-                return (tx, ty, tz, saved)
+                first = run(taken, bx, dx, bp, tx, ty, tz, saved,
+                            dict(snap), seen, [color[0]], [ink[0]])
+                second = run(other, bx, dx, bp, tx, ty, tz, saved, snap,
+                             seen, [color[0]], [ink[0]])
+                if len(second[3]) < len(first[3]):
+                    return second
+                return first
             if opcode == 44:
                 first = _word(data, ip)
                 second = _word(data, ip + 2)
