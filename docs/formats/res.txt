@@ -57,7 +57,8 @@ builds a shape into slots. Its first word selects the shape: 0 is a
 box from three extents, 2 is a quad in the x/z plane, 8 is a quad in
 the x/y plane, and 4 names a live scene object and adds no vertices.
 stunt-extract walks this program. Facing tests keep both sides, each
-with its own slots, and the depth test keeps the near side. The mesh
+with the slots from the test, and stop where the two sides meet so
+the rest of the program runs once. The depth test keeps the near side. The mesh
 is written as glTF (.glb). The file's Y grows downward, as on the
 VGA, so the exporter negates Y for glTF's Y-up space. Face colors
 come from the 240-color table in SPRITES.RES. Discs, ellipses, and

@@ -578,8 +578,12 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
 
     The program starts at byte 0x0A. An empty list means the resource is
     not a mesh we can decode, or it drew nothing but discs and ellipses.
-    Facing tests are exclusive, so each side keeps its own vertex slots.
-    The depth test (opcode 88) keeps the near, detailed side.
+    Facing tests are exclusive. Each side starts from the slots at the
+    test and stops where the sides meet, so the rest of the program
+    runs once. The depth test (opcode 88) keeps the near, detailed side.
+    A box generator writes eight corners: the negations of the first
+    pair sit six records later, and the negations of the next pair sit
+    two records later.
     """
     if len(data) < 16 or struct.unpack_from("<H", data, 0)[0] != 0x000C:
         return []
@@ -630,8 +634,9 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
             if opcode == 3:
                 x, y, z = get(_word(data, ip))
                 ip += 2
-                bx, dx, bp = (_i16((bx + x) >> 1), _i16((dx + y) >> 1),
-                              _i16((bp + z) >> 1))
+                # Average is a 16-bit add, then an arithmetic shift.
+                bx, dx, bp = (_i16(bx + x) >> 1, _i16(dx + y) >> 1,
+                              _i16(bp + z) >> 1)
                 continue
             if opcode == 4:
                 x, y, z = get(_word(data, ip))
@@ -686,10 +691,11 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
                     if None in parts:
                         return (tx, ty, tz, saved)
                     x, y, z = (_i16(part) for part in parts[:3])
+                    # Negations of 0 and 1 land six records later.
+                    # Negations of 2 and 3 land two records later.
                     put_many(parts[3], [
                         (x, y, -z), (x, y, z), (-x, y, z), (-x, y, -z),
-                        None, None,
-                        (-x, -y, z), (-x, -y, -z), (x, -y, -z), (x, -y, z),
+                        (x, -y, -z), (x, -y, z), (-x, -y, z), (-x, -y, -z),
                     ])
                 elif kind == 2:
                     parts = [_word(data, ip + off) for off in (0, 2, 4)]
@@ -820,11 +826,13 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
                     # Vertex z above the threshold is the far hull.
                     ip = taken
                     continue
+                # The two sides meet again. Share the visited set so the
+                # common tail runs once; give each side the slots from here.
                 snap = dict(slots)
                 run(taken, bx, dx, bp, tx, ty, tz, saved, dict(snap),
-                    set(seen), [color[0]])
+                    seen, [color[0]])
                 run(other, bx, dx, bp, tx, ty, tz, saved, snap,
-                    set(seen), [color[0]])
+                    seen, [color[0]])
                 return (tx, ty, tz, saved)
             if opcode == 44:
                 first = _word(data, ip)
