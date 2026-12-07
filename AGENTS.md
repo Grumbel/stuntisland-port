@@ -117,8 +117,9 @@ When adding a source file, update the source list in `flake.nix` (`mkNative`).
 `tools/` contains `patch3.sh` (installs Disney Patch #3 into a new game copy),
 `capture-reference.c` (an LD_PRELOAD SDL2 shim that captures DOSBox-X
 frames), `pack-vga-frame.py` (converts a captured RGB frame into the
-indexed `.frame` format), and `dump-set.py` (prints the event scripts of a
-`.SET` scene file).
+indexed `.frame` format), `dump-set.py` (prints the event scripts of a
+`.SET` scene file), and `extract-assets.py` (unpacks RS archives and
+optionally converts known payloads).
 
 ## Reference material
 

@@ -78,6 +78,21 @@ HELP
             '';
             meta.mainProgram = name;
           };
+          stunt-extract = pkgs.stdenv.mkDerivation {
+            pname = "stunt-extract";
+            version = "0.1.0";
+            src = ./tools;
+            strictDeps = true;
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            installPhase = ''
+              runHook preInstall
+              install -Dm644 extract-assets.py dump-set.py -t "$out/share/stunt-island"
+              makeWrapper ${pkgs.python3}/bin/python3 "$out/bin/stunt-extract" \
+                --add-flags "$out/share/stunt-island/extract-assets.py"
+              runHook postInstall
+            '';
+            meta.mainProgram = "stunt-extract";
+          };
           patch3 = pkgs.writeShellApplication {
             name = "stunt-patch3";
             runtimeInputs = [ pkgs.coreutils pkgs.unzip ];
@@ -116,11 +131,11 @@ HELP
             '';
           };
         in {
-          inherit stunt playone makeone capture-reference frame-viewer stunt-sdl3 patch3;
+          inherit stunt playone makeone capture-reference frame-viewer stunt-sdl3 patch3 stunt-extract;
           startup-probe = stunt-sdl3;
           default = pkgs.symlinkJoin {
             name = "stunt-island-reference";
-            paths = [ stunt playone makeone capture-reference frame-viewer stunt-sdl3 patch3 ];
+            paths = [ stunt playone makeone capture-reference frame-viewer stunt-sdl3 patch3 stunt-extract ];
             meta.mainProgram = "stunt";
           };
         });
@@ -146,6 +161,11 @@ HELP
             type = "app";
             program = nixpkgs.lib.getExe self.packages.${system}.patch3;
             meta.description = "Apply Disney Patch #3 to a fresh copy of the game data";
+          };
+          stunt-extract = {
+            type = "app";
+            program = nixpkgs.lib.getExe self.packages.${system}.stunt-extract;
+            meta.description = "Extract Stunt Island resources and convert known payloads";
           };
           frame-viewer = {
             type = "app";

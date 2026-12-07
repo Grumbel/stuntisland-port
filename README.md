@@ -54,6 +54,7 @@ hyphen.
 | `startup-probe` | Alias for `stunt-sdl3`, with the same arguments. |
 | `patch3` | `GAME_DIRECTORY SIPatch.zip NEW_GAME_DIRECTORY`. Install Disney's official update into a new copy. The destination's parent must exist. |
 | `frame-viewer` | `FRAME [OUTPUT.bmp]`. Display an indexed VGA frame or export a 320×200 BMP. See the [frame format](docs/REVERSE_ENGINEERING.md#native-sdl3-video). |
+| `stunt-extract` | `[-c] GAME_DIRECTORY OUTPUT_DIRECTORY`. Unpack RS archives into numbered resources. `-c` also writes PNG for IFF ILBM images, raw indexed sprites, and `PFONT.BIN`; text for `.SET` scenes, pilots, `GAME.CFG`, `GAME.VAR`, film headers, and contest briefings; WAV for Creative Voice files; and `.xmi` for XMIDI cues. 3D model bytecode and PCM banks stay binary. |
 | `stunt`, `playone`, `makeone` | `[GAME_DIRECTORY [DOS_ARGUMENTS...]]`. Run the corresponding original executable through DOSBox-X. The directory defaults to `./StuntIsl`. Additional arguments are simple DOS tokens containing letters, digits, underscores, periods, slashes, backslashes, or hyphens. |
 | Default (`nix run .`) | Alias for the DOSBox-X `stunt` app. |
 

@@ -1,0 +1,553 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com>
+
+"""Extract Stunt Island assets and optionally convert known payloads.
+
+Reads a game directory (the extracted 1992 release) and writes one
+directory of resources. RS archives (.RES, .SMP, .ZCR, .ESS, .XMI,
+.XMA, .XMM, .XMP) are unpacked. Other files are copied.
+
+With --convert, payloads whose layout is documented are also written
+in a common form: IFF ILBM and raw indexed sprites become PNG, the
+pilot font becomes a PNG sheet, Creative Voice files become WAV, XMIDI
+members are saved without the leading type byte, and .SET scenes,
+pilots, configuration, film headers, and contest briefings become
+text. Model bytecode is not written as glTF; the polygon program is
+only partly decoded, so those resources stay binary.
+"""
+
+import argparse
+import contextlib
+import importlib.util
+import io
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+RS_SUFFIXES = {".res", ".smp", ".zcr", ".ess", ".xmi", ".xma", ".xmm", ".xmp"}
+SKIP_NAMES = {"file_id.diz"}
+
+
+def load_dump_set():
+    path = Path(__file__).resolve().parent / "dump-set.py"
+    spec = importlib.util.spec_from_file_location("dump_set", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def safe_name(text: str, fallback: str) -> str:
+    cleaned = []
+    for char in text:
+        if char.isalnum() or char in "._- ":
+            cleaned.append(char)
+        else:
+            cleaned.append("_")
+    name = "".join(cleaned).strip(" .")
+    return name or fallback
+
+
+def png_chunk(tag: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(
+        ">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+
+def write_png(path: Path, width: int, height: int, pixels: bytes,
+              palette: list[tuple[int, int, int]] | None = None) -> None:
+    """Write an 8-bit indexed or 24-bit RGB PNG. pixels is row-major."""
+    if palette is None:
+        raw = b"".join(b"\x00" + pixels[y * width * 3:(y + 1) * width * 3]
+                       for y in range(height))
+        color_type = 2
+    else:
+        raw = b"".join(b"\x00" + pixels[y * width:(y + 1) * width]
+                       for y in range(height))
+        color_type = 3
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    parts = [b"\x89PNG\r\n\x1a\n", png_chunk(b"IHDR", ihdr)]
+    if palette is not None:
+        plte = b"".join(bytes(rgb) for rgb in palette)
+        parts.append(png_chunk(b"PLTE", plte))
+    parts.append(png_chunk(b"IDAT", zlib.compress(raw, 9)))
+    parts.append(png_chunk(b"IEND", b""))
+    path.write_bytes(b"".join(parts))
+
+
+def gray_palette() -> list[tuple[int, int, int]]:
+    return [(index, index, index) for index in range(256)]
+
+
+def rs_parse(data: bytes) -> tuple[int, list[bytes], bytes]:
+    if len(data) < 8 or data[:2] != b"RS":
+        raise ValueError("not an RS archive")
+    archive_id = struct.unpack_from("<H", data, 2)[0]
+    name_at = struct.unpack_from("<I", data, 4)[0]
+    if name_at < 8 or name_at > len(data) or (name_at - 8) % 4:
+        raise ValueError("bad RS name-table offset")
+    offsets = list(struct.unpack_from("<" + "I" * ((name_at - 8) // 4), data, 8))
+    if len(offsets) < 2 or offsets[-1] != len(data):
+        raise ValueError("bad RS offset table")
+    if any(offsets[i] > offsets[i + 1] or offsets[i] > len(data)
+           for i in range(len(offsets) - 1)):
+        raise ValueError("RS offsets are not monotonic")
+    resources = [data[offsets[i]:offsets[i + 1]] for i in range(len(offsets) - 1)]
+    names = data[name_at:offsets[0]]
+    return archive_id, resources, names
+
+
+def printable_names(blob: bytes) -> list[str] | None:
+    if not blob:
+        return []
+    parts = blob.split(b"\0")
+    if parts and parts[-1] == b"":
+        parts = parts[:-1]
+    names = []
+    for part in parts:
+        try:
+            text = part.decode("latin-1")
+        except UnicodeError:
+            return None
+        if not text or any(ord(char) < 32 or ord(char) > 126 for char in text):
+            return None
+        names.append(text)
+    return names
+
+
+def member_names(name_blob: bytes, count: int) -> list[str]:
+    """Pair a clean name table with resources when the counts agree.
+
+    Shape libraries often store a title plus names that do not match
+    the resource count. Those stay numbered.
+    """
+    names = printable_names(name_blob)
+    if names is None:
+        return [f"{index:04d}" for index in range(count)]
+    body = names[1:] if names and len(names) == count + 1 else names
+    if len(body) != count:
+        return [f"{index:04d}" for index in range(count)]
+    used = {}
+    result = []
+    for index, name in enumerate(body):
+        stem = safe_name(name, f"{index:04d}")
+        used[stem] = used.get(stem, 0) + 1
+        if used[stem] > 1:
+            stem = f"{stem}_{used[stem]}"
+        result.append(f"{index:04d}_{stem}")
+    return result
+
+
+def unpack_packbits(data: bytes, size: int) -> bytes:
+    out = bytearray()
+    pos = 0
+    while len(out) < size:
+        if pos >= len(data):
+            raise ValueError("ILBM BODY ended early")
+        control = data[pos]
+        pos += 1
+        if control > 128:
+            if pos >= len(data):
+                raise ValueError("ILBM BODY ended early")
+            out.extend(bytes([data[pos]]) * (257 - control))
+            pos += 1
+        elif control < 128:
+            take = control + 1
+            out.extend(data[pos:pos + take])
+            pos += take
+        # 128 is a no-op
+    return bytes(out[:size])
+
+
+def decode_ilbm(data: bytes) -> tuple[int, int, bytes, list[tuple[int, int, int]]]:
+    if not data.startswith(b"FORM") or data[8:12] != b"ILBM":
+        raise ValueError("not an ILBM")
+    pos = 12
+    bmhd = cmap = body = None
+    while pos + 8 <= len(data):
+        tag = data[pos:pos + 4]
+        size = struct.unpack_from(">I", data, pos + 4)[0]
+        pos += 8
+        chunk = data[pos:pos + size]
+        pos += size + (size & 1)
+        if tag == b"BMHD":
+            bmhd = chunk
+        elif tag == b"CMAP":
+            cmap = chunk
+        elif tag == b"BODY":
+            body = chunk
+    if bmhd is None or body is None or len(bmhd) < 20:
+        raise ValueError("ILBM is missing BMHD or BODY")
+    width, height = struct.unpack_from(">HH", bmhd, 0)
+    planes = bmhd[8]
+    masking = bmhd[9]
+    compression = bmhd[10]
+    if planes < 1 or planes > 8 or width < 1 or height < 1:
+        raise ValueError("unsupported ILBM depth")
+    row_bytes = ((width + 15) // 16) * 2
+    plane_count = planes + (1 if masking == 1 else 0)
+    raw_size = row_bytes * plane_count * height
+    if compression == 1:
+        raw = unpack_packbits(body, raw_size)
+    elif compression == 0:
+        raw = body[:raw_size]
+    else:
+        raise ValueError(f"unsupported ILBM compression {compression}")
+    pixels = bytearray(width * height)
+    stride = row_bytes * plane_count
+    for y in range(height):
+        row = raw[y * stride:(y + 1) * stride]
+        for plane in range(planes):
+            bits = row[plane * row_bytes:(plane + 1) * row_bytes]
+            for x in range(width):
+                byte = bits[x // 8]
+                if byte & (0x80 >> (x & 7)):
+                    pixels[y * width + x] |= 1 << plane
+    if cmap:
+        palette = [tuple(cmap[i:i + 3]) for i in range(0, len(cmap) - 2, 3)]
+    else:
+        palette = []
+    while len(palette) < 256:
+        palette.append((0, 0, 0))
+    return width, height, bytes(pixels), palette[:256]
+
+
+def raw_sprite(data: bytes) -> tuple[int, int, bytes] | None:
+    """Width and height words, two reserved bytes, then one index per pixel."""
+    if len(data) < 6:
+        return None
+    width, height = struct.unpack_from("<HH", data, 0)
+    if not (1 <= width <= 320 and 1 <= height <= 200):
+        return None
+    if len(data) != 6 + width * height:
+        return None
+    return width, height, data[6:]
+
+
+def write_indexed_png(path: Path, width: int, height: int, pixels: bytes,
+                      palette: list[tuple[int, int, int]] | None = None) -> None:
+    write_png(path, width, height, pixels, palette or gray_palette())
+
+
+def convert_pfont(data: bytes, path: Path) -> bool:
+    """96 glyphs, ASCII 0x20 through 0x7F: a width byte and 11 row bytes."""
+    if len(data) != 96 * 12:
+        return False
+    cell_w, cell_h, columns = 8, 11, 16
+    rows = 6
+    image = bytearray(columns * cell_w * rows * cell_h)
+    for index in range(96):
+        glyph = data[index * 12:(index + 1) * 12]
+        width = min(glyph[0], 8)
+        ox = (index % columns) * cell_w
+        oy = (index // columns) * cell_h
+        for row in range(cell_h):
+            bits = glyph[1 + row]
+            for col in range(width):
+                if bits & (0x80 >> col):
+                    x = ox + col
+                    y = oy + row
+                    image[y * columns * cell_w + x] = 255
+    write_indexed_png(path, columns * cell_w, rows * cell_h, bytes(image))
+    return True
+
+
+def cstring(data: bytes, offset: int) -> str | None:
+    end = data.find(b"\0", offset)
+    if end < 0:
+        return None
+    text = data[offset:end]
+    if not text or any(byte < 32 or byte > 126 for byte in text):
+        return None
+    return text.decode("latin-1")
+
+
+def convert_film(data: bytes) -> str | None:
+    if len(data) < 7 or data[:4] != b"FILM":
+        return None
+    flags = struct.unpack_from("<H", data, 4)[0]
+    kind = "take" if flags & 0x8000 else "film"
+    lines = [f"{kind}, flags {flags:#06x}, {len(data)} bytes"]
+    if data[6] == 0 and len(data) > 7 and data[7] == 0x99:
+        title = cstring(data, 8)
+        if title:
+            lines.append(f"title: {title}")
+    lines.append("The rest of the event stream is not decoded.")
+    return "\n".join(lines) + "\n"
+
+
+def convert_pilot(data: bytes, filename: str) -> str | None:
+    if len(data) != 210:
+        return None
+    real = data[:31].split(b"\0")[0].decode("latin-1")
+    count = data[31]
+    if count > 40:
+        return None
+    nicknames = ["Ace", "Porkins", "Stunty", "Weasel", "Wolverine",
+                 "Killer", "Bailout", "Cobra", "Ladyhawk"]
+    lines = [f"pilot file {filename}", f"real name: {real}",
+             f"contest records: {count}"]
+    lines.append("standings:")
+    for index, name in enumerate(nicknames):
+        value = struct.unpack_from("<H", data, 32 + index * 2)[0]
+        lines.append(f"  {name}: {value}")
+    lines.append("scenes:")
+    for index in range(count):
+        scene = data[50 + index * 4]
+        state = data[51 + index * 4]
+        dollars = struct.unpack_from("<h", data, 52 + index * 4)[0]
+        takes = state & 0x7F
+        done = "finished" if state & 0x80 else "open"
+        lines.append(f"  scene {scene}: {done}, takes {takes}, ${dollars}")
+    return "\n".join(lines) + "\n"
+
+
+def convert_game_cfg(data: bytes) -> str | None:
+    if len(data) < 1:
+        return None
+    devices = {0: "joystick", 1: "mouse", 2: "keyboard",
+               3: "joystick with throttle"}
+    device = devices.get(data[0], f"unknown ({data[0]})")
+    rest = " ".join(f"{byte:02x}" for byte in data[1:])
+    return f"flight control: {device}\nstored option bytes: {rest}\n"
+
+
+def convert_game_var(data: bytes) -> str | None:
+    if len(data) != 28:
+        return None
+    words = struct.unpack_from("<14H", data, 0)
+    lines = ["GAME.VAR", f"leading words: {' '.join(f'{word:04x}' for word in words[:6])}",
+             f"X min {words[6]}  center {words[7]}  max {words[8]}",
+             f"Y min {words[9]}  center {words[10]}  max {words[11]}",
+             f"throttle full {words[12]}  idle {words[13]}"]
+    return "\n".join(lines) + "\n"
+
+
+def convert_install_cfg(data: bytes) -> str:
+    strings = []
+    index = 0
+    while index < len(data):
+        end = data.find(b"\0", index)
+        if end < 0:
+            break
+        chunk = data[index:end]
+        if len(chunk) >= 4 and all(32 <= byte < 127 for byte in chunk):
+            strings.append(chunk.decode("latin-1"))
+        index = end + 1
+    lines = ["INSTALL.CFG counted script. Text entries:"]
+    lines.extend(f"  {text}" for text in strings)
+    return "\n".join(lines) + "\n"
+
+
+def convert_scenes(data: bytes) -> str:
+    lines = []
+    if data and data[0] <= 3:
+        lines.append(f"leading byte: {data[0]}")
+        rest = data[1:]
+    else:
+        rest = data
+    for part in rest.split(b"\0"):
+        if len(part) >= 2 and all(32 <= byte < 127 or byte in (9, 10, 13)
+                                  for byte in part):
+            lines.append(part.decode("latin-1"))
+        elif part:
+            break
+    if not lines:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+def convert_voc(data: bytes, path: Path) -> bool:
+    signature = b"Creative Voice File\x1a"
+    if not data.startswith(signature) or len(data) < 26:
+        return False
+    offset = struct.unpack_from("<H", data, 20)[0]
+    samples = bytearray()
+    rate = None
+    pos = offset
+    while pos < len(data):
+        kind = data[pos]
+        pos += 1
+        if kind == 0:
+            break
+        if pos + 3 > len(data):
+            return False
+        size = data[pos] | data[pos + 1] << 8 | data[pos + 2] << 16
+        pos += 3
+        block = data[pos:pos + size]
+        pos += size
+        if kind == 1 and len(block) >= 2:
+            freq = block[0]
+            codec = block[1]
+            if codec != 0:
+                return False
+            rate = 1_000_000 // (256 - freq)
+            samples.extend(block[2:])
+        elif kind == 2:
+            samples.extend(block)
+        elif kind in (6, 7):
+            continue
+        else:
+            return False
+    if rate is None or not samples:
+        return False
+    payload = bytes(samples)
+    header = struct.pack("<4sI4s4sIHHIIHH4sI",
+                         b"RIFF", 36 + len(payload), b"WAVE",
+                         b"fmt ", 16, 1, 1, rate, rate, 1, 8,
+                         b"data", len(payload))
+    path.write_bytes(header + payload)
+    return True
+
+
+def write_xmidi(data: bytes, path: Path) -> bool:
+    if len(data) < 13 or data[0] != 3 or data[1:5] != b"FORM":
+        return False
+    path.write_bytes(data[1:])
+    return True
+
+
+def convert_resource(suffix: str, stem: str, index: int, data: bytes,
+                     out_dir: Path, notes: list[str]) -> None:
+    del index
+    (out_dir / f"{stem}.bin").write_bytes(data)
+    if suffix == ".res" and data.startswith(b"FORM"):
+        try:
+            width, height, pixels, palette = decode_ilbm(data)
+        except ValueError as error:
+            notes.append(f"{stem}: ILBM not converted ({error})")
+        else:
+            write_indexed_png(out_dir / f"{stem}.png", width, height, pixels, palette)
+            notes.append(f"{stem}.png: {width}x{height} ILBM")
+            return
+    if suffix == ".res":
+        sprite = raw_sprite(data)
+        if sprite:
+            width, height, pixels = sprite
+            write_indexed_png(out_dir / f"{stem}.png", width, height, pixels)
+            notes.append(f"{stem}.png: {width}x{height} indexed sprite")
+            return
+        if out_dir.name.upper().startswith("SCENES"):
+            text = convert_scenes(data)
+            if text:
+                (out_dir / f"{stem}.txt").write_text(text)
+                notes.append(f"{stem}.txt: contest briefing")
+    if suffix in {".xmi", ".xma", ".xmm", ".xmp"} and write_xmidi(
+            data, out_dir / f"{stem}.xmi"):
+        notes.append(f"{stem}.xmi: XMIDI")
+
+
+def extract_rs(path: Path, out_root: Path, game: Path, convert: bool,
+               notes: list[str]) -> None:
+    archive_id, resources, name_blob = rs_parse(path.read_bytes())
+    relative = path.relative_to(game)
+    dest = out_root / relative.with_suffix("")
+    dest.mkdir(parents=True, exist_ok=True)
+    names = member_names(name_blob, len(resources))
+    lines = [f"{relative}  id {archive_id:#06x}  {len(resources)} resources",
+             ""]
+    raw_names = printable_names(name_blob)
+    if raw_names:
+        lines.append("name table:")
+        lines.extend(f"  {name}" for name in raw_names)
+        lines.append("")
+    for index, (stem, blob) in enumerate(zip(names, resources)):
+        lines.append(f"{stem}  {len(blob)} bytes")
+        if convert:
+            convert_resource(path.suffix.lower(), stem, index, blob, dest, notes)
+        else:
+            (dest / f"{stem}.bin").write_bytes(blob)
+    (dest / "index.txt").write_text("\n".join(lines) + "\n")
+
+
+def extract_file(path: Path, out_root: Path, game: Path, convert: bool,
+                 dump_set, notes: list[str]) -> None:
+    relative = path.relative_to(game)
+    suffix = path.suffix.lower()
+    data = path.read_bytes()
+    dest = out_root / relative
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if suffix in RS_SUFFIXES:
+        try:
+            extract_rs(path, out_root, game, convert, notes)
+            return
+        except ValueError as error:
+            notes.append(f"{relative}: kept whole ({error})")
+    dest.write_bytes(data)
+    if not convert:
+        return
+    text = None
+    if suffix == ".set":
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            dump_set.dump(path)
+        text = buffer.getvalue()
+        text_path = dest.with_suffix(".txt")
+    elif suffix in {".flm", ".tke"}:
+        text = convert_film(data)
+        text_path = dest.with_suffix(".txt")
+    elif suffix == ".cfg" and path.name.upper() == "GAME.CFG":
+        text = convert_game_cfg(data)
+        text_path = dest.with_suffix(".txt")
+    elif suffix == ".cfg" and path.name.upper() == "INSTALL.CFG":
+        text = convert_install_cfg(data)
+        text_path = dest.with_suffix(".txt")
+    elif suffix == ".var":
+        text = convert_game_var(data)
+        text_path = dest.with_suffix(".txt")
+    elif suffix == ".voc":
+        if convert_voc(data, dest.with_suffix(".wav")):
+            notes.append(f"{relative}: WAV")
+        return
+    elif suffix == ".bin" and path.name.upper() == "PFONT.BIN":
+        if convert_pfont(data, dest.with_suffix(".png")):
+            notes.append("PFONT.BIN: glyph sheet")
+        return
+    elif path.parent.name.upper() == "PILOTS" and suffix != ".txt":
+        text = convert_pilot(data, path.name)
+        text_path = dest.with_suffix(dest.suffix + ".txt")
+    if text:
+        text_path.write_text(text)
+        notes.append(f"{text_path.relative_to(out_root)}: text")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("game", type=Path, help="extracted game directory")
+    parser.add_argument("output", type=Path, help="directory to create")
+    parser.add_argument("-c", "--convert", action="store_true",
+                        help="also write PNG, text, WAV, and XMIDI files")
+    args = parser.parse_args()
+    game = args.game.resolve()
+    output = args.output
+    if not (game / "STUNT.EXE").is_file() and not (game / "RES").is_dir():
+        parser.error(f"{game} does not look like a Stunt Island directory")
+    if output.exists() and any(output.iterdir()):
+        parser.error(f"{output} already exists and is not empty")
+    output.mkdir(parents=True, exist_ok=True)
+    dump_set = load_dump_set() if args.convert else None
+    notes = []
+    files = sorted(path for path in game.rglob("*")
+                   if path.is_file() and path.name.lower() not in SKIP_NAMES)
+    for path in files:
+        extract_file(path, output, game, args.convert, dump_set, notes)
+    summary = output / "README.txt"
+    lines = [f"Extracted from {game}",
+             f"convert: {'yes' if args.convert else 'no'}",
+             "",
+             "RS archives are directories of numbered resources plus index.txt.",
+             "With --convert, ILBM images and raw width/height sprites are PNG",
+             "(sprites use a gray palette; the game palette is not in the sprite).",
+             "Model bytecode, digitized music, and .SMP samples stay binary.",
+             ""]
+    if notes:
+        lines.append("conversions:")
+        lines.extend(f"  {note}" for note in notes)
+    summary.write_text("\n".join(lines) + "\n")
+    print(f"wrote {output} ({len(files)} files)")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        sys.exit(0)
