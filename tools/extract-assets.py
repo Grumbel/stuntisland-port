@@ -78,6 +78,46 @@ def gray_palette() -> list[tuple[int, int, int]]:
     return [(index, index, index) for index in range(256)]
 
 
+def palette_16(data: bytes) -> list[tuple[int, int, int]] | None:
+    """A FASTSPR color scheme: a byte count of 48, then 16 RGB triples.
+
+    Cockpit and gauge sprites store pixels as 0 (black) or 0xF0–0xFF,
+    and the game copies one of these schemes into that DAC range.
+    """
+    if len(data) != 50 or struct.unpack_from("<H", data, 0)[0] != 48:
+        return None
+    return [tuple(data[2 + index:5 + index]) for index in range(0, 48, 3)]
+
+
+def palette_240(data: bytes) -> list[tuple[int, int, int]] | None:
+    """SPRITES.RES color table: a byte count of 720, then 240 RGB triples."""
+    if len(data) != 722 or struct.unpack_from("<H", data, 0)[0] != 720:
+        return None
+    return [tuple(data[2 + index:5 + index]) for index in range(0, 720, 3)]
+
+
+def high_bank(pixels: bytes) -> bool:
+    used = set(pixels)
+    used.discard(0)
+    return bool(used) and min(used) >= 0xF0
+
+
+def sprite_palette(pixels: bytes,
+                   schemes: list[list[tuple[int, int, int]]],
+                   colors240: list[tuple[int, int, int]] | None
+                   ) -> list[tuple[int, int, int]]:
+    palette = gray_palette()
+    if high_bank(pixels) and schemes:
+        for index, rgb in enumerate(schemes[0]):
+            palette[0xF0 + index] = rgb
+        palette[0] = schemes[0][0]
+        return palette
+    if colors240 is not None:
+        for index, rgb in enumerate(colors240):
+            palette[index] = rgb
+    return palette
+
+
 def rs_parse(data: bytes) -> tuple[int, list[bytes], bytes]:
     if len(data) < 8 or data[:2] != b"RS":
         raise ValueError("not an RS archive")
@@ -407,7 +447,9 @@ def write_xmidi(data: bytes, path: Path) -> bool:
 
 
 def convert_resource(suffix: str, stem: str, index: int, data: bytes,
-                     out_dir: Path, notes: list[str]) -> None:
+                     out_dir: Path, notes: list[str],
+                     schemes: list[list[tuple[int, int, int]]] | None = None,
+                     colors240: list[tuple[int, int, int]] | None = None) -> None:
     del index
     (out_dir / f"{stem}.bin").write_bytes(data)
     if suffix == ".res" and data.startswith(b"FORM"):
@@ -423,8 +465,10 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
         sprite = raw_sprite(data)
         if sprite:
             width, height, pixels = sprite
-            write_indexed_png(out_dir / f"{stem}.png", width, height, pixels)
-            notes.append(f"{stem}.png: {width}x{height} indexed sprite")
+            palette = sprite_palette(pixels, schemes or [], colors240)
+            write_indexed_png(out_dir / f"{stem}.png", width, height, pixels, palette)
+            kind = "16-color scheme" if high_bank(pixels) and schemes else "palette"
+            notes.append(f"{stem}.png: {width}x{height} indexed sprite, {kind}")
             return
         if out_dir.name.upper().startswith("SCENES"):
             text = convert_scenes(data)
@@ -442,6 +486,18 @@ def extract_rs(path: Path, out_root: Path, game: Path, convert: bool,
     relative = path.relative_to(game)
     dest = out_root / relative.with_suffix("")
     dest.mkdir(parents=True, exist_ok=True)
+    schemes = [parsed for blob in resources if (parsed := palette_16(blob))]
+    colors240 = next((parsed for blob in resources if (parsed := palette_240(blob))),
+                     None)
+    if colors240 is None:
+        shared = game / "RES" / "SPRITES.RES"
+        if shared.is_file() and path.resolve() != shared.resolve():
+            try:
+                _, shared_res, _ = rs_parse(shared.read_bytes())
+            except ValueError:
+                shared_res = []
+            colors240 = next((parsed for blob in shared_res
+                              if (parsed := palette_240(blob))), None)
     names = member_names(name_blob, len(resources))
     lines = [f"{relative}  id {archive_id:#06x}  {len(resources)} resources",
              ""]
@@ -453,7 +509,8 @@ def extract_rs(path: Path, out_root: Path, game: Path, convert: bool,
     for index, (stem, blob) in enumerate(zip(names, resources)):
         lines.append(f"{stem}  {len(blob)} bytes")
         if convert:
-            convert_resource(path.suffix.lower(), stem, index, blob, dest, notes)
+            convert_resource(path.suffix.lower(), stem, index, blob, dest, notes,
+                             schemes, colors240)
         else:
             (dest / f"{stem}.bin").write_bytes(blob)
     (dest / "index.txt").write_text("\n".join(lines) + "\n")
@@ -536,7 +593,7 @@ def main() -> None:
              "",
              "RS archives are directories of numbered resources plus index.txt.",
              "With --convert, ILBM images and raw width/height sprites are PNG",
-             "(sprites use a gray palette; the game palette is not in the sprite).",
+             "(raw sprites use the 16-color or 240-color palette stored with them).",
              "Model bytecode, digitized music, and .SMP samples stay binary.",
              ""]
     if notes:
