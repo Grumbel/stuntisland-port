@@ -290,25 +290,24 @@ def write_indexed_png(path: Path, width: int, height: int, pixels: bytes,
 
 
 def convert_pfont(data: bytes, path: Path) -> bool:
-    """96 glyphs, ASCII 0x20 through 0x7F: a width byte and 11 row bytes."""
-    if len(data) != 96 * 12:
+    """Screen font: 256 width bytes, then 8-byte bitmaps at offset 0x80."""
+    if len(data) != 0x480:
         return False
-    cell_w, cell_h, columns = 8, 11, 16
+    cell, columns, count = 8, 16, 96
     rows = 6
-    image = bytearray(columns * cell_w * rows * cell_h)
-    for index in range(96):
-        glyph = data[index * 12:(index + 1) * 12]
-        width = min(glyph[0], 8)
-        ox = (index % columns) * cell_w
-        oy = (index // columns) * cell_h
-        for row in range(cell_h):
-            bits = glyph[1 + row]
+    image = bytearray(columns * cell * rows * cell)
+    for index in range(count):
+        char = 0x20 + index
+        width = min(data[char], 8)
+        glyph = data[0x80 + char * 8:0x80 + (char + 1) * 8]
+        ox = (index % columns) * cell
+        oy = (index // columns) * cell
+        for row in range(cell):
+            bits = glyph[row]
             for col in range(width):
                 if bits & (0x80 >> col):
-                    x = ox + col
-                    y = oy + row
-                    image[y * columns * cell_w + x] = 255
-    write_indexed_png(path, columns * cell_w, rows * cell_h, bytes(image))
+                    image[(oy + row) * columns * cell + ox + col] = 255
+    write_indexed_png(path, columns * cell, rows * cell, bytes(image))
     return True
 
 

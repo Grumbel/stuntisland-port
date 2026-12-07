@@ -73,21 +73,41 @@ The step routine reads command bytes until 0xFF.
             snapshot (the same double buffer as a keyframe).
 0xA0–0xAF   One u16 written straight into channel (byte & 15).
             Sixteen channels. They are not object positions. The
-            renderer reads channel N as the zoom of camera N:
-            0x2000 is the flight default, INTRO's overhead is
-            0xACCC, and its long shot is 0x5000. Channel 10 climbs
-            through a shot and resets when the view changes. The
-            view itself is not a channel.
+            renderer reads channel N as the zoom of camera N for
+            N in 0–7: 0x2000 is the flight default, INTRO's
+            overhead is 0xACCC, and its long shot is 0x5000.
+            Channel 10 climbs through a shot and resets when the
+            view changes. The view itself is not a channel.
+            Channels 14 and 15 are the palette. 6599 takes the
+            rounded high byte of each and 668b grades the 240
+            scene colors: 15 is saturation and 14 is brightness,
+            and 0x40 (the high byte of 0x8000) leaves a color
+            unchanged. Brightness 0 is black. Index 255 is not in
+            that table, so a title stays white. INTRO holds
+            channel 14 at 0 through both countdowns and the
+            copyright card, then sets it to 0x8000 as the card
+            clears. HIGHWAY fades it from 0 to 0x8000 under
+            "The Highway", and back to 0 under "The End". The
+            0xA0 form of these two channels is not the value
+            6599 reads.
 
 0x90–0x97   Camera slot 0–7. No payload. The game stores it only
             while the film object is live, which both playback
             loops set before the first step. The slot holds until
             the next one of these bytes. Slot 0 is the subject's
             own eye. A packet that contains several uses the last.
-0x98        Sets a one-byte flag. No payload.
-0x99        Two NUL-terminated strings. The first is the title
-            ("DISNEY INTRO REEL", "The Highway"). The second is empty
-            on the shipped films.
+0x98        Clears the title card. No payload. The player stores
+            0xFF in the text buffer, and the drawer skips a string
+            whose first byte has the high bit set.
+0x99        Two NUL-terminated strings, the title card. The first
+            is the top line ("DISNEY INTRO REEL", "The Highway",
+            "The End"). The second is the lower line. It is empty
+            on most reels. INTRO uses it as a countdown, 15 down
+            to 1 and later 10 down to 1, then ends on
+            "STUNT ISLAND" and "(C) DISNEY 1992". The card holds
+            until the next 0x99 or 0x98. Several commands in one
+            frame leave the last one showing. The window title is
+            the first card's top line.
 0x9B        One byte, the object count.
 0x9C        One byte and one u16 while playing forward. A reverse scan
             skips the three bytes.
@@ -163,8 +183,22 @@ pointers into the renderer's data segment. The int16 at each record's
 +4, +6, and +8, and the tree's translation words, are 10-foot units,
 the high half of a world coordinate. A patch is drawn only when the
 camera is on the front of its plane (`normal · eye_high − d < 0`).
-It does not yet draw billboard sprites, the white-on-black intro card,
-or audio.
+The picture is graded with channels 14 and 15 before the title.
+Between packets the grade walks from the previous snapshot to the
+next. The intro countdown and the copyright card are therefore
+white on black, and a line such as "The Highway" sits on the
+picture as that fade rises.
+The title card is drawn after the scene, centered on the full
+320×200 frame. The intro resets that clip on every view. The top
+line starts on row 85, which is (199 − 28) / 2, and the second line
+is 20 rows lower. An empty top line still leaves the second line on
+that lower row. Glyphs come from PFONT.BIN. The byte at offset c is
+the width of character c, and the bitmap is the eight bytes at
+offset 0x80 + c×8, high bit on the left. The ink is palette index
+255, white in the cockpit scheme, with the same glyph in color 0
+one pixel to the right drawn underneath. The grade does not apply
+to that ink.
+It does not yet draw billboard sprites or audio.
 
 --frame N FILE.bmp draws frame N at 640×480 and exits. The option can
 be repeated. With no DISPLAY, stunt-film asks SDL for its offscreen

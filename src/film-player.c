@@ -4,10 +4,11 @@
 /* Play a Stunt Island .FLM or .TKE. The file is a list of timed poses,
  * documented in docs/formats/film.txt. This draws each shape's mesh
  * with OpenGL ES 2, or a wedge when the shape does not decode, plus
- * the sky bands and the island from STUNT.EXE. It does not run the
- * flight model. --frame writes one picture and exits; with no display
- * it uses SDL's offscreen driver and Mesa llvmpipe, then Xvfb if that
- * driver cannot create a context. */
+ * the sky bands and the island from STUNT.EXE, and the title card
+ * from opcodes 0x99 and 0x98. It does not run the flight model.
+ * --frame writes one picture and exits; with no display it uses SDL's
+ * offscreen driver and Mesa llvmpipe, then Xvfb if that driver cannot
+ * create a context. */
 
 #include "island.h"
 #include "mesh.h"
@@ -65,12 +66,28 @@ typedef struct {
 /* One entry per packet. camera is the slot from the latest 0x90–0x97
  * opcode and holds until the next one. 0 is the subject's own eye.
  * zoom is that camera's channel (camera N reads channel N) after the
- * 0x80 and 0xA0 writes in this packet. 0x2000 is the flight default. */
+ * 0x80 and 0xA0 writes in this packet. 0x2000 is the flight default.
+ * ch14 and ch15 are the snapshot values 6599 reads as palette
+ * brightness and saturation. 0x8000 is full; 0 leaves the picture
+ * black. An immediate 0xA0 write does not feed that palette. */
 typedef struct {
     int time;
     int camera;
     int zoom;
+    int ch14;
+    int ch15;
 } Shot;
+
+/* Opcode 0x99 replaces this card. Opcode 0x98 clears it. The game
+ * copies both strings to the film record at +0xFE and 6511 draws
+ * them after the scene. A clear stores 0xFF, which that drawer skips. */
+#define CARD_TEXT 80
+
+typedef struct {
+    int time;
+    int on;
+    char line[2][CARD_TEXT];
+} Card;
 
 typedef struct {
     char title[64];
@@ -78,6 +95,8 @@ typedef struct {
     int packets;
     int shot_count;
     Shot *shots;
+    int card_count;
+    Card *cards;
     Slot slots[MAX_SLOTS];
 } Film;
 
@@ -140,6 +159,23 @@ static unsigned shape_at(const Slot *slot, double time)
     return shape;
 }
 
+static bool add_card(Film *film, int time, int on, const char *top, const char *bottom)
+{
+    Card *grown = realloc(film->cards, (size_t)(film->card_count + 1) * sizeof *grown);
+    if (!grown)
+        return false;
+    film->cards = grown;
+    Card *card = &film->cards[film->card_count++];
+    memset(card, 0, sizeof *card);
+    card->time = time;
+    card->on = on;
+    if (top)
+        snprintf(card->line[0], sizeof card->line[0], "%s", top);
+    if (bottom)
+        snprintf(card->line[1], sizeof card->line[1], "%s", bottom);
+    return true;
+}
+
 static bool add_sample(Slot *slot, Sample sample)
 {
     if (slot->count == slot->capacity) {
@@ -195,6 +231,10 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
     int channel[16];
     for (int i = 0; i < 16; i++)
         channel[i] = 0x2000;
+    /* 6936 copies the channel snapshots into the live table, which
+     * starts at 0. Channels 14 and 15 are brightness and saturation. */
+    int ch14 = 0;
+    int ch15 = 0;
     int camera = 0;
     while (pos < size) {
         size_t start = pos;
@@ -258,29 +298,46 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
             } else if (op < 0x90 || (op >= 0xa0 && op <= 0xaf)) {
                 if (!need(pos, 2, size))
                     return false;
-                channel[op & 0xf] = (int)rd16(data + pos);
+                int n = (int)(op & 0xf);
+                int value = (int)rd16(data + pos);
+                channel[n] = value;
+                /* Only the 0x80 snapshot reaches the palette words.
+                 * 0xA0 writes the unread immediate table at +0x9E. */
+                if (op < 0x90 && n == 14)
+                    ch14 = value;
+                if (op < 0x90 && n == 15)
+                    ch15 = value;
                 pos += 2;
-            } else if (op < 0x98 || op == 0x98) {
-                /* 0x90–0x97 select camera slot 0–7. 0x98 has no payload. */
-                if (op <= 0x97)
-                    camera = (int)op - 0x90;
+            } else if (op < 0x98) {
+                /* 0x90–0x97 select camera slot 0–7. */
+                camera = (int)op - 0x90;
+            } else if (op == 0x98) {
+                if (!add_card(film, clock, 0, NULL, NULL))
+                    return false;
             } else if (op == 0x99) {
+                char line[2][CARD_TEXT];
+                line[0][0] = 0;
+                line[1][0] = 0;
                 int which = 0;
-                size_t title_at = 0;
-                int take_title = film->title[0] == 0;
+                size_t at = 0;
                 while (which < 2) {
                     if (pos >= size)
                         return false;
                     unsigned char byte = data[pos++];
                     if (byte == 0) {
                         which++;
+                        at = 0;
                         continue;
                     }
-                    if (which == 0 && take_title && title_at + 1 < sizeof film->title) {
-                        film->title[title_at++] = (char)byte;
-                        film->title[title_at] = 0;
+                    if (at + 1 < sizeof line[0]) {
+                        line[which][at++] = (char)byte;
+                        line[which][at] = 0;
                     }
                 }
+                if (film->title[0] == 0)
+                    snprintf(film->title, sizeof film->title, "%s", line[0]);
+                if (!add_card(film, clock, 1, line[0], line[1]))
+                    return false;
             } else if (op == 0x9b) {
                 if (pos >= size)
                     return false;
@@ -308,6 +365,8 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
         shot->time = clock;
         shot->camera = camera;
         shot->zoom = channel[camera];
+        shot->ch14 = ch14;
+        shot->ch15 = ch15;
         for (int i = 0; i < MAX_SLOTS; i++) {
             if (!pending[i].has_pos && !pending[i].has_ang && !film->slots[i].used)
                 continue;
@@ -324,6 +383,7 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
 static void free_film(Film *film)
 {
     free(film->shots);
+    free(film->cards);
     for (int i = 0; i < MAX_SLOTS; i++) {
         free(film->slots[i].samples);
         free(film->slots[i].shapes);
@@ -407,7 +467,7 @@ static void mark_film_cameras(Film *film)
 
 static Shot shot_at(const Film *film, double time)
 {
-    Shot none = {0, -1, 0x2000};
+    Shot none = {0, -1, 0x2000, 0, 0};
     if (!film->shot_count)
         return none;
     if (time <= film->shots[0].time)
@@ -422,6 +482,70 @@ static Shot shot_at(const Film *film, double time)
             hi = mid - 1;
     }
     return film->shots[lo];
+}
+
+/* 6599 rounds the high byte with shr/adc, then 668b uses that over 64.
+ * Between packets the live value walks from the previous snapshot to
+ * the next, which is the fraction in 922e. */
+static int round_high(int value)
+{
+    int hi = (value >> 8) & 0xff;
+    return (hi >> 1) + (hi & 1);
+}
+
+static void grade_at(const Film *film, double time, float *sat, float *bri)
+{
+    int ch14 = 0;
+    int ch15 = 0;
+    if (film->shot_count > 0) {
+        int i = 0;
+        if (time > film->shots[0].time) {
+            int lo = 0;
+            int hi = film->shot_count - 1;
+            while (lo < hi) {
+                int mid = (lo + hi + 1) / 2;
+                if (film->shots[mid].time <= time)
+                    lo = mid;
+                else
+                    hi = mid - 1;
+            }
+            i = lo;
+        }
+        ch14 = film->shots[i].ch14;
+        ch15 = film->shots[i].ch15;
+        int next = i + 1;
+        while (next < film->shot_count && film->shots[next].time <= film->shots[i].time)
+            next++;
+        if (next < film->shot_count) {
+            double span = (double)film->shots[next].time - film->shots[i].time;
+            double u = span > 0 ? (time - film->shots[i].time) / span : 0;
+            if (u < 0)
+                u = 0;
+            if (u > 1)
+                u = 1;
+            ch14 = (int)lround(ch14 + (film->shots[next].ch14 - ch14) * u);
+            ch15 = (int)lround(ch15 + (film->shots[next].ch15 - ch15) * u);
+        }
+    }
+    *sat = round_high(ch15) / 64.f;
+    *bri = round_high(ch14) / 64.f;
+}
+
+static void grade_rgb(float rgb[3], float sat, float bri)
+{
+    float r = rgb[0];
+    float g = rgb[1];
+    float b = rgb[2];
+    float grey = (3.f * r + 4.f * g + b) / 8.f;
+    rgb[0] = (grey + (r - grey) * sat) * bri;
+    rgb[1] = (grey + (g - grey) * sat) * bri;
+    rgb[2] = (grey + (b - grey) * sat) * bri;
+    for (int i = 0; i < 3; i++) {
+        if (rgb[i] < 0)
+            rgb[i] = 0;
+        if (rgb[i] > 1)
+            rgb[i] = 1;
+    }
 }
 
 /* Signed turns are [-0.5, 0.5). Past half a turn the value wraps, so
@@ -512,6 +636,31 @@ static int dump_film(const Film *film, unsigned flags)
             printf("  frame %d  camera %d  zoom %d\n",
                    film->shots[s].time, camera, film->shots[s].zoom);
     }
+    int shown_on = -1;
+    const char *shown_top = "";
+    const char *shown_bottom = "";
+    for (int i = 0; i < film->card_count; i++) {
+        if (i + 1 < film->card_count &&
+            film->cards[i + 1].time == film->cards[i].time)
+            continue;
+        const Card *card = &film->cards[i];
+        if (!card->on && shown_on <= 0)
+            continue;
+        if (card->on && shown_on == 1 &&
+            strcmp(shown_top, card->line[0]) == 0 &&
+            strcmp(shown_bottom, card->line[1]) == 0)
+            continue;
+        shown_on = card->on;
+        shown_top = card->line[0];
+        shown_bottom = card->line[1];
+        if (!card->on)
+            printf("  frame %d  title off\n", card->time);
+        else if (card->line[1][0])
+            printf("  frame %d  title \"%s\" / \"%s\"\n",
+                   card->time, card->line[0], card->line[1]);
+        else
+            printf("  frame %d  title \"%s\"\n", card->time, card->line[0]);
+    }
     return 0;
 }
 
@@ -530,11 +679,24 @@ static const char *vertex_src =
     "  v_color = a_color;\n"
     "}\n";
 
+/* 668b. Brightness and saturation are the rounded high bytes of
+ * channels 14 and 15, divided by 64. Both 0x40 reproduce the color.
+ * Brightness 0 is black. The title is index 255 and skips this. */
 static const char *fragment_src =
     "precision mediump float;\n"
     "varying mediump vec3 v_color;\n"
+    "uniform mediump float u_sat;\n"
+    "uniform mediump float u_bri;\n"
     "void main() {\n"
-    "  gl_FragColor = vec4(v_color, 1.0);\n"
+    "  mediump float r = v_color.r;\n"
+    "  mediump float g = v_color.g;\n"
+    "  mediump float b = v_color.b;\n"
+    "  mediump float grey = (3.0 * r + 4.0 * g + b) / 8.0;\n"
+    "  r = (grey + (r - grey) * u_sat) * u_bri;\n"
+    "  g = (grey + (g - grey) * u_sat) * u_bri;\n"
+    "  b = (grey + (b - grey) * u_sat) * u_bri;\n"
+    "  gl_FragColor = vec4(clamp(r, 0.0, 1.0), clamp(g, 0.0, 1.0),\n"
+    "                      clamp(b, 0.0, 1.0), 1.0);\n"
     "}\n";
 
 static GLuint compile_shader(GLenum type, const char *source)
@@ -722,6 +884,111 @@ static int push_quad(float *verts, int n, int cap,
     return n;
 }
 
+/* PFONT.BIN is loaded at DS:BE50. Byte c is the width of character c.
+ * The 8-row bitmap starts at file offset 0x80 + c*8. The high bit is
+ * the leftmost pixel. Printable glyphs sit past the 256 width bytes. */
+static struct {
+    int ready;
+    uint8_t width[128];
+    uint8_t row[128][8];
+} font;
+
+static const Card *card_at(const Film *film, double time)
+{
+    const Card *card = NULL;
+    for (int i = 0; i < film->card_count; i++) {
+        if (film->cards[i].time > time)
+            break;
+        card = &film->cards[i];
+    }
+    if (!card || !card->on)
+        return NULL;
+    if (!card->line[0][0] && !card->line[1][0])
+        return NULL;
+    return card;
+}
+
+static int string_px(const char *text)
+{
+    int width = 0;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (*p < 128)
+            width += font.width[*p];
+    }
+    return width;
+}
+
+static float *title_verts;
+static int title_cap;
+
+static int title_quad(int n, float x, float y, float w, float h,
+                      float r, float g, float b)
+{
+    if (n + 6 > title_cap) {
+        int next = title_cap ? title_cap * 2 : 1024;
+        while (n + 6 > next)
+            next *= 2;
+        float *grown = realloc(title_verts, (size_t)next * 6 * sizeof(float));
+        if (!grown)
+            return n;
+        title_verts = grown;
+        title_cap = next;
+    }
+    return push_quad(title_verts, n, title_cap, x, y, w, h, r, g, b);
+}
+
+/* 6511 centers each line in the clip rectangle. The intro sets that
+ * rectangle to the full frame (0,0)–(319,199) on every view, which
+ * puts the first line on row 85 and the second 20 rows lower. The
+ * ink is palette 255 with the same glyph in color 0, one pixel to
+ * the right, drawn first. */
+static int blit_line(int n, int win_w, int win_h, int gx, int gy,
+                     const char *text, float r, float g, float b)
+{
+    float sx = (float)win_w / 320.f;
+    float sy = (float)win_h / 200.f;
+    int pen = gx;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (*p >= 128)
+            continue;
+        int width = font.width[*p];
+        for (int row = 0; row < 8; row++) {
+            unsigned bits = font.row[*p][row];
+            for (int col = 0; col < width && col < 8; col++) {
+                if (!(bits & (0x80 >> col)))
+                    continue;
+                float x = (pen + col) * sx;
+                float y = (float)win_h - (gy + row + 1) * sy;
+                n = title_quad(n, x, y, sx, sy, r, g, b);
+            }
+        }
+        pen += width;
+    }
+    return n;
+}
+
+static int build_title(const Film *film, double time, int win_w, int win_h)
+{
+    const Card *card = card_at(film, time);
+    if (!card || !font.ready)
+        return 0;
+    int n = 0;
+    int y = (199 - 28) / 2;
+    for (int pass = 0; pass < 2; pass++) {
+        float r = pass ? 1.f : 0.f;
+        float g = r, b = r;
+        int shift = pass ? 0 : 1;
+        for (int line = 0; line < 2; line++) {
+            if (!card->line[line][0])
+                continue;
+            int x = (319 - string_px(card->line[line])) / 2 + shift;
+            n = blit_line(n, win_w, win_h, x, y + line * 20,
+                          card->line[line], r, g, b);
+        }
+    }
+    return n;
+}
+
 static int push_text(float *verts, int n, int cap, float x, float y, const char *text)
 {
     for (const char *p = text; *p; p++) {
@@ -881,9 +1148,37 @@ static int resolve_game(const char *game, char **res_dir)
     return *res_dir ? 0 : 1;
 }
 
+static int load_pfont(const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return 0;
+    uint8_t data[0x480];
+    size_t n = fread(data, 1, sizeof data, file);
+    fclose(file);
+    if (n < sizeof data)
+        return 0;
+    memcpy(font.width, data, sizeof font.width);
+    for (int c = 0; c < 128; c++)
+        memcpy(font.row[c], data + 0x80 + c * 8, 8);
+    font.ready = 1;
+    return 1;
+}
+
+static void load_font(const char *res_dir)
+{
+    char path[1600];
+    snprintf(path, sizeof path, "%s/../PFONT.BIN", res_dir);
+    if (load_pfont(path))
+        return;
+    snprintf(path, sizeof path, "%s/PFONT.BIN", res_dir);
+    load_pfont(path);
+}
+
 static void load_world(const char *res_dir)
 {
     mesh_load(res_dir);
+    load_font(res_dir);
     char exe[1600];
     snprintf(exe, sizeof exe, "%s/../STUNT.EXE", res_dir);
     if (island_load_exe(exe) == -1) {
@@ -1234,6 +1529,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     }
     GLint mvp_loc = glGetUniformLocation(program, "u_mvp");
     GLint eye_loc = glGetUniformLocation(program, "u_eye");
+    GLint sat_loc = glGetUniformLocation(program, "u_sat");
+    GLint bri_loc = glGetUniformLocation(program, "u_bri");
     glDisable(GL_CULL_FACE);
 
     int chase = 0;
@@ -1328,8 +1625,11 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         int w = 1, h = 1;
         SDL_GetWindowSizeInPixels(window, &w, &h);
         glViewport(0, 0, w, h);
+        float sat = 1.f, bri = 1.f;
+        grade_at(film, film_time, &sat, &bri);
         float bg[3] = {19.f / 255.f, 75.f / 255.f, 123.f / 255.f};
         mesh_color(0xD0, bg);
+        grade_rgb(bg, sat, bri);
         glClearColor(bg[0], bg[1], bg[2], 1.f);
         glClear(GL_COLOR_BUFFER_BIT);
 
@@ -1460,6 +1760,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             }
         }
         glUseProgram(program);
+        glUniform1f(sat_loc, sat);
+        glUniform1f(bri_loc, bri);
         glEnableVertexAttribArray(0);
         glEnableVertexAttribArray(1);
         glDisable(GL_DEPTH_TEST);
@@ -1511,6 +1813,21 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             }
         }
 
+        glDisable(GL_DEPTH_TEST);
+        glUniform3f(eye_loc, 0.f, 0.f, 0.f);
+        /* Index 255 is outside the graded 240-color table. */
+        glUniform1f(sat_loc, 1.f);
+        glUniform1f(bri_loc, 1.f);
+        float title_m[16];
+        ortho(title_m, (float)w, (float)h);
+        glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, title_m);
+        int ntitle = build_title(film, film_time, w, h);
+        if (ntitle) {
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), title_verts);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), title_verts + 3);
+            glDrawArrays(GL_TRIANGLES, 0, ntitle);
+        }
+
         if (capturing) {
             glFinish();
             int frame = (int)film_time;
@@ -1527,8 +1844,6 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             continue;
         }
 
-        glDisable(GL_DEPTH_TEST);
-        glUniform3f(eye_loc, 0.f, 0.f, 0.f);
         float hud_m[16];
         ortho(hud_m, (float)w, (float)h);
         glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, hud_m);
@@ -1595,11 +1910,13 @@ static void print_help(void)
          "                into the XDG cache, the same cache stunt-sdl3 uses.\n"
          "                Shapes are read from RES. Without GAME, RES is sought\n"
          "                above the film. The island and the sky come from\n"
-         "                STUNT.EXE and the SPRITES.RES palette.\n"
+         "                STUNT.EXE and the SPRITES.RES palette. Title cards\n"
+         "                use PFONT.BIN from that tree.\n"
          "\n"
          "Options:\n"
          "  -h, --help       Show this help and exit.\n"
-         "  --dump           Print packets, objects, and camera cuts, then exit.\n"
+         "  --dump           Print packets, objects, camera cuts, and title\n"
+         "                   cards, then exit.\n"
          "  --frame N FILE   Draw frame N into a 640x480 BMP and exit. Repeat\n"
          "                   the option to write several frames from one load.\n"
          "                   With no display, this uses SDL's offscreen driver\n"
@@ -1747,6 +2064,7 @@ int main(int argc, char **argv)
     unsigned flags = length >= 6 ? rd16(data + 4) : 0;
     if (!load_film(data, (size_t)length, &film)) {
         fprintf(stderr, "%s is not a film this player understands\n", path);
+        free_film(&film);
         free(data);
         return 1;
     }

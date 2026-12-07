@@ -20,11 +20,15 @@ Library driver image. Startup reads DRIVER1.BIN.
 PFONT.BIN
 ---------
 
-1,152 bytes. Loaded with GAME.VAR at startup. The name and size fit a
-pilot-name font: 96 glyphs (ASCII 0x20 through 0x7F) at 12 bytes each.
-The first byte of each glyph in the file is a small width (the file
-starts 04 08 07 08 ...). The remaining 11 bytes per glyph are not
-confirmed as the bitmap.
+1,152 bytes. Startup reads it into DS:BE50, the screen font used for
+title cards and the other text overlays. Byte c is the width of
+character c. The bitmap is eight bytes at file offset 0x80 + c×8.
+The high bit of each byte is the leftmost pixel, and the first byte
+is the top row. Characters 0 through 127 have bitmaps. The printable
+ones start at offset 0x180, after the 256 width bytes. The file
+starts 04 08 07 08, which are the widths of characters 0 through 3.
+The text drawer reads a width with `mov bl, [bx-41B0h]`, and that
+wraps to BE50 for a character in AL.
 
 VDATA.BIN
 ---------
