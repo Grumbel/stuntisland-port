@@ -3,9 +3,10 @@
 /* Walk a Stunt Island 3D object program and keep its polygons.
  * The walk matches tools/extract-assets.py. File +Y is down. This
  * stores Y-up feet and keeps file +Z as the nose, which is the axis
- * the game's rotation points along the view. One walker unit is
- * 1/655.36 feet. That length matches the Pitts, model 0x7F04, at
- * about 20 ft across. */
+ * the game's rotation points along the view. Header byte 6 is the
+ * scale shift (ES:8; d53 loads the resource at ES:2). An unrotated
+ * file coordinate V is V*10/2^shift feet. The Pitts, model 0x7F04,
+ * uses shift 14 and is about 20 ft across. */
 
 #include "mesh.h"
 
@@ -17,7 +18,6 @@
 
 #define SLOT_MAX 24576
 #define SEEN_MAX 80000
-#define MESH_FEET (1.f / 655.36f)
 /* The island hangs several hundred scenery models, and a film adds its
  * own shapes. The cache used to stop at 128 and then return nothing. */
 #define MESH_CACHE 2048
@@ -48,9 +48,20 @@ static int i16(int value)
     return value >= 0x8000 ? value - 0x10000 : value;
 }
 
+/* Opcode 13 keeps the high word of a 1.15 multiply, which is this
+ * shift, then shifts again by the header scale. The second shift is
+ * applied when the coordinate is stored as feet. */
 static int obj_scale(int value)
 {
     return i16(value) >> 1;
+}
+
+/* Slot values are already V>>1. feet = V*10/2^shift = slot*20/2^shift. */
+static float mesh_unit(unsigned shift)
+{
+    if (shift > 30)
+        shift = 30;
+    return ldexpf(20.f, -(int)shift);
 }
 
 static int word_at(const uint8_t *data, size_t size, int offset)
@@ -96,6 +107,7 @@ typedef struct {
     int steps;
     int color;
     int ink;
+    float unit;
     float *out;
     int verts;
     int cap;
@@ -128,9 +140,9 @@ static void emit(Walk *w, int color, const int *xyz, int n)
             int y = xyz[tri[k] * 3 + 1];
             int z = xyz[tri[k] * 3 + 2];
             float *v = &w->out[w->verts * 6];
-            v[0] = (float)x * MESH_FEET;
-            v[1] = (float)-y * MESH_FEET;
-            v[2] = (float)z * MESH_FEET;
+            v[0] = (float)x * w->unit;
+            v[1] = (float)-y * w->unit;
+            v[2] = (float)z * w->unit;
             v[3] = r;
             v[4] = g;
             v[5] = b;
@@ -626,6 +638,7 @@ static Mesh decode(const uint8_t *data, size_t size)
     Walk w = {0};
     w.data = data;
     w.size = size;
+    w.unit = mesh_unit((unsigned)data[6]);
     w.slots = calloc(SLOT_MAX, sizeof(Slot));
     w.seen = calloc(SEEN_MAX, sizeof(Seen));
     w.cap = 120000;
@@ -825,7 +838,9 @@ int mesh_color(int index, float rgb[3])
 
 /* 77e0: neg the header word, sar by CL, then shl the same word by
  * (16 - CL). CL is masked to 5 bits, as on an 80286. A shift of 0 and
- * a word of 8 produces -524288, which is -80 feet of world-down. */
+ * a word of 8 produces -524288, which is -80 feet of world-down.
+ * The word is file offset 4 (ES:6) and the shift is file byte 6
+ * (ES:8), because d53 reads the resource at ES:2. */
 static int32_t model_y_bias(int16_t word, unsigned shift)
 {
     uint16_t bx = (uint16_t)(-(int)word);
@@ -849,5 +864,5 @@ int32_t mesh_y_bias(unsigned shape)
     const uint8_t *data = shape_bytes(shape, &size);
     if (!data || size < 10 || word_at(data, size, 0) != 0x000c)
         return 0;
-    return model_y_bias((int16_t)word_at(data, size, 6), data[8]);
+    return model_y_bias((int16_t)word_at(data, size, 4), data[6]);
 }

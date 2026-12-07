@@ -47,7 +47,11 @@ arithmetic on an accumulator and on slots. Opcode 13 is a list of
 object-space points: a count, a destination slot, then that many int16
 triples, which the game multiplies by the object matrix. That matrix
 is 1.15 fixed point, so an unrotated object stores each coordinate
-shifted right by one. The shape generators do the same. Opcodes 26 and
+shifted right by one. The shape generators do the same. Header byte
+6 is a further scale shift (ES:8, because the resource is loaded at
+ES:2). The drawn coordinate is that high word shifted by the amount
+the interpreter keeps at 806f. In world feet that coordinate is
+V*10/2^(byte 6). Opcodes 26 and
 27 draw a flat polygon: a count, then that many slot words. Opcodes
 40 and 78 are the shaded form of that list, followed by one word whose
 high byte is the base color and whose low nibble is how many further

@@ -140,7 +140,12 @@ the film.
 File +Y is down and file +Z is the nose. The viewer stores Y-up and
 keeps that nose as local +Z, the axis the camera looks along. Roll,
 then pitch, then yaw, matches the game's matrix with Y flipped up.
-One mesh unit is 1/655.36 feet. A shape with no mesh stays a wedge.
+A model's scale is header byte 6, the shift the interpreter reads
+from ES:8 (the resource is loaded at ES:2). An unrotated file
+coordinate V is V*10/2^shift feet. The Pitts uses shift 14 and is
+about 20 ft across. The Alcatraz convict, shape 0x3B0F, uses shift
+15 and stands about 6 ft above his origin. A shape with no mesh
+stays a wedge.
 Shape 0 and GAME.RES ids (high byte 0x01) are not drawn; those records
 are not meshes, and the sprite pass is still missing.
 The eye is the camera slot from 0x90–0x97. The horizontal field of

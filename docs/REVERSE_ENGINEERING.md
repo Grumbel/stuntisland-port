@@ -672,7 +672,11 @@ The loop skips `[922c]`, the object the camera sits in. `7057`
 transforms each remaining object to camera space with `8796` and
 `1f59:06b0` (matrix `318b:80c0`). It reads the model header through
 `d53` (`ES` = model: radius at `es:4`, scale shift at `es:8`, flags at
-`es:9`), and `70d3` culls against the frustum:
+`es:9`). The resource bytes start at ES:2, so those are file offsets
+2, 6, and 7. Opcode 13 keeps the high word of the 1.15 product and
+then arithmetic-shifts it by the count `0ec0` stored at `806f`. An
+unrotated file coordinate V is `V*10/2^(file byte 6)` feet. `70d3`
+culls against the frustum:
 
     |x| ≤ (z + r') · [91ea] · [91ee] >> …      and the same for y with [91f0]
 
@@ -709,8 +713,9 @@ Terrain vertices are not translated: `2c27` multiplies the int16
 triple at the vertex by the camera matrix. A type 5 node places the
 RES model named by `[bp+2]` (the same archive and index word as a
 film shape; zero skips) at the accumulated translation, plus the
-model header's Y bias. That bias is the word at `es:6` negated and
-shifted by the byte at `es:8`. A second table at `2e46` is identical
+model header's Y bias. That bias is the word at `es:6` (file offset
+4) negated and shifted by the byte at `es:8` (file offset 6). A
+second table at `2e46` is identical
 except that type 1 goes straight to `76e8`. A node's children use it
 once the node's sphere is known to be inside the frustum.
 

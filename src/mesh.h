@@ -25,8 +25,8 @@ const Mesh *mesh_shape(unsigned shape);
 int mesh_color(int index, float rgb[3]);
 
 /* World-down Y added to a scenery model's origin. The model header
- * stores a word at byte 6 and a shift at byte 8. Zero when the shape
- * is not a mesh. */
+ * stores the word at file offset 4 and the shift at file byte 6.
+ * Zero when the shape is not a mesh. */
 int32_t mesh_y_bias(unsigned shape);
 
 #endif
