@@ -1,11 +1,51 @@
-.ALL playback file
-==================
+.ALL resource pack
+=================
 
-MAKEONE writes a .ALL next to a film. PLAYONE uses it to replay every
-object's motion. The manual lists the pair as the film name plus .FLM
-and the same name plus .ALL. The GOG installer does not ship an .ALL;
-one is produced by running MAKEONE on a film.
+MAKEONE writes a .ALL next to a film. PLAYONE refuses to play a film
+that has no matching .ALL. The game itself does not read it; STUNT.EXE
+plays the .FLM or .TKE and loads shapes and sounds from the RES
+archives. The .ALL is those same resources copied into one file so
+PLAYONE can run the film without the rest of the game tree.
 
-The file does not start with "FILM" or "RS". One MAKEONE output begins
-with the u16 0x007F and then a packed list of words. The record layout
-is not decoded.
+The GOG installer ships one sample, SIFILMS\VAULT\HIGHWAYD.ALL, beside
+HIGHWAYD.FLM. It is 235520 bytes and holds 127 resources. The motion
+stays in the .FLM. Nothing in the .ALL is a pose stream.
+
+Container
+---------
+
+Offset  Size        Field
+0       2           count N
+2       2×N         keys, sorted ascending, no duplicates
+2+2N    4×N         absolute file offsets of each resource
+                    resource i occupies [offset i, offset i+1)
+                    the last resource runs to the end of the file
+
+A key is the same u16 the film and the set use for a shape or a sound:
+the low byte of the RS archive id in the high byte, and the resource
+index in the low byte. See film.txt. HIGHWAYD's keys include the
+plane 0x7F19 (PLANES.RES resource 25), vehicles 0x4119 and its
+neighbors, scenery, FASTSPR sprites 0x1F01–0x1F0C, SPRITES members
+0x801E and 0x8042, and sound cues 0xC002 (MUSIC1.ESS), 0xC41F,
+0xC427, and 0xC439 (SNDFX1.SMP).
+
+Payload
+-------
+
+Each resource is the raw RS member, with no extra wrapper.
+
+- A 3D object begins with the u16 count used by the mesh format
+  (HIGHWAYD's plane begins 0x000C). The bytes are not identical to
+  the GOG PLANES.RES copy of the same key. SIFILMS is a different
+  build, and the mesh bytes diverge after that count.
+- A FASTSPR sprite is the usual header: u16 width, u16 height, one
+  reserved u16, then width×height pixels. 0x1F01 is 64×50, 3206
+  bytes, and matches the GOG FASTSPR.RES member for the first 730
+  bytes.
+- A sound cue keeps its .SMP or .ESS header. 0xC002 begins with the
+  01 01 00 00 cue header from ess.txt. 0xC439 begins 02 01 and then
+  the 0x88 silence run described in smp.txt.
+
+Checked against HIGHWAYD.ALL: the key list is strictly increasing,
+the offset list is strictly increasing, every offset falls inside
+the file, and the first offset is the first byte after the tables.

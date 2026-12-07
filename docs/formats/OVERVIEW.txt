@@ -31,7 +31,7 @@ Extension   Format                         Description
 .XMP        RS archive of XMIDI           Same format as .XMI.
 .FLM        FILM                          Edited film. See film.txt.
 .TKE        FILM with the take flag       Recorded flight. See film.txt.
-.ALL        playback companion            Written by MAKEONE. See all.txt.
+.ALL        packed shapes and sounds      Written by MAKEONE. See all.txt.
 .VOC        Creative Voice                Player-supplied samples. See voc.txt.
 (no ext.)   pilot savegame                PILOTS\<nickname>, 210 bytes. See pilots.txt.
 .BAT        DOS batch                     SETUP, SETINFO, PRINTSET.

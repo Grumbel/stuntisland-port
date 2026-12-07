@@ -4,8 +4,8 @@
 Both extensions are one format. The manual calls .TKE a take (a flight
 the game recorded) and .FLM a film (a take after editing). Files live
 in VAULT\. INTRO.FLM is the Disney intro startup plays. MAKEONE reads a
-film and writes a .ALL companion; see all.txt. PLAYONE refuses a film
-that has no matching .ALL. The game itself plays .FLM and .TKE directly.
+film and writes a .ALL pack of the shapes and sounds that film uses;
+see all.txt. PLAYONE refuses a film that has no matching .ALL. The game itself plays .FLM and .TKE directly.
 
 A file is a pose recording. Each packet stores object positions and
 angles. Playing it back does not need the flight model, the event
