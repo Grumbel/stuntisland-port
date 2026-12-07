@@ -12,7 +12,7 @@ in a common form: IFF ILBM and raw indexed sprites become PNG, the
 pilot font becomes a PNG sheet, Creative Voice files become WAV, XMIDI
 members are saved without the leading type byte, and .SET scenes,
 pilots, configuration, film headers, and contest briefings become
-text. Sample banks and dialogue become 11025 Hz WAV. Model bytecode
+text. Sample banks and dialogue become 6944 Hz WAV. Model bytecode
 is not written as glTF; the polygon program is only partly decoded,
 so those resources stay binary.
 """
@@ -420,7 +420,11 @@ DELTA_ROWS = (
     (0, -117, -95, -75, -57, -40, -26, -12, 0, 12, 25, 40, 56, 74, 94, 116),
     (0, -128, -104, -82, -62, -44, -28, -13, 0, 13, 28, 44, 62, 81, 103, 127),
 )
-SAMPLE_RATE = 11025
+# DSP command 0x40 is sent once with time constant 0xB8, so the DMA
+# clock is 1000000/72 Hz. The mixer then writes each voice sample twice
+# (the sample, and the average with the previous one), so a cue plays
+# at half that rate.
+SAMPLE_RATE = 1_000_000 // 72 // 2
 
 
 def decode_adpcm(data: bytes) -> bytes:
@@ -699,7 +703,7 @@ def main() -> None:
              "RS archives are directories of numbered resources plus index.txt.",
              "With --convert, ILBM images and raw width/height sprites are PNG",
              "(raw sprites use the 16-color or 240-color palette stored with them).",
-             "Sample WAVs are unsigned 8-bit mono at 11025 Hz.",
+             "Sample WAVs are unsigned 8-bit mono at 6944 Hz.",
              "Model bytecode stays binary.",
              ""]
     if notes:

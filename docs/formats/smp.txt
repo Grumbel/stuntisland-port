@@ -9,9 +9,10 @@ RES\COMMNSND.SMP id 0x21C3   32 resources    "Common Sounds"
 
 Names are the cue names in the name table ("Explosion", engine loops,
 and the spoken lines whose text is also in COMMNSND.ZCR). A resource
-of length 1 is a placeholder. Playback is unsigned 8-bit mono at
-11025 Hz, the rate the manual gives for editable sounds. The center
-sample is 0x80.
+of length 1 is a placeholder. Playback is unsigned 8-bit mono. The center sample is 0x80. The
+Sound Blaster is programmed once with DSP time constant 0xB8, a DMA
+clock of 1000000/72 Hz (about 13889 Hz). The mixer writes every voice
+sample to the DMA buffer twice, so the cue itself plays at 6944 Hz.
 
 The first byte selects the encoding:
 
