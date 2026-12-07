@@ -124,7 +124,10 @@ shape is the u16 at prop byte 4. A contest take is named SCN##
 rather than after that set. INTRO and LOCATION carry 0x3A26 in the
 film itself.
 
-stunt-film plays these packets with SDL3 and OpenGL ES 2. It draws
-each keyed object as an oriented wedge. The eye is the camera slot
-from 0x90–0x97, looking along the wedge nose. Field of view scales
-as 0x2000 / channel 6. It does not yet draw the shape mesh or audio.
+stunt-film plays these packets with SDL3 and OpenGL ES 2. When
+RES\ sits beside the film's directory it draws each shape's mesh.
+File +Y is down and file +Z is the nose; the viewer stores Y-up and
+turns that nose with the recorded angles. One mesh unit is 10/655.36
+feet. A shape with no mesh stays a wedge. The eye is the camera slot
+from 0x90–0x97. Field of view scales as 0x2000 / channel 6. It does
+not yet draw billboard sprites or audio.

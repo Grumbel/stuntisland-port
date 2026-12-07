@@ -2,7 +2,10 @@
 
 /* Play a Stunt Island .FLM or .TKE. The file is a list of timed poses,
  * documented in docs/formats/film.txt. This draws one wedge per object
- * with OpenGL ES 2. It does not run the flight model. */
+ * with OpenGL ES 2. Shapes come from the RES archives when those
+ * files sit next to the film. It does not run the flight model. */
+
+#include "mesh.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -641,6 +644,35 @@ static int push_text(float *verts, int n, int cap, float x, float y, const char 
     return n;
 }
 
+static void load_meshes(const char *film_path)
+{
+    char dir[1024];
+    const char *slash = strrchr(film_path, '/');
+    if (slash && (size_t)(slash - film_path) < sizeof dir) {
+        memcpy(dir, film_path, (size_t)(slash - film_path));
+        dir[slash - film_path] = 0;
+    } else {
+        snprintf(dir, sizeof dir, ".");
+    }
+    for (int up = 0; up < 5; up++) {
+        char probe[1200];
+        snprintf(probe, sizeof probe, "%s/RES/PLANES.RES", dir);
+        FILE *file = fopen(probe, "rb");
+        if (file) {
+            fclose(file);
+            snprintf(probe, sizeof probe, "%s/RES", dir);
+            mesh_load(probe);
+            return;
+        }
+        slash = strrchr(dir, '/');
+        if (!slash)
+            break;
+        dir[slash - dir] = 0;
+        if (!dir[0])
+            break;
+    }
+}
+
 static int play(Film *film)
 {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -799,8 +831,18 @@ static int play(Film *film)
         look(view, eye_x, eye_y, eye_z, at_x, at_y, at_z);
         multiply(mvp, proj, view);
 
-        float verts[MAX_SLOTS * 18 * 6];
+        static float *verts;
+        static float *lines;
+        static int vert_cap;
+        static int line_cap;
+        if (!verts) {
+            vert_cap = 65536;
+            line_cap = 4096;
+            verts = malloc((size_t)vert_cap * 6 * sizeof(float));
+            lines = malloc((size_t)line_cap * 6 * sizeof(float));
+        }
         int nverts = 0;
+        int nlines = 0;
         for (int i = 0; i < MAX_SLOTS; i++) {
             if (use_film && i == eye_slot)
                 continue;
@@ -813,6 +855,32 @@ static int play(Film *film)
             float yaw = pose.has_ang ? pose.yaw * 6.2831853f : 0;
             float pitch = pose.has_ang ? pose.pitch * 6.2831853f : 0;
             float roll = pose.has_ang ? pose.roll * 6.2831853f : 0;
+            const Mesh *mesh = mesh_shape(film->slots[i].shape);
+            if (mesh) {
+                for (int p = 0; p < mesh->verts; p++) {
+                    if (nverts >= vert_cap) {
+                        int next = vert_cap * 2;
+                        float *grown = realloc(verts, (size_t)next * 6 * sizeof(float));
+                        if (!grown)
+                            break;
+                        verts = grown;
+                        vert_cap = next;
+                    }
+                    float x, y, z;
+                    rotate_point(yaw, pitch, roll,
+                                 mesh->xyzrgb[p * 6], mesh->xyzrgb[p * 6 + 1],
+                                 mesh->xyzrgb[p * 6 + 2], &x, &y, &z);
+                    float *v = &verts[nverts * 6];
+                    v[0] = x + ox;
+                    v[1] = y + oy;
+                    v[2] = z + oz;
+                    v[3] = mesh->xyzrgb[p * 6 + 3];
+                    v[4] = mesh->xyzrgb[p * 6 + 4];
+                    v[5] = mesh->xyzrgb[p * 6 + 5];
+                    nverts++;
+                }
+                continue;
+            }
             float cr = (i * 47 % 255) / 255.f;
             float cg = (i * 91 % 255) / 255.f;
             float cb = (i * 163 % 255) / 255.f;
@@ -830,13 +898,21 @@ static int play(Film *film)
             const int edges[6][2] = {{0, 1}, {1, 2}, {2, 0}, {0, 3}, {1, 3}, {2, 3}};
             for (int e = 0; e < 6; e++) {
                 for (int end = 0; end < 2; end++) {
-                    float *v = &verts[nverts * 6];
+                    if (nlines >= line_cap) {
+                        int next = line_cap * 2;
+                        float *grown = realloc(lines, (size_t)next * 6 * sizeof(float));
+                        if (!grown)
+                            break;
+                        lines = grown;
+                        line_cap = next;
+                    }
+                    float *v = &lines[nlines * 6];
                     int pi = edges[e][end];
                     v[0] = world[pi][0];
                     v[1] = world[pi][1];
                     v[2] = world[pi][2];
                     v[3] = cr; v[4] = cg; v[5] = cb;
-                    nverts++;
+                    nlines++;
                 }
             }
         }
@@ -852,10 +928,16 @@ static int play(Film *film)
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground);
         glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground + 3);
         glDrawArrays(GL_LINES, 0, 4);
-        if (nverts) {
+        if (nverts || nlines) {
             glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts);
             glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts + 3);
-            glDrawArrays(GL_LINES, 0, nverts);
+            if (nverts)
+                glDrawArrays(GL_TRIANGLES, 0, nverts);
+            if (nlines) {
+                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), lines);
+                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), lines + 3);
+                glDrawArrays(GL_LINES, 0, nlines);
+            }
         }
 
         glDisable(GL_DEPTH_TEST);
@@ -968,6 +1050,7 @@ int main(int argc, char **argv)
     free(data);
     load_set_cameras(&film, path);
     mark_film_cameras(&film);
+    load_meshes(path);
     int status = dump ? dump_film(&film, flags) : play(&film);
     free_film(&film);
     return status;

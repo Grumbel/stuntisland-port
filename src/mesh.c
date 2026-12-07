@@ -1,0 +1,800 @@
+/* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
+
+/* Walk a Stunt Island 3D object program and keep its polygons.
+ * The walk matches tools/extract-assets.py. File +Y is down. This
+ * stores Y-up feet, with +X along the file's +Z so the nose matches
+ * the wedge the film player turns with the recorded angles.
+ * One mesh unit is 10/655.36 feet: the world position is 16.16 fixed
+ * point at 10 feet per integer, and these coordinates sit two
+ * decimal digits below that integer. */
+
+#include "mesh.h"
+
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SLOT_MAX 24576
+#define SEEN_MAX 80000
+#define MESH_FEET (10.f / 655.36f)
+
+typedef struct {
+    unsigned id;
+    uint8_t *data;
+    size_t size;
+    uint32_t *offs;
+    int count;
+} Archive;
+
+typedef struct {
+    unsigned shape;
+    Mesh mesh;
+} Cache;
+
+static Archive archives[24];
+static int archive_count;
+static float palette[256][3];
+static int have_palette;
+static Cache cache[128];
+static int cache_count;
+
+static int i16(int value)
+{
+    value &= 0xffff;
+    return value >= 0x8000 ? value - 0x10000 : value;
+}
+
+static int obj_scale(int value)
+{
+    return i16(value) >> 1;
+}
+
+static int word_at(const uint8_t *data, size_t size, int offset)
+{
+    if (offset < 0 || (offset & 1) || (size_t)offset + 2 > size)
+        return -1;
+    return data[offset] | (data[offset + 1] << 8);
+}
+
+static const int OP[972] = {
+#define OP9(n) [9 * (n)] = (n) + 1
+    OP9(0), OP9(1), OP9(2), OP9(3), OP9(4), OP9(5), OP9(6), OP9(7), OP9(8),
+    OP9(9), OP9(10), OP9(11), OP9(12), OP9(13), OP9(14), OP9(15), OP9(16),
+    OP9(17), OP9(18), OP9(19), OP9(20), OP9(21), OP9(23), OP9(24), OP9(25),
+    OP9(26), OP9(27), OP9(28), OP9(30), OP9(33), OP9(34), OP9(36), OP9(37),
+    OP9(38), OP9(39), OP9(40), OP9(42), OP9(43), OP9(44), OP9(45), OP9(46),
+    OP9(47), OP9(48), OP9(49), OP9(50), OP9(53), OP9(54), OP9(55), OP9(56),
+    OP9(62), OP9(77), OP9(78), OP9(80), OP9(81), OP9(82), OP9(83), OP9(84),
+    OP9(85), OP9(88),
+};
+
+typedef struct {
+    int ip, bx, dx, bp, tx, ty, tz;
+} Seen;
+
+typedef struct {
+    int16_t x, y, z;
+    uint8_t used;
+} Slot;
+
+typedef struct {
+    int tx, ty, tz;
+    int depth;
+    int stack[16][3];
+} Xform;
+
+typedef struct {
+    const uint8_t *data;
+    size_t size;
+    Slot *slots;
+    Seen *seen;
+    int seen_n;
+    int steps;
+    int color;
+    int ink;
+    float *out;
+    int verts;
+    int cap;
+} Walk;
+
+static void emit(Walk *w, int color, const int *xyz, int n)
+{
+    int unique = 0;
+    int prevx = xyz[0], prevy = xyz[1], prevz = xyz[2];
+    for (int i = 0; i < n; i++) {
+        if (i == 0 || xyz[i * 3] != prevx || xyz[i * 3 + 1] != prevy ||
+            xyz[i * 3 + 2] != prevz)
+            unique++;
+        prevx = xyz[i * 3];
+        prevy = xyz[i * 3 + 1];
+        prevz = xyz[i * 3 + 2];
+    }
+    if (unique < 3 || w->verts + (n - 2) * 3 > w->cap)
+        return;
+    float r = 0.65f, g = 0.65f, b = 0.62f;
+    if (have_palette && color >= 0 && color < 256) {
+        r = palette[color][0];
+        g = palette[color][1];
+        b = palette[color][2];
+    }
+    for (int i = 1; i < n - 1; i++) {
+        const int tri[3] = {0, i, i + 1};
+        for (int k = 0; k < 3; k++) {
+            int x = xyz[tri[k] * 3];
+            int y = xyz[tri[k] * 3 + 1];
+            int z = xyz[tri[k] * 3 + 2];
+            float *v = &w->out[w->verts * 6];
+            v[0] = (float)z * MESH_FEET;
+            v[1] = (float)-y * MESH_FEET;
+            v[2] = (float)-x * MESH_FEET;
+            v[3] = r;
+            v[4] = g;
+            v[5] = b;
+            w->verts++;
+        }
+    }
+}
+
+static int seen_has(Walk *w, Seen key)
+{
+    for (int i = 0; i < w->seen_n; i++) {
+        if (w->seen[i].ip == key.ip && w->seen[i].bx == key.bx &&
+            w->seen[i].dx == key.dx && w->seen[i].bp == key.bp &&
+            w->seen[i].tx == key.tx && w->seen[i].ty == key.ty &&
+            w->seen[i].tz == key.tz)
+            return 1;
+    }
+    return 0;
+}
+
+static void seen_add(Walk *w, Seen key)
+{
+    if (w->seen_n < SEEN_MAX)
+        w->seen[w->seen_n++] = key;
+}
+
+static void slot_get(const Walk *w, int slot, int *x, int *y, int *z)
+{
+    if (slot < 0 || slot >= SLOT_MAX || !w->slots[slot].used) {
+        *x = *y = *z = 0;
+        return;
+    }
+    *x = w->slots[slot].x;
+    *y = w->slots[slot].y;
+    *z = w->slots[slot].z;
+}
+
+static void slot_put(Walk *w, int slot, int x, int y, int z)
+{
+    if (slot < 0 || slot >= SLOT_MAX)
+        return;
+    w->slots[slot].used = 1;
+    w->slots[slot].x = (int16_t)i16(x);
+    w->slots[slot].y = (int16_t)i16(y);
+    w->slots[slot].z = (int16_t)i16(z);
+}
+
+static int radius_of(int raw)
+{
+    raw = i16(raw);
+    if (raw < 0)
+        raw = -raw;
+    return raw * 0x7fff / 65536;
+}
+
+static void disc(Walk *w, int cx, int cy, int cz, int ax, int ay, int az,
+                 int radius, int color)
+{
+    if (radius < 1) {
+        int p[3] = {cx, cy, cz};
+        emit(w, color, p, 1);
+        return;
+    }
+    float fx = (float)ax, fy = (float)ay, fz = (float)az;
+    float len = sqrtf(fx * fx + fy * fy + fz * fz);
+    if (len < 1.f) {
+        fx = 0;
+        fy = 0;
+        fz = 1;
+        len = 1;
+    }
+    fx /= len;
+    fy /= len;
+    fz /= len;
+    float hx = fabsf(fx) < 0.9f ? 1.f : 0.f;
+    float hy = fabsf(fx) < 0.9f ? 0.f : 1.f;
+    float hz = 0;
+    float ux = fy * hz - fz * hy;
+    float uy = fz * hx - fx * hz;
+    float uz = fx * hy - fy * hx;
+    float ul = sqrtf(ux * ux + uy * uy + uz * uz);
+    ux /= ul;
+    uy /= ul;
+    uz /= ul;
+    float vx = fy * uz - fz * uy;
+    float vy = fz * ux - fx * uz;
+    float vz = fx * uy - fy * ux;
+    int pts[32 * 3];
+    for (int i = 0; i < 32; i++) {
+        float a = 6.2831853f * (float)i / 32.f;
+        float c = cosf(a), s = sinf(a);
+        pts[i * 3] = (int)lroundf((float)cx + (float)radius * (c * ux + s * vx));
+        pts[i * 3 + 1] = (int)lroundf((float)cy + (float)radius * (c * uy + s * vy));
+        pts[i * 3 + 2] = (int)lroundf((float)cz + (float)radius * (c * uz + s * vz));
+    }
+    emit(w, color, pts, 32);
+}
+
+static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
+{
+    while (w->steps < 120000) {
+        Seen key = {ip, bx, dx, bp, xf.tx, xf.ty, xf.tz};
+        if (seen_has(w, key))
+            return xf;
+        int raw = word_at(w->data, w->size, ip);
+        if (raw < 0 || raw >= 972 || OP[raw] == 0)
+            return xf;
+        int opcode = OP[raw] - 1;
+        seen_add(w, key);
+        w->steps++;
+        ip += 2;
+        if (opcode == 0) {
+            bx = dx = bp = 0;
+            continue;
+        }
+        if (opcode >= 1 && opcode <= 5) {
+            int slot = word_at(w->data, w->size, ip);
+            ip += 2;
+            int x, y, z;
+            slot_get(w, slot, &x, &y, &z);
+            if (opcode == 1) {
+                bx = x;
+                dx = y;
+                bp = z;
+            } else if (opcode == 2) {
+                slot_put(w, slot, bx, dx, bp);
+            } else if (opcode == 3) {
+                bx = i16(bx + x) >> 1;
+                dx = i16(dx + y) >> 1;
+                bp = i16(bp + z) >> 1;
+            } else if (opcode == 4) {
+                bx = i16(bx + x);
+                dx = i16(dx + y);
+                bp = i16(bp + z);
+            } else {
+                bx = i16(bx - x);
+                dx = i16(dx - y);
+                bp = i16(bp - z);
+            }
+            continue;
+        }
+        if (opcode == 6) {
+            bx = i16(-bx);
+            dx = i16(-dx);
+            bp = i16(-bp);
+            continue;
+        }
+        if (opcode == 7 || opcode == 8) {
+            int shift = word_at(w->data, w->size, ip);
+            if (shift < 0)
+                return xf;
+            shift &= 31;
+            ip += 2;
+            if (opcode == 7) {
+                bx = i16(bx << shift);
+                dx = i16(dx << shift);
+                bp = i16(bp << shift);
+            } else {
+                bx >>= shift;
+                dx >>= shift;
+                bp >>= shift;
+            }
+            continue;
+        }
+        if (opcode == 9 || opcode == 10) {
+            int count = word_at(w->data, w->size, ip);
+            int dest = word_at(w->data, w->size, ip + 2);
+            int src = word_at(w->data, w->size, ip + 4);
+            ip += 6;
+            if (count < 0 || dest < 0 || src < 0 || count > 400)
+                return xf;
+            for (int i = 0; i < count; i++) {
+                int x, y, z;
+                slot_get(w, src + 12 * i, &x, &y, &z);
+                if (opcode == 10)
+                    slot_put(w, dest + 12 * i, -x, -y, -z);
+                else
+                    slot_put(w, dest + 12 * i, x + bx, y + dx, z + bp);
+            }
+            continue;
+        }
+        if (opcode == 11) {
+            int kind = word_at(w->data, w->size, ip);
+            ip += 2;
+            if (kind == 0) {
+                int parts[4];
+                for (int i = 0; i < 4; i++)
+                    parts[i] = word_at(w->data, w->size, ip + 2 * i);
+                ip += 8;
+                if (parts[0] < 0 || parts[3] < 0)
+                    return xf;
+                int x = obj_scale(parts[0]);
+                int y = obj_scale(parts[1]);
+                int z = obj_scale(parts[2]);
+                const int box[8][3] = {
+                    {x, y, -z}, {x, y, z}, {-x, y, z}, {-x, y, -z},
+                    {x, -y, -z}, {x, -y, z}, {-x, -y, z}, {-x, -y, -z},
+                };
+                for (int i = 0; i < 8; i++)
+                    slot_put(w, parts[3] + 12 * i, box[i][0], box[i][1], box[i][2]);
+            } else if (kind == 2 || kind == 8) {
+                int a = word_at(w->data, w->size, ip);
+                int c = word_at(w->data, w->size, ip + 2);
+                int dest = word_at(w->data, w->size, ip + 4);
+                ip += 6;
+                if (a < 0 || dest < 0)
+                    return xf;
+                a = obj_scale(a);
+                c = obj_scale(c);
+                if (kind == 2) {
+                    const int q[4][3] = {{a, 0, -c}, {a, 0, c}, {-a, 0, c}, {-a, 0, -c}};
+                    for (int i = 0; i < 4; i++)
+                        slot_put(w, dest + 12 * i, q[i][0], q[i][1], q[i][2]);
+                } else {
+                    const int q[4][3] = {{a, c, 0}, {-a, c, 0}, {-a, -c, 0}, {a, -c, 0}};
+                    for (int i = 0; i < 4; i++)
+                        slot_put(w, dest + 12 * i, q[i][0], q[i][1], q[i][2]);
+                }
+            } else if (kind == 4) {
+                ip += 2;
+            } else if (kind == 6) {
+                /* Sine curve. No further words. */
+            } else {
+                return xf;
+            }
+            continue;
+        }
+        if (opcode == 13) {
+            int count = word_at(w->data, w->size, ip);
+            int dest = word_at(w->data, w->size, ip + 2);
+            ip += 4;
+            if (count <= 0 || dest < 0 || count > 400 ||
+                (size_t)ip + (size_t)count * 6 > w->size)
+                return xf;
+            for (int i = 0; i < count; i++) {
+                int x = obj_scale(word_at(w->data, w->size, ip));
+                int y = obj_scale(word_at(w->data, w->size, ip + 2));
+                int z = obj_scale(word_at(w->data, w->size, ip + 4));
+                slot_put(w, dest + 12 * i, x, y, z);
+                ip += 6;
+            }
+            continue;
+        }
+        if (opcode == 14) {
+            if (xf.depth < 16) {
+                xf.stack[xf.depth][0] = xf.tx;
+                xf.stack[xf.depth][1] = xf.ty;
+                xf.stack[xf.depth][2] = xf.tz;
+                xf.depth++;
+            }
+            continue;
+        }
+        if (opcode == 15) {
+            if (xf.depth > 0) {
+                xf.depth--;
+                xf.tx = xf.stack[xf.depth][0];
+                xf.ty = xf.stack[xf.depth][1];
+                xf.tz = xf.stack[xf.depth][2];
+            }
+            continue;
+        }
+        if (opcode == 16) {
+            int slot = word_at(w->data, w->size, ip);
+            ip += 2;
+            int x, y, z;
+            slot_get(w, slot, &x, &y, &z);
+            xf.tx = i16(xf.tx + x);
+            xf.ty = i16(xf.ty + y);
+            xf.tz = i16(xf.tz + z);
+            continue;
+        }
+        if (opcode == 17 || opcode == 37 || opcode == 77) {
+            ip += 4;
+            continue;
+        }
+        if (opcode == 26 || opcode == 27 || opcode == 40 || opcode == 78) {
+            int count = word_at(w->data, w->size, ip);
+            ip += 2;
+            if (count <= 0 || count > 24 || (size_t)ip + (size_t)count * 2 > w->size)
+                return xf;
+            int pts[24 * 3];
+            for (int i = 0; i < count; i++) {
+                int slot = word_at(w->data, w->size, ip);
+                ip += 2;
+                int x, y, z;
+                slot_get(w, slot, &x, &y, &z);
+                pts[i * 3] = i16(x + xf.tx);
+                pts[i * 3 + 1] = i16(y + xf.ty);
+                pts[i * 3 + 2] = i16(z + xf.tz);
+            }
+            int face = w->color;
+            if (opcode == 40 || opcode == 78) {
+                int header = word_at(w->data, w->size, ip);
+                if (header < 0)
+                    return xf;
+                face = header >> 8;
+                ip += 2 + 2 * (header & 15);
+            }
+            emit(w, face & 255, pts, count);
+            continue;
+        }
+        if (opcode == 28 || opcode == 81) {
+            int slot = word_at(w->data, w->size, ip);
+            int rad = word_at(w->data, w->size, ip + 2);
+            ip += 4;
+            if (slot < 0 || rad < 0)
+                return xf;
+            int x, y, z;
+            slot_get(w, slot, &x, &y, &z);
+            x = i16(x + xf.tx);
+            y = i16(y + xf.ty);
+            z = i16(z + xf.tz);
+            int rr = radius_of(rad);
+            if (opcode == 28) {
+                disc(w, x, y, z, 0, 0, 1, rr, w->color);
+            } else if (rr < 1) {
+                int p[3] = {x, y, z};
+                emit(w, w->color, p, 1);
+            } else {
+                int q[12] = {
+                    x - rr, y - rr, z, x + rr, y - rr, z,
+                    x + rr, y + rr, z, x - rr, y + rr, z,
+                };
+                emit(w, w->color, q, 4);
+            }
+            continue;
+        }
+        if (opcode == 30) {
+            int cs = word_at(w->data, w->size, ip);
+            int rad = word_at(w->data, w->size, ip + 2);
+            int as = word_at(w->data, w->size, ip + 4);
+            ip += 6;
+            if (cs < 0 || rad < 0 || as < 0)
+                return xf;
+            int x, y, z, ax, ay, az;
+            slot_get(w, cs, &x, &y, &z);
+            slot_get(w, as, &ax, &ay, &az);
+            disc(w, i16(x + xf.tx), i16(y + xf.ty), i16(z + xf.tz),
+                 i16(ax - x), i16(ay - y), i16(az - z), radius_of(rad), w->color);
+            continue;
+        }
+        if (opcode == 33 || opcode == 20) {
+            int shade = word_at(w->data, w->size, ip);
+            if (shade < 0)
+                return xf;
+            if (opcode == 33)
+                w->color = shade & 255;
+            else
+                w->ink = shade & 255;
+            ip += 2;
+            continue;
+        }
+        if (opcode == 36) {
+            int shade = word_at(w->data, w->size, ip + 2);
+            if (shade < 0)
+                return xf;
+            w->color = shade & 255;
+            ip += 4;
+            continue;
+        }
+        if (opcode == 48 || opcode == 49 || opcode == 50 || opcode == 38 ||
+            opcode == 34 || opcode == 39) {
+            int count = word_at(w->data, w->size, ip + 2);
+            if (count < 0 || count > 800)
+                return xf;
+            ip += 4 + 6 * count;
+            continue;
+        }
+        if (opcode == 56) {
+            int slot = word_at(w->data, w->size, ip);
+            int scale = word_at(w->data, w->size, ip + 2);
+            int count = word_at(w->data, w->size, ip + 6);
+            if (slot < 0 || scale < 0 || count < 0 || count > 64 ||
+                (size_t)ip + 8 + (size_t)count * 2 > w->size)
+                return xf;
+            ip += 8 + 2 * count;
+            int x, y, z;
+            slot_get(w, slot, &x, &y, &z);
+            x = i16(x + xf.tx);
+            y = i16(y + xf.ty);
+            z = i16(z + xf.tz);
+            int side = scale * 0x7fff / 65536;
+            if (side >= 2) {
+                int h = side / 2;
+                int q[12] = {
+                    x - h, y - h, z, x + h, y - h, z,
+                    x + h, y + h, z, x - h, y + h, z,
+                };
+                emit(w, w->color, q, 4);
+            }
+            continue;
+        }
+        if (opcode == 45)
+            return xf;
+        if (opcode == 46) {
+            int disp = word_at(w->data, w->size, ip);
+            if (disp < 0)
+                return xf;
+            ip = ip + i16(disp);
+            continue;
+        }
+        if (opcode == 47) {
+            int disp = word_at(w->data, w->size, ip);
+            if (disp < 0)
+                return xf;
+            xf = walk(w, ip + i16(disp), bx, dx, bp, xf);
+            ip += 2;
+            continue;
+        }
+        if (opcode == 42 || opcode == 43 || opcode == 84 || opcode == 85 ||
+            opcode == 88) {
+            int skip = (opcode == 42 || opcode == 43) ? 2 : 4;
+            int disp = word_at(w->data, w->size, ip + skip);
+            if (disp < 0)
+                return xf;
+            int taken = ip + skip + i16(disp);
+            int other = ip + skip + 2;
+            if (opcode == 88) {
+                ip = taken;
+                continue;
+            }
+            Slot *snap = malloc(sizeof(Slot) * SLOT_MAX);
+            int color = w->color;
+            int ink = w->ink;
+            if (!snap)
+                return xf;
+            memcpy(snap, w->slots, sizeof(Slot) * SLOT_MAX);
+            Xform first = walk(w, taken, bx, dx, bp, xf);
+            memcpy(w->slots, snap, sizeof(Slot) * SLOT_MAX);
+            w->color = color;
+            w->ink = ink;
+            Xform second = walk(w, other, bx, dx, bp, xf);
+            memcpy(w->slots, snap, sizeof(Slot) * SLOT_MAX);
+            w->color = color;
+            w->ink = ink;
+            free(snap);
+            if (second.depth < first.depth)
+                return second;
+            return first;
+        }
+        if (opcode == 44) {
+            int first = word_at(w->data, w->size, ip);
+            int second = word_at(w->data, w->size, ip + 2);
+            if (first < 0 || second < 0)
+                return xf;
+            xf = walk(w, ip + i16(first), bx, dx, bp, xf);
+            xf = walk(w, ip + 2 + i16(second), bx, dx, bp, xf);
+            ip += 6;
+            continue;
+        }
+        if (opcode == 62) {
+            int count = word_at(w->data, w->size, ip + 2);
+            if (count < 0 || count > 64 ||
+                (size_t)ip + 4 + (size_t)count * 2 > w->size)
+                return xf;
+            ip += 4 + 2 * count;
+            continue;
+        }
+        if (opcode == 53 || opcode == 82 || opcode == 83) {
+            if (word_at(w->data, w->size, ip) < 0)
+                return xf;
+            ip += 2;
+            continue;
+        }
+        if (opcode == 54 || opcode == 55 || opcode == 12 || opcode == 24 ||
+            opcode == 25)
+            continue;
+        if (opcode == 18 || opcode == 19 || opcode == 21 || opcode == 23) {
+            ip += 2;
+            continue;
+        }
+        if (opcode == 80) {
+            int slot = word_at(w->data, w->size, ip);
+            ip += 2;
+            if (slot < 0)
+                return xf;
+            int x, y, z;
+            slot_get(w, slot, &x, &y, &z);
+            int p[3] = {i16(x + xf.tx), i16(y + xf.ty), i16(z + xf.tz)};
+            emit(w, w->ink, p, 1);
+            continue;
+        }
+        return xf;
+    }
+    return xf;
+}
+
+static Mesh decode(const uint8_t *data, size_t size)
+{
+    Mesh mesh = {0};
+    if (size < 16 || word_at(data, size, 0) != 0x000c)
+        return mesh;
+    Walk w = {0};
+    w.data = data;
+    w.size = size;
+    w.slots = calloc(SLOT_MAX, sizeof(Slot));
+    w.seen = calloc(SEEN_MAX, sizeof(Seen));
+    w.cap = 120000;
+    w.out = malloc((size_t)w.cap * 6 * sizeof(float));
+    if (!w.slots || !w.seen || !w.out) {
+        free(w.slots);
+        free(w.seen);
+        free(w.out);
+        return mesh;
+    }
+    Xform xf = {0};
+    walk(&w, 0x0a, 0, 0, 0, xf);
+    free(w.slots);
+    free(w.seen);
+    if (!w.verts) {
+        free(w.out);
+        return mesh;
+    }
+    mesh.xyzrgb = w.out;
+    mesh.verts = w.verts;
+    return mesh;
+}
+
+static int parse_rs(Archive *arc, uint8_t *data, size_t size)
+{
+    if (size < 8 || data[0] != 'R' || data[1] != 'S')
+        return 0;
+    uint32_t name_at = (uint32_t)data[4] | ((uint32_t)data[5] << 8) |
+                       ((uint32_t)data[6] << 16) | ((uint32_t)data[7] << 24);
+    if (name_at < 8 || name_at > size || (name_at - 8) % 4)
+        return 0;
+    int n = (int)((name_at - 8) / 4);
+    if (n < 2)
+        return 0;
+    arc->offs = malloc((size_t)n * sizeof(uint32_t));
+    if (!arc->offs)
+        return 0;
+    for (int i = 0; i < n; i++) {
+        size_t at = 8 + (size_t)i * 4;
+        arc->offs[i] = (uint32_t)data[at] | ((uint32_t)data[at + 1] << 8) |
+                       ((uint32_t)data[at + 2] << 16) | ((uint32_t)data[at + 3] << 24);
+    }
+    arc->data = data;
+    arc->size = size;
+    arc->count = n - 1;
+    return 1;
+}
+
+static void load_palette(const uint8_t *data, size_t size)
+{
+    if (size < 8 || data[0] != 'R' || data[1] != 'S')
+        return;
+    uint32_t name_at = (uint32_t)data[4] | ((uint32_t)data[5] << 8) |
+                       ((uint32_t)data[6] << 16) | ((uint32_t)data[7] << 24);
+    if (name_at < 8 || name_at > size)
+        return;
+    int n = (int)((name_at - 8) / 4);
+    for (int i = 0; i + 1 < n; i++) {
+        size_t at = 8 + (size_t)i * 4;
+        uint32_t a = (uint32_t)data[at] | ((uint32_t)data[at + 1] << 8) |
+                     ((uint32_t)data[at + 2] << 16) | ((uint32_t)data[at + 3] << 24);
+        uint32_t b = (uint32_t)data[at + 4] | ((uint32_t)data[at + 5] << 8) |
+                     ((uint32_t)data[at + 6] << 16) | ((uint32_t)data[at + 7] << 24);
+        if (b < a || b > size || b - a != 722)
+            continue;
+        if (data[a] != 0xd0 || data[a + 1] != 0x02)
+            continue;
+        for (int c = 0; c < 240; c++) {
+            palette[c][0] = data[a + 2 + c * 3] / 255.f;
+            palette[c][1] = data[a + 3 + c * 3] / 255.f;
+            palette[c][2] = data[a + 4 + c * 3] / 255.f;
+        }
+        have_palette = 1;
+        return;
+    }
+}
+
+static const char *archive_name(unsigned id)
+{
+    static const struct {
+        unsigned id;
+        const char *name;
+    } names[] = {
+        {0x7f, "PLANES.RES"},   {0x3a, "PRODTOOL.RES"}, {0x41, "VEHICLES.RES"},
+        {0x40, "STRUCTUR.RES"}, {0x3b, "ACTORS.RES"},   {0x3c, "LETTERS.RES"},
+        {0x3d, "MARKERS.RES"},  {0x3e, "MILITARY.RES"}, {0x3f, "MISCELLA.RES"},
+        {0x02, "SCENERY1.RES"}, {0x03, "SCENERY2.RES"}, {0x04, "SCENERY3.RES"},
+        {0x05, "SCENERY4.RES"}, {0x06, "SCENERY5.RES"}, {0x07, "SCENERY6.RES"},
+    };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (names[i].id == id)
+            return names[i].name;
+    return NULL;
+}
+
+int mesh_load(const char *res_dir)
+{
+    if (!res_dir || archive_count)
+        return archive_count ? 0 : -1;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/SPRITES.RES", res_dir);
+    FILE *pal = fopen(path, "rb");
+    if (pal) {
+        fseek(pal, 0, SEEK_END);
+        long n = ftell(pal);
+        rewind(pal);
+        if (n > 0 && n < 8000000) {
+            uint8_t *data = malloc((size_t)n);
+            if (data && fread(data, 1, (size_t)n, pal) == (size_t)n)
+                load_palette(data, (size_t)n);
+            free(data);
+        }
+        fclose(pal);
+    }
+    for (unsigned id = 0; id < 256 && archive_count < 24; id++) {
+        const char *name = archive_name(id);
+        if (!name)
+            continue;
+        snprintf(path, sizeof path, "%s/%s", res_dir, name);
+        FILE *file = fopen(path, "rb");
+        if (!file)
+            continue;
+        fseek(file, 0, SEEK_END);
+        long n = ftell(file);
+        rewind(file);
+        if (n <= 0 || n > 20000000) {
+            fclose(file);
+            continue;
+        }
+        uint8_t *data = malloc((size_t)n);
+        if (!data || fread(data, 1, (size_t)n, file) != (size_t)n) {
+            free(data);
+            fclose(file);
+            continue;
+        }
+        fclose(file);
+        Archive *arc = &archives[archive_count];
+        arc->id = id;
+        if (!parse_rs(arc, data, (size_t)n)) {
+            free(data);
+            continue;
+        }
+        archive_count++;
+    }
+    return archive_count ? 0 : -1;
+}
+
+const Mesh *mesh_shape(unsigned shape)
+{
+    for (int i = 0; i < cache_count; i++)
+        if (cache[i].shape == shape)
+            return cache[i].mesh.verts ? &cache[i].mesh : NULL;
+    if (cache_count >= 128)
+        return NULL;
+    unsigned id = shape >> 8;
+    unsigned index = shape & 0xff;
+    const uint8_t *bytes = NULL;
+    size_t size = 0;
+    for (int i = 0; i < archive_count; i++) {
+        if (archives[i].id != id || (int)index >= archives[i].count)
+            continue;
+        uint32_t a = archives[i].offs[index];
+        uint32_t b = archives[i].offs[index + 1];
+        if (b < a || b > archives[i].size)
+            break;
+        bytes = archives[i].data + a;
+        size = b - a;
+        break;
+    }
+    Cache *slot = &cache[cache_count++];
+    slot->shape = shape;
+    slot->mesh = bytes ? decode(bytes, size) : (Mesh){0};
+    return slot->mesh.verts ? &slot->mesh : NULL;
+}
