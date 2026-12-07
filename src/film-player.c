@@ -33,7 +33,10 @@ extern char **environ;
 
 #define MAX_SLOTS 64
 #define MAX_CAPTURES 16
-#define TICK_HZ 18.2
+/* One film unit is one IRQ0 at PIT divisor 0x5D38 (50 Hz). The intro
+ * rate word 0x0100 adds exactly one unit per interrupt. A .SET event
+ * time uses the same tick. */
+#define TICK_HZ 50
 
 typedef struct {
     int time;

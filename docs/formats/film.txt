@@ -28,18 +28,23 @@ Packet
 
 The rest of the file is a doubly linked packet list. Forward:
 
-    u8   dt          duration of the previous pose, in playback frames
+    u8   dt          duration of the previous pose, in 1/50 s ticks
     ...  commands, ending with the byte 0xFF
     u16  size        byte distance from the first byte AFTER this word
                      back to this packet's dt
 
 A dt with bit 7 set ends the film. Every shipped file uses 0xFF and
-the size word checks out for every packet. The theatre calls the step
-routine once per frame. The routine keeps the previous pose until that
-many frames have elapsed, then reads the next packet. The new commands
-are the pose at the end of that interval. The first packet's dt is 0,
-so its pose is the start of the film. Shipped films run from about
-1100 frames (a short edited reel) to several thousand (a raw take).
+the size word checks out for every packet. Playback adds one to the
+film clock on each IRQ0. The intro programs PIT channel 0 with divisor
+0x5D38 (1193182/23864, 50 Hz) and sets the rate word at film+0x14 to
+0x0100, so the clock advances one unit per interrupt. A .SET event
+time counts the same tick. The step routine keeps the previous pose
+until that many ticks have elapsed, then reads the next packet. The
+new commands are the pose at the end of that interval. The first
+packet's dt is 0, so its pose is the start of the film. Shipped films
+run from about 1100 ticks (a short edited reel) to several thousand
+(a raw take). INTRO's first countdown changes digit every 50 ticks
+and clears at tick 759, which is 15 seconds.
 
 Commands
 --------
@@ -67,7 +72,7 @@ The step routine reads command bytes until 0xFF.
             Bit 4: three u16 angles, full turn = 65536.
             Bit 5 (0x20): one extra u16.
             The game keeps two copies and interpolates between them for
-            the frames inside dt.
+            the ticks inside dt.
 
 0x80–0x8F   One u16 written into channel (byte & 15) of the pose
             snapshot (the same double buffer as a keyframe).
@@ -199,6 +204,8 @@ offset 0x80 + c×8, high bit on the left. The ink is palette index
 one pixel to the right drawn underneath. The grade does not apply
 to that ink.
 It does not yet draw billboard sprites or audio.
+Playback advances the film clock at 50 ticks per second. Left and
+Right seek two seconds. --frame N is a tick index, not a VGA frame.
 
 --frame N FILE.bmp draws frame N at 640×480 and exits. The option can
 be repeated. With no DISPLAY, stunt-film asks SDL for its offscreen
