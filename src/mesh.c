@@ -2,11 +2,10 @@
 
 /* Walk a Stunt Island 3D object program and keep its polygons.
  * The walk matches tools/extract-assets.py. File +Y is down. This
- * stores Y-up feet, with +X along the file's +Z so the nose matches
- * the wedge the film player turns with the recorded angles.
- * One mesh unit is 10/655.36 feet: the world position is 16.16 fixed
- * point at 10 feet per integer, and these coordinates sit two
- * decimal digits below that integer. */
+ * stores Y-up feet and keeps file +Z as the nose, which is the axis
+ * the game's rotation points along the view. One walker unit is
+ * 1/655.36 feet. That length matches the Pitts, model 0x7F04, at
+ * about 20 ft across. */
 
 #include "mesh.h"
 
@@ -18,7 +17,7 @@
 
 #define SLOT_MAX 24576
 #define SEEN_MAX 80000
-#define MESH_FEET (10.f / 655.36f)
+#define MESH_FEET (1.f / 655.36f)
 
 typedef struct {
     unsigned id;
@@ -126,9 +125,9 @@ static void emit(Walk *w, int color, const int *xyz, int n)
             int y = xyz[tri[k] * 3 + 1];
             int z = xyz[tri[k] * 3 + 2];
             float *v = &w->out[w->verts * 6];
-            v[0] = (float)z * MESH_FEET;
+            v[0] = (float)x * MESH_FEET;
             v[1] = (float)-y * MESH_FEET;
-            v[2] = (float)-x * MESH_FEET;
+            v[2] = (float)z * MESH_FEET;
             v[3] = r;
             v[4] = g;
             v[5] = b;
@@ -782,11 +781,16 @@ const Mesh *mesh_shape(unsigned shape)
     unsigned index = shape & 0xff;
     const uint8_t *bytes = NULL;
     size_t size = 0;
-    for (int i = 0; i < archive_count; i++) {
-        if (archives[i].id != id || (int)index >= archives[i].count)
+    /* 1000:d53 treats the RS offset table as the model directory.
+     * Model 0 is that directory and model 1 is the name table. Model
+     * N (N >= 2) is the span from the dword at file offset N*4, which
+     * is RS member N-2. */
+    for (int i = 0; i < archive_count && index >= 2; i++) {
+        unsigned member = index - 2;
+        if (archives[i].id != id || (int)member >= archives[i].count)
             continue;
-        uint32_t a = archives[i].offs[index];
-        uint32_t b = archives[i].offs[index + 1];
+        uint32_t a = archives[i].offs[member];
+        uint32_t b = archives[i].offs[member + 1];
         if (b < a || b > archives[i].size)
             break;
         bytes = archives[i].data + a;

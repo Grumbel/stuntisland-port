@@ -55,7 +55,11 @@ The step routine reads command bytes until 0xFF.
             Bit 4 (0x10) clear: three u16 angles.
             Edited films usually set bits 3 and 4 here and send the
             numbers later as keyframes. The initial packet lists every
-            slot the film uses. 0x9B's byte is that count.
+            slot the film uses. 0x9B's byte is that count. A later
+            define replaces the shape from that packet on. INTRO's
+            slot 0 starts as the Pitts (0x7F04). At frame 1216 it
+            becomes the Corsair (0x7F19) and slot 10 takes the parked
+            Pitts. Later packets change them again.
 
 0x40–0x7F   Keyframe for slot (byte & 0x3F). The flags stay as they were.
             The payload is the parts those flags select, in this order:
@@ -68,11 +72,12 @@ The step routine reads command bytes until 0xFF.
 0x80–0x8F   One u16 written into channel (byte & 15) of the pose
             snapshot (the same double buffer as a keyframe).
 0xA0–0xAF   One u16 written straight into channel (byte & 15).
-            Sixteen channels. They are not object positions. Channel 6
-            is the camera zoom and holds until the next write. 0x2000
-            is the flight default; external shots on the shipped reels
-            use 0x3CCC. Channel 10 climbs through a shot and resets
-            when the view changes. The view itself is not a channel.
+            Sixteen channels. They are not object positions. The
+            renderer reads channel N as the zoom of camera N:
+            0x2000 is the flight default, INTRO's overhead is
+            0xACCC, and its long shot is 0x5000. Channel 10 climbs
+            through a shot and resets when the view changes. The
+            view itself is not a channel.
 
 0x90–0x97   Camera slot 0–7. No payload. The game stores it only
             while the film object is live, which both playback
@@ -97,8 +102,11 @@ yaw, and the game negates yaw when it shows it.
 Shape id
 --------
 
-The u16 is (archive id & 0xFF) in the high byte and a resource index
-in the low byte. The low byte of each RS archive id is unique:
+The u16 is (archive id & 0xFF) in the high byte and a model index in
+the low byte. The loader at 1000:d53 reads the RS offset table as
+that directory: model 0 is the directory, model 1 is the name table,
+and model N (N >= 2) is RS member N−2. The low byte of each RS
+archive id is unique:
 
     0x7F  PLANES.RES       0x3A  PRODTOOL.RES
     0x41  VEHICLES.RES     0x40  STRUCTUR.RES
@@ -106,12 +114,11 @@ in the low byte. The low byte of each RS archive id is unique:
     0x3D  MARKERS.RES      0x3E  MILITARY.RES
     0x3F  MISCELLA.RES     0x02–0x07  SCENERY1–6.RES
 
-BALLOON's slot 10 is 0x412D, VEHICLES.RES resource 45, "Hot Air
-Balloon #2". The camera prop on the contest sets is 0x3A26,
-PRODTOOL.RES resource 38, "Camera#2". Resource names are the archive
-name table; the title is entry 0, so the name at that index is the
-one the set editor shows when the table has a title plus one name
-per resource.
+The name table uses the same model index. INTRO slot 0 is 0x7F04,
+name "Pitts Special", RS member 2. BALLOON's slot 10 is 0x412D,
+name "Hot Air Balloon #2", RS member 43. The camera prop on the
+contest sets is 0x3A26, name "Camera#2", RS member 36. A library
+can have more members than names; a missing name stays numbered.
 
 The cut is the 0x90–0x97 byte, not which object was keyed. A take
 records a position for every live camera on every packet, and the
@@ -128,8 +135,19 @@ stunt-film plays these packets with SDL3 and OpenGL ES 2. Pass the
 game directory or the GOG installer and it draws each shape's mesh
 from that tree's RES. Without that argument, RES\ is sought above
 the film.
-File +Y is down and file +Z is the nose; the viewer stores Y-up and
-turns that nose with the recorded angles. One mesh unit is 10/655.36
-feet. A shape with no mesh stays a wedge. The eye is the camera slot
-from 0x90–0x97. Field of view scales as 0x2000 / channel 6. It does
-not yet draw billboard sprites or audio.
+File +Y is down and file +Z is the nose. The viewer stores Y-up and
+keeps that nose as local +Z, the axis the camera looks along. Roll,
+then pitch, then yaw, matches the game's matrix with Y flipped up.
+One mesh unit is 1/655.36 feet. A shape with no mesh stays a wedge.
+Shape 0 and GAME.RES ids (high byte 0x01) are not drawn; those records
+are not meshes, and the sprite pass is still missing.
+The eye is the camera slot from 0x90–0x97. The horizontal field of
+view is the game's: focal pixels are 256 times that camera's channel
+over 0x2000, across the 320-wide view, shown at 4:3. It does not yet
+draw billboard sprites, the white-on-black intro card, or audio.
+
+--frame N FILE.bmp draws frame N at 640×480 and exits. The option can
+be repeated. With no DISPLAY, stunt-film asks SDL for its offscreen
+driver and Mesa's llvmpipe. If that driver cannot create a GL context,
+it runs itself again under xvfb-run. The Nix build puts xvfb-run on
+PATH and points STUNT_MESA_DRIVERS and STUNT_MESA_EGL at Mesa.

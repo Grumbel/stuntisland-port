@@ -4,7 +4,9 @@
 #define STUNT_MESH_H
 
 /* Shape meshes from the game's RES archives. A shape id is the archive
- * id in the high byte and the resource index in the low byte. */
+ * id in the high byte and the model index in the low byte. Model 0 is
+ * the archive directory and model 1 is the name table. Model N (N >= 2)
+ * is RS member N-2. */
 
 typedef struct {
     float *xyzrgb;

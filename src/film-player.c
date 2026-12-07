@@ -2,9 +2,11 @@
 #define _POSIX_C_SOURCE 200809L
 
 /* Play a Stunt Island .FLM or .TKE. The file is a list of timed poses,
- * documented in docs/formats/film.txt. This draws one wedge per object
- * with OpenGL ES 2. Shapes come from the RES archives when those
- * files sit next to the film. It does not run the flight model. */
+ * documented in docs/formats/film.txt. This draws each shape's mesh
+ * with OpenGL ES 2, or a wedge when the shape does not decode.
+ * It does not run the flight model. --frame writes one picture and
+ * exits; with no display it uses SDL's offscreen driver and Mesa
+ * llvmpipe, then Xvfb if that driver cannot create a context. */
 
 #include "mesh.h"
 
@@ -27,6 +29,7 @@
 extern char **environ;
 
 #define MAX_SLOTS 64
+#define MAX_CAPTURES 16
 #define TICK_HZ 18.2
 
 typedef struct {
@@ -37,11 +40,21 @@ typedef struct {
     float roll, pitch, yaw;
 } Sample;
 
+/* A 0x00–0x3F define can replace the shape. The new id applies from
+ * that packet's time onward; INTRO's hero changes plane this way. */
+typedef struct {
+    int time;
+    unsigned shape;
+} ShapeKey;
+
 typedef struct {
     int used;
     int camera;
     unsigned flags;
     unsigned shape;
+    int shape_count;
+    int shape_cap;
+    ShapeKey *shapes;
     int count;
     int capacity;
     Sample *samples;
@@ -49,8 +62,8 @@ typedef struct {
 
 /* One entry per packet. camera is the slot from the latest 0x90–0x97
  * opcode and holds until the next one. 0 is the subject's own eye.
- * zoom is channel 6 and holds until the next write. 0x2000 is the
- * flight default. */
+ * zoom is that camera's channel (camera N reads channel N) after the
+ * 0x80 and 0xA0 writes in this packet. 0x2000 is the flight default. */
 typedef struct {
     int time;
     int camera;
@@ -95,6 +108,34 @@ static float turns(uint16_t raw)
 static int need(size_t pos, size_t n, size_t size)
 {
     return pos + n <= size;
+}
+
+static bool add_shape(Slot *slot, int time, unsigned shape)
+{
+    if (slot->shape_count == slot->shape_cap) {
+        int next = slot->shape_cap ? slot->shape_cap * 2 : 4;
+        ShapeKey *grown = realloc(slot->shapes, (size_t)next * sizeof *grown);
+        if (!grown)
+            return false;
+        slot->shapes = grown;
+        slot->shape_cap = next;
+    }
+    slot->shapes[slot->shape_count].time = time;
+    slot->shapes[slot->shape_count].shape = shape;
+    slot->shape_count++;
+    slot->shape = shape;
+    return true;
+}
+
+static unsigned shape_at(const Slot *slot, double time)
+{
+    unsigned shape = 0;
+    for (int i = 0; i < slot->shape_count; i++) {
+        if (slot->shapes[i].time > time)
+            break;
+        shape = slot->shapes[i].shape;
+    }
+    return shape;
 }
 
 static bool add_sample(Slot *slot, Sample sample)
@@ -149,7 +190,9 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
 
     size_t pos = 6;
     int clock = 0;
-    int zoom = 0x2000;
+    int channel[16];
+    for (int i = 0; i < 16; i++)
+        channel[i] = 0x2000;
     int camera = 0;
     while (pos < size) {
         size_t start = pos;
@@ -177,7 +220,8 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
                     if (flags & 2) {
                         if (!need(pos, 2, size))
                             return false;
-                        film->slots[op].shape = rd16(data + pos);
+                        if (!add_shape(&film->slots[op], clock, rd16(data + pos)))
+                            return false;
                         pos += 2;
                     }
                     /* The definition payload uses the opposite sense of
@@ -212,10 +256,7 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
             } else if (op < 0x90 || (op >= 0xa0 && op <= 0xaf)) {
                 if (!need(pos, 2, size))
                     return false;
-                unsigned channel = op & 0xf;
-                unsigned value = rd16(data + pos);
-                if (channel == 6)
-                    zoom = (int)value;
+                channel[op & 0xf] = (int)rd16(data + pos);
                 pos += 2;
             } else if (op < 0x98 || op == 0x98) {
                 /* 0x90–0x97 select camera slot 0–7. 0x98 has no payload. */
@@ -264,7 +305,7 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
         Shot *shot = &film->shots[film->shot_count++];
         shot->time = clock;
         shot->camera = camera;
-        shot->zoom = zoom;
+        shot->zoom = channel[camera];
         for (int i = 0; i < MAX_SLOTS; i++) {
             if (!pending[i].has_pos && !pending[i].has_ang && !film->slots[i].used)
                 continue;
@@ -281,8 +322,10 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
 static void free_film(Film *film)
 {
     free(film->shots);
-    for (int i = 0; i < MAX_SLOTS; i++)
+    for (int i = 0; i < MAX_SLOTS; i++) {
         free(film->slots[i].samples);
+        free(film->slots[i].shapes);
+    }
 }
 
 /* Camera#2 props are shape 0x3A26. A film often omits that word; the
@@ -344,8 +387,9 @@ static void load_set_cameras(Film *film, const char *film_path)
         int slot = rd16(data + at);
         unsigned shape = rd16(data + at + 4);
         mark_camera(film, slot, shape);
-        if (slot >= 0 && slot < MAX_SLOTS && film->slots[slot].shape == 0)
-            film->slots[slot].shape = shape;
+        if (slot >= 0 && slot < MAX_SLOTS && film->slots[slot].shape_count == 0 &&
+            shape != 0)
+            add_shape(&film->slots[slot], 0, shape);
     }
 done:
     free(data);
@@ -353,8 +397,10 @@ done:
 
 static void mark_film_cameras(Film *film)
 {
-    for (int i = 0; i < MAX_SLOTS; i++)
-        mark_camera(film, i, film->slots[i].shape);
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        for (int k = 0; k < film->slots[i].shape_count; k++)
+            mark_camera(film, i, film->slots[i].shapes[k].shape);
+    }
 }
 
 static Shot shot_at(const Film *film, double time)
@@ -430,8 +476,15 @@ static int dump_film(const Film *film, unsigned flags)
         const Slot *slot = &film->slots[i];
         if (!slot->used)
             continue;
-        printf("  slot %2d  flags %02x  shape %04x  samples %d%s\n",
-               i, slot->flags, slot->shape, slot->count,
+        int varies = 0;
+        unsigned first = slot->shape_count ? slot->shapes[0].shape : slot->shape;
+        for (int k = 1; k < slot->shape_count; k++) {
+            if (slot->shapes[k].shape != slot->shapes[k - 1].shape)
+                varies = 1;
+        }
+        printf("  slot %2d  flags %02x  shape %04x  samples %d%s%s\n",
+               i, slot->flags, first, slot->count,
+               varies ? "  shape varies" : "",
                slot->camera ? "  camera" : "");
     }
     int shown = -2;
@@ -536,22 +589,42 @@ static void multiply(float *out, const float *a, const float *b)
     }
 }
 
+/* File angles, with yaw already stored negated. The game's matrix is
+ * yaw × pitch × roll in Y-down space (1f59:04e5). Negating pitch and
+ * roll and applying roll, then pitch, then yaw is that matrix with Y
+ * flipped up. Local +Z is the nose and the direction the camera looks. */
 static void rotate_point(float yaw, float pitch, float roll,
                          float x, float y, float z,
                          float *ox, float *oy, float *oz)
 {
-    float cy = cosf(yaw), sy = sinf(yaw);
-    float cp = cosf(pitch), sp = sinf(pitch);
+    pitch = -pitch;
+    roll = -roll;
     float cr = cosf(roll), sr = sinf(roll);
-    float x1 = cy * x + sy * z;
-    float z1 = -sy * x + cy * z;
-    float y1 = y;
+    float cp = cosf(pitch), sp = sinf(pitch);
+    float cy = cosf(yaw), sy = sinf(yaw);
+    float x1 = cr * x - sr * y;
+    float y1 = sr * x + cr * y;
+    float z1 = z;
     float y2 = cp * y1 - sp * z1;
     float z2 = sp * y1 + cp * z1;
     float x2 = x1;
-    *ox = cr * x2 - sr * y2;
-    *oy = sr * x2 + cr * y2;
-    *oz = z2;
+    *ox = cy * x2 + sy * z2;
+    *oy = y2;
+    *oz = -sy * x2 + cy * z2;
+}
+
+/* Eye at the origin. +X is screen right, +Y is screen up, +Z is forward. */
+static void object_basis(float *m, float yaw, float pitch, float roll)
+{
+    float rx, ry, rz, ux, uy, uz, fx, fy, fz;
+    rotate_point(yaw, pitch, roll, 1, 0, 0, &rx, &ry, &rz);
+    rotate_point(yaw, pitch, roll, 0, 1, 0, &ux, &uy, &uz);
+    rotate_point(yaw, pitch, roll, 0, 0, 1, &fx, &fy, &fz);
+    memset(m, 0, 16 * sizeof *m);
+    m[0] = rx; m[4] = ry; m[8] = rz;
+    m[1] = ux; m[5] = uy; m[9] = uz;
+    m[2] = -fx; m[6] = -fy; m[10] = -fz;
+    m[15] = 1;
 }
 
 /* 5×7 glyphs, seven rows, the low five bits, top row first. */
@@ -824,28 +897,75 @@ static void load_meshes(const char *film_path, const char *res_dir)
     }
 }
 
-static int play(Film *film)
+/* GL's origin is the bottom row. SDL's surface origin is the top. */
+static int save_bmp(const char *path, int w, int h)
 {
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
+    if (w < 1 || h < 1)
+        return 1;
+    /* GLES2 glReadPixels accepts GL_RGBA. GL_RGB is rejected. */
+    unsigned char *rgba = malloc((size_t)w * (size_t)h * 4);
+    if (!rgba)
+        return 1;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    SDL_Surface *surface = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGB24);
+    if (!surface) {
+        free(rgba);
         fprintf(stderr, "%s\n", SDL_GetError());
         return 1;
+    }
+    for (int y = 0; y < h; y++) {
+        unsigned char *dst = (unsigned char *)surface->pixels +
+                             (size_t)y * (size_t)surface->pitch;
+        const unsigned char *src = rgba + (size_t)(h - 1 - y) * (size_t)w * 4;
+        for (int x = 0; x < w; x++) {
+            dst[x * 3] = src[x * 4];
+            dst[x * 3 + 1] = src[x * 4 + 1];
+            dst[x * 3 + 2] = src[x * 4 + 2];
+        }
+    }
+    free(rgba);
+    bool ok = SDL_SaveBMP(surface, path);
+    SDL_DestroySurface(surface);
+    if (!ok)
+        fprintf(stderr, "%s\n", SDL_GetError());
+    return ok ? 0 : 1;
+}
+
+/* 3 means the GL context could not be created, so the caller may retry under Xvfb. */
+static int play(Film *film, const int *capture_frame, const char *const *capture_path,
+                int capture_n)
+{
+    int capturing = capture_n > 0;
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        fprintf(stderr, "%s\n", SDL_GetError());
+        return 3;
     }
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    int window_w = capturing ? 640 : 960;
+    int window_h = capturing ? 480 : 540;
+    SDL_WindowFlags flags = SDL_WINDOW_OPENGL;
+    if (!capturing)
+        flags |= SDL_WINDOW_RESIZABLE;
     SDL_Window *window = SDL_CreateWindow(film->title[0] ? film->title : "stunt-film",
-                                          960, 540, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+                                          window_w, window_h, flags);
     if (!window) {
         fprintf(stderr, "%s\n", SDL_GetError());
-        return 1;
+        SDL_Quit();
+        return 3;
     }
     SDL_GLContext context = SDL_GL_CreateContext(window);
     if (!context) {
         fprintf(stderr, "%s\n", SDL_GetError());
-        return 1;
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 3;
     }
-    SDL_GL_SetSwapInterval(1);
+    if (!capturing)
+        SDL_GL_SetSwapInterval(1);
 
     GLuint vs = compile_shader(GL_VERTEX_SHADER, vertex_src);
     GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fragment_src);
@@ -877,11 +997,19 @@ static int play(Film *film)
     double film_time = 0;
     int paused = 0;
     int film_cam = 1;
+    int capture_i = 0;
     Uint64 last = SDL_GetTicks();
     int running = 1;
     while (running) {
+        if (capturing) {
+            film_time = capture_frame[capture_i];
+            if (film_time < 0)
+                film_time = 0;
+            if (film->frames > 0 && film_time > film->frames)
+                film_time = film->frames;
+        }
         SDL_Event event;
-        while (SDL_PollEvent(&event)) {
+        while (!capturing && SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT)
                 running = 0;
             if (event.type == SDL_EVENT_KEY_DOWN) {
@@ -923,15 +1051,17 @@ static int play(Film *film)
                 }
             }
         }
-        Uint64 now = SDL_GetTicks();
-        double dt = (double)(now - last) / 1000.0;
-        last = now;
-        if (!paused)
-            film_time += dt * TICK_HZ;
-        if (film_time < 0)
-            film_time = 0;
-        if (film->frames > 0 && film_time > film->frames)
-            film_time = film->frames;
+        if (!capturing) {
+            Uint64 now = SDL_GetTicks();
+            double dt = (double)(now - last) / 1000.0;
+            last = now;
+            if (!paused)
+                film_time += dt * TICK_HZ;
+            if (film_time < 0)
+                film_time = 0;
+            if (film->frames > 0 && film_time > film->frames)
+                film_time = film->frames;
+        }
 
         Shot shot = shot_at(film, film_time);
         int eye_slot = chase;
@@ -956,30 +1086,36 @@ static int play(Film *film)
         float eye_x = -80, eye_y = 40, eye_z = -120;
         float at_x = 0, at_y = 0, at_z = 0;
         float fovy = 0.9f;
+        float aspect = h ? (float)w / (float)h : 1.f;
+        int film_view = 0;
+        float view[16];
         if (use_film) {
             float yaw = hero.has_ang ? hero.yaw * 6.2831853f : 0;
             float pitch = hero.has_ang ? hero.pitch * 6.2831853f : 0;
             float roll = hero.has_ang ? hero.roll * 6.2831853f : 0;
-            rotate_point(yaw, pitch, roll, 1, 0, 0, &at_x, &at_y, &at_z);
-            eye_x = 0;
-            eye_y = 0;
-            eye_z = 0;
+            /* 67c3: focal length in pixels is 256 * (camera zoom / 0x2000)
+             * while the global zoom is 0x7fff, which the intro sets.
+             * The 320-wide view spans 2*atan(160/focal), drawn at 4:3. */
             int zoom = shot.zoom > 0 ? shot.zoom : 0x2000;
-            fovy = 0.9f * (8192.f / (float)zoom);
-            if (fovy < 0.15f)
-                fovy = 0.15f;
-            if (fovy > 1.6f)
-                fovy = 1.6f;
+            float focal = 256.f * ((float)zoom / 8192.f);
+            if (focal < 16.f)
+                focal = 16.f;
+            float hfov = 2.f * atanf(160.f / focal);
+            fovy = 2.f * atanf(tanf(hfov * 0.5f) / aspect);
+            object_basis(view, yaw, pitch, roll);
+            film_view = 1;
         } else if (hero.has_ang) {
             float ox, oy, oz;
-            rotate_point(hero.yaw * 6.2831853f, 0, 0, -1, 0, 0, &ox, &oy, &oz);
+            rotate_point(hero.yaw * 6.2831853f, hero.pitch * 6.2831853f,
+                         hero.roll * 6.2831853f, 0, 0, -1, &ox, &oy, &oz);
             eye_x = ox * 140.f;
+            eye_y = oy * 140.f + 50.f;
             eye_z = oz * 140.f;
-            eye_y = 50;
         }
-        float proj[16], view[16], mvp[16];
-        perspective(proj, fovy, h ? (float)w / (float)h : 1.f, 1.f, 20000.f);
-        look(view, eye_x, eye_y, eye_z, at_x, at_y, at_z);
+        float proj[16], mvp[16];
+        perspective(proj, fovy, aspect, 1.f, 20000.f);
+        if (!film_view)
+            look(view, eye_x, eye_y, eye_z, at_x, at_y, at_z);
         multiply(mvp, proj, view);
 
         static float *verts;
@@ -1006,7 +1142,13 @@ static int play(Film *film)
             float yaw = pose.has_ang ? pose.yaw * 6.2831853f : 0;
             float pitch = pose.has_ang ? pose.pitch * 6.2831853f : 0;
             float roll = pose.has_ang ? pose.roll * 6.2831853f : 0;
-            const Mesh *mesh = mesh_shape(film->slots[i].shape);
+            unsigned shape = shape_at(&film->slots[i], film_time);
+            /* Shape 0 is an empty object. A later define may fill it in.
+             * 0x01xx is GAME.RES, small data records rather than meshes.
+             * Sprites from that bank are not drawn. */
+            if (shape == 0 || (shape >> 8) == 0x01)
+                continue;
+            const Mesh *mesh = mesh_shape(shape);
             if (mesh) {
                 for (int p = 0; p < mesh->verts; p++) {
                     if (nverts >= vert_cap) {
@@ -1036,7 +1178,7 @@ static int play(Film *film)
             float cg = (i * 91 % 255) / 255.f;
             float cb = (i * 163 % 255) / 255.f;
             const float local[4][3] = {
-                {40, 0, 0}, {-20, 0, 18}, {-20, 0, -18}, {0, 12, 0},
+                {0, 0, 40}, {18, 0, -20}, {-18, 0, -20}, {0, 12, 0},
             };
             float world[4][3];
             for (int p = 0; p < 4; p++) {
@@ -1067,7 +1209,8 @@ static int play(Film *film)
                 }
             }
         }
-        /* A short ground cross under the eye, 200 ft each way. */
+        /* A short ground cross under the eye, 200 ft each way.
+         * Capture frames leave it out so the picture is the objects. */
         float ground[] = {
             -200, 0, 0, 0.3f, 0.35f, 0.3f, 200, 0, 0, 0.3f, 0.35f, 0.3f,
             0, 0, -200, 0.3f, 0.35f, 0.3f, 0, 0, 200, 0.3f, 0.35f, 0.3f,
@@ -1076,9 +1219,11 @@ static int play(Film *film)
         glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, mvp);
         glEnableVertexAttribArray(0);
         glEnableVertexAttribArray(1);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground + 3);
-        glDrawArrays(GL_LINES, 0, 4);
+        if (!capturing) {
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground + 3);
+            glDrawArrays(GL_LINES, 0, 4);
+        }
         if (nverts || nlines) {
             glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts);
             glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts + 3);
@@ -1089,6 +1234,22 @@ static int play(Film *film)
                 glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), lines + 3);
                 glDrawArrays(GL_LINES, 0, nlines);
             }
+        }
+
+        if (capturing) {
+            glFinish();
+            int frame = (int)film_time;
+            if (save_bmp(capture_path[capture_i], w, h)) {
+                SDL_GL_DestroyContext(context);
+                SDL_DestroyWindow(window);
+                SDL_Quit();
+                return 1;
+            }
+            fprintf(stderr, "frame %d camera %d zoom %d -> %s\n",
+                    frame, shot.camera, shot.zoom, capture_path[capture_i]);
+            if (++capture_i >= capture_n)
+                break;
+            continue;
         }
 
         glDisable(GL_DEPTH_TEST);
@@ -1160,13 +1321,52 @@ static void print_help(void)
          "                above the film.\n"
          "\n"
          "Options:\n"
-         "  -h, --help    Show this help and exit.\n"
-         "  --dump        Print packets, objects, and camera cuts, then exit.\n"
-         "  --game GAME   Same as the GAME argument.\n"
-         "  --            Treat all remaining arguments as paths.\n"
+         "  -h, --help       Show this help and exit.\n"
+         "  --dump           Print packets, objects, and camera cuts, then exit.\n"
+         "  --frame N FILE   Draw frame N into a 640x480 BMP and exit. Repeat\n"
+         "                   the option to write several frames from one load.\n"
+         "                   With no display, this uses SDL's offscreen driver\n"
+         "                   and Mesa llvmpipe, then Xvfb if that has no context.\n"
+         "  --game GAME      Same as the GAME argument.\n"
+         "  --               Treat all remaining arguments as paths.\n"
          "\n"
          "Space pauses. Left and Right seek. C toggles the film camera.\n"
          "Tab follows the next object. Click the timeline to seek.");
+}
+
+static void use_software_mesa(void)
+{
+    const char *drivers = getenv("STUNT_MESA_DRIVERS");
+    const char *egl = getenv("STUNT_MESA_EGL");
+    setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
+    setenv("GALLIUM_DRIVER", "llvmpipe", 1);
+    if (drivers && drivers[0])
+        setenv("LIBGL_DRIVERS_PATH", drivers, 1);
+    if (egl && egl[0])
+        setenv("__EGL_VENDOR_LIBRARY_FILENAMES", egl, 1);
+}
+
+/* xvfb-run sets DISPLAY and starts this program again. */
+static int relaunch_xvfb(int argc, char **argv)
+{
+    use_software_mesa();
+    setenv("STUNT_FILM_UNDER_XVFB", "1", 1);
+    setenv("SDL_VIDEO_DRIVER", "x11", 1);
+    char **args = calloc((size_t)argc + 6, sizeof *args);
+    if (!args)
+        return 1;
+    args[0] = "xvfb-run";
+    args[1] = "-a";
+    args[2] = "-s";
+    args[3] = "-screen 0 1280x1024x24";
+    args[4] = "--";
+    for (int i = 0; i < argc; i++)
+        args[5 + i] = argv[i];
+    args[5 + argc] = NULL;
+    execvp(args[0], args);
+    perror("xvfb-run");
+    free(args);
+    return 1;
 }
 
 int main(int argc, char **argv)
@@ -1174,6 +1374,9 @@ int main(int argc, char **argv)
     const char *path = NULL;
     const char *game = NULL;
     int dump = 0;
+    int capture_n = 0;
+    int capture_frame[MAX_CAPTURES];
+    const char *capture_path[MAX_CAPTURES];
     bool options = true;
     for (int i = 1; i < argc; i++) {
         const char *argument = argv[i];
@@ -1184,6 +1387,24 @@ int main(int argc, char **argv)
             return 0;
         } else if (options && strcmp(argument, "--dump") == 0) {
             dump = 1;
+        } else if (options && strcmp(argument, "--frame") == 0) {
+            if (i + 2 >= argc) {
+                fprintf(stderr, "stunt-film: --frame needs a frame number and a BMP path. See --help.\n");
+                return 2;
+            }
+            if (capture_n >= MAX_CAPTURES) {
+                fprintf(stderr, "stunt-film: at most %d --frame options. See --help.\n", MAX_CAPTURES);
+                return 2;
+            }
+            char *end = NULL;
+            long frame = strtol(argv[++i], &end, 10);
+            if (!argv[i][0] || !end || *end || frame < 0 || frame > 1000000) {
+                fprintf(stderr, "stunt-film: --frame needs a frame number. See --help.\n");
+                return 2;
+            }
+            capture_frame[capture_n] = (int)frame;
+            capture_path[capture_n] = argv[++i];
+            capture_n++;
         } else if (options && strcmp(argument, "--game") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "stunt-film: --game needs a path. See --help.\n");
@@ -1215,6 +1436,10 @@ int main(int argc, char **argv)
             fprintf(stderr, "stunt-film: unexpected argument '%s'. See --help.\n", argument);
             return 2;
         }
+    }
+    if (dump && capture_n) {
+        fprintf(stderr, "stunt-film: --dump and --frame cannot be combined. See --help.\n");
+        return 2;
     }
     if (!path) {
         fprintf(stderr, "stunt-film: expected a .FLM or .TKE. See --help.\n");
@@ -1258,7 +1483,20 @@ int main(int argc, char **argv)
     }
     load_meshes(path, res_dir);
     free(res_dir);
-    int status = dump ? dump_film(&film, flags) : play(&film);
+    int fallback = 0;
+    if (capture_n && !getenv("STUNT_FILM_UNDER_XVFB")) {
+        const char *display = getenv("DISPLAY");
+        const char *driver = getenv("SDL_VIDEO_DRIVER");
+        if ((!display || !display[0]) && (!driver || !driver[0])) {
+            use_software_mesa();
+            setenv("SDL_VIDEO_DRIVER", "offscreen", 1);
+            fallback = 1;
+        }
+    }
+    int status = dump ? dump_film(&film, flags)
+                      : play(&film, capture_frame, capture_path, capture_n);
     free_film(&film);
+    if (status == 3 && fallback)
+        return relaunch_xvfb(argc, argv);
     return status;
 }

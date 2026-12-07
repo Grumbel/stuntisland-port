@@ -30,7 +30,10 @@ Aircraft, scenery, vehicles, letters, actors, markers, and structures
 are the same object family. A resource usually begins with the word
 0x000C. PLANES.RES is half that and half resources that begin with
 0x0022. Prop names shown in the set editor come from the archive name
-table, which does not line up one resource per name.
+table, indexed by the shape's model index rather than by the RS
+member. The loader's model 0 is the offset directory and model 1
+is the name table, so model N (N >= 2) is member N−2. PLANES.RES
+has fewer names than members, so later models stay numbered.
 
 The body is threaded bytecode, not a vertex array. The interpreter
 in segment 1f59 (entry 0ec0; see docs/REVERSE_ENGINEERING.md) fetches

@@ -105,7 +105,9 @@ HELP
               nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.makeWrapper ];
               postInstall = ''
                 wrapProgram "$out/bin/stunt-film" \
-                  --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.innoextract pkgs.coreutils ]}
+                  --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.innoextract pkgs.coreutils pkgs.xvfb-run ]} \
+                  --set STUNT_MESA_DRIVERS ${pkgs.mesa}/lib/dri \
+                  --set STUNT_MESA_EGL ${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
               '';
             });
           stunt-sdl3 = (mkNative "stunt-sdl3" "startup-probe.c mz.c dos.c video.c sound.c midi.c controls.c render.c signature.c hires.c report.c scene.c wide.c"

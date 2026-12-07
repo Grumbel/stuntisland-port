@@ -21,13 +21,12 @@ Offset  Size        Field
                     resource i occupies [offset i, offset i+1)
                     the last resource runs to the end of the file
 
-A key is the same u16 the film and the set use for a shape or a sound:
-the low byte of the RS archive id in the high byte, and the resource
-index in the low byte. See film.txt. HIGHWAYD's keys include the
-plane 0x7F19 (PLANES.RES resource 25), vehicles 0x4119 and its
-neighbors, scenery, FASTSPR sprites 0x1F01–0x1F0C, SPRITES members
-0x801E and 0x8042, and sound cues 0xC002 (MUSIC1.ESS), 0xC41F,
-0xC427, and 0xC439 (SNDFX1.SMP).
+A key is the same u16 the film and the set use for a shape or a sound.
+See film.txt. HIGHWAYD's keys include the plane 0x7F19 (PLANES.RES
+member 23, model 25), vehicles 0x4119 and its neighbors, scenery,
+FASTSPR sprites 0x1F01–0x1F0C, SPRITES members 0x801E and 0x8042,
+and sound cues 0xC002 (MUSIC1.ESS), 0xC41F, 0xC427, and 0xC439
+(SNDFX1.SMP).
 
 Payload
 -------
