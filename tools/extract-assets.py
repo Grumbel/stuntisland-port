@@ -13,8 +13,10 @@ pilot font becomes a PNG sheet, Creative Voice files become WAV, XMIDI
 members are saved without the leading type byte, and .SET scenes,
 pilots, configuration, film headers, and contest briefings become
 text. Sample banks and dialogue become 6944 Hz WAV. 3D objects
-whose bytecode decodes become glTF meshes. Discs, ellipses, and
-sub-objects that the game pulls from the live scene are left out.
+whose bytecode decodes become glTF meshes, with Y flipped so that up
+is positive and with colors from the 240-color sprite table. Discs,
+ellipses, and sub-objects that the game pulls from the live scene
+are left out.
 """
 
 import argparse
@@ -576,40 +578,43 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
 
     The program starts at byte 0x0A. An empty list means the resource is
     not a mesh we can decode, or it drew nothing but discs and ellipses.
+    Facing tests are exclusive, so each side keeps its own vertex slots.
+    The depth test (opcode 88) keeps the near, detailed side.
     """
     if len(data) < 16 or struct.unpack_from("<H", data, 0)[0] != 0x000C:
         return []
-    slots: dict[int, tuple[int, int, int]] = {}
     polygons = []
+    steps = [0]
 
-    def get(slot: int) -> tuple[int, int, int]:
-        return slots.get(slot, (0, 0, 0))
+    def run(ip: int, bx: int, dx: int, bp: int, tx: int, ty: int, tz: int,
+            saved: tuple, slots: dict, seen: set, color: list) -> tuple:
+        def get(slot):
+            if slot is None:
+                return (0, 0, 0)
+            return slots.get(slot, (0, 0, 0))
 
-    def put(slot: int, point: tuple[int, int, int]) -> None:
-        slots[slot] = tuple(_i16(part) for part in point)
+        def put(slot, point) -> None:
+            if slot is None:
+                return
+            slots[slot] = tuple(_i16(part) for part in point)
 
-    def put_many(dest: int, points) -> None:
-        for index, point in enumerate(points):
-            if point is not None:
-                put(dest + 12 * index, point)
+        def put_many(dest, points) -> None:
+            if dest is None:
+                return
+            for index, point in enumerate(points):
+                if point is not None:
+                    put(dest + 12 * index, point)
 
-    seen = set()
-    # ip, accumulator xyz, translation xyz, saved translations
-    work = [(0x0A, 0, 0, 0, 0, 0, 0, ())]
-    steps = 0
-    color = 0
-    while work and steps < 120000:
-        ip, bx, dx, bp, tx, ty, tz, saved = work.pop()
-        while steps < 120000:
+        while steps[0] < 120000:
             state = (ip, bx, dx, bp, tx, ty, tz)
             if state in seen:
-                break
+                return (tx, ty, tz, saved)
             word = _word(data, ip)
             opcode = _MODEL_OP.get(word) if word is not None else None
             if opcode is None:
-                break
+                return (tx, ty, tz, saved)
             seen.add(state)
-            steps += 1
+            steps[0] += 1
             ip += 2
             if opcode == 0:
                 bx = dx = bp = 0
@@ -625,7 +630,8 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
             if opcode == 3:
                 x, y, z = get(_word(data, ip))
                 ip += 2
-                bx, dx, bp = _i16((bx + x) >> 1), _i16((dx + y) >> 1), _i16((bp + z) >> 1)
+                bx, dx, bp = (_i16((bx + x) >> 1), _i16((dx + y) >> 1),
+                              _i16((bp + z) >> 1))
                 continue
             if opcode == 4:
                 x, y, z = get(_word(data, ip))
@@ -641,12 +647,19 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
                 bx, dx, bp = _i16(-bx), _i16(-dx), _i16(-bp)
                 continue
             if opcode == 7:
-                shift = _word(data, ip) & 31
+                shift = _word(data, ip)
+                if shift is None:
+                    return (tx, ty, tz, saved)
+                shift &= 31
                 ip += 2
-                bx, dx, bp = _i16(bx << shift), _i16(dx << shift), _i16(bp << shift)
+                bx, dx, bp = (_i16(bx << shift), _i16(dx << shift),
+                              _i16(bp << shift))
                 continue
             if opcode == 8:
-                shift = _word(data, ip) & 31
+                shift = _word(data, ip)
+                if shift is None:
+                    return (tx, ty, tz, saved)
+                shift &= 31
                 ip += 2
                 bx, dx, bp = bx >> shift, dx >> shift, bp >> shift
                 continue
@@ -655,8 +668,8 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
                 dest = _word(data, ip + 2)
                 src = _word(data, ip + 4)
                 ip += 6
-                if count is None or count > 400:
-                    break
+                if count is None or dest is None or src is None or count > 400:
+                    return (tx, ty, tz, saved)
                 for index in range(count):
                     x, y, z = get(src + 12 * index)
                     if opcode == 10:
@@ -668,35 +681,44 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
                 kind = _word(data, ip)
                 ip += 2
                 if kind == 0:
-                    x, y, z = (_i16(_word(data, ip + off)) for off in (0, 2, 4))
-                    dest = _word(data, ip + 6)
+                    parts = [_word(data, ip + off) for off in (0, 2, 4, 6)]
                     ip += 8
-                    put_many(dest, [
+                    if None in parts:
+                        return (tx, ty, tz, saved)
+                    x, y, z = (_i16(part) for part in parts[:3])
+                    put_many(parts[3], [
                         (x, y, -z), (x, y, z), (-x, y, z), (-x, y, -z),
                         None, None,
                         (-x, -y, z), (-x, -y, -z), (x, -y, -z), (x, -y, z),
                     ])
                 elif kind == 2:
-                    a, c = _i16(_word(data, ip)), _i16(_word(data, ip + 2))
-                    dest = _word(data, ip + 4)
+                    parts = [_word(data, ip + off) for off in (0, 2, 4)]
                     ip += 6
-                    put_many(dest, ((a, 0, -c), (a, 0, c), (-a, 0, c), (-a, 0, -c)))
+                    if None in parts:
+                        return (tx, ty, tz, saved)
+                    a, c = _i16(parts[0]), _i16(parts[1])
+                    put_many(parts[2], ((a, 0, -c), (a, 0, c),
+                                        (-a, 0, c), (-a, 0, -c)))
                 elif kind == 4:
                     ip += 2  # a live scene object; nothing to bake in
                 elif kind == 8:
-                    a, c = _i16(_word(data, ip)), _i16(_word(data, ip + 2))
-                    dest = _word(data, ip + 4)
+                    parts = [_word(data, ip + off) for off in (0, 2, 4)]
                     ip += 6
-                    put_many(dest, ((a, c, 0), (-a, c, 0), (-a, -c, 0), (a, -c, 0)))
+                    if None in parts:
+                        return (tx, ty, tz, saved)
+                    a, c = _i16(parts[0]), _i16(parts[1])
+                    put_many(parts[2], ((a, c, 0), (-a, c, 0),
+                                        (-a, -c, 0), (a, -c, 0)))
                 else:
-                    break
+                    return (tx, ty, tz, saved)
                 continue
             if opcode == 13:
                 count = _word(data, ip)
                 dest = _word(data, ip + 2)
                 ip += 4
-                if not count or count > 400 or ip + 6 * count > len(data):
-                    break
+                if (not count or dest is None or count > 400
+                        or ip + 6 * count > len(data)):
+                    return (tx, ty, tz, saved)
                 for index in range(count):
                     put(dest + 12 * index, struct.unpack_from("<hhh", data, ip))
                     ip += 6
@@ -721,17 +743,24 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
                 count = _word(data, ip)
                 ip += 2
                 if not count or count > 24 or ip + 2 * count > len(data):
-                    break
+                    return (tx, ty, tz, saved)
                 vertices = []
                 for _ in range(count):
-                    x, y, z = get(_word(data, ip))
+                    slot = _word(data, ip)
                     ip += 2
+                    x, y, z = get(slot)
                     vertices.append((_i16(x + tx), _i16(y + ty), _i16(z + tz)))
+                face = color[0]
                 if opcode in (40, 78):
-                    extra = _word(data, ip) & 15
-                    ip += 2 + 2 * extra
+                    header = _word(data, ip)
+                    if header is None:
+                        return (tx, ty, tz, saved)
+                    # High byte is the base color. The low nibble counts
+                    # extra words the shaded fill skips.
+                    face = header >> 8
+                    ip += 2 + 2 * (header & 15)
                 if len(set(vertices)) >= 3:
-                    polygons.append((color & 0xFF, tuple(vertices)))
+                    polygons.append((face & 0xFF, tuple(vertices)))
                 continue
             if opcode == 28:
                 ip += 4  # disc or point; the outline is not a polygon
@@ -740,11 +769,17 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
                 ip += 6
                 continue
             if opcode == 33:
-                color = _word(data, ip)
+                shade = _word(data, ip)
+                if shade is None:
+                    return (tx, ty, tz, saved)
+                color[0] = shade & 0xFF
                 ip += 2
                 continue
             if opcode == 36:
-                color = _word(data, ip + 2)
+                shade = _word(data, ip + 2)
+                if shade is None:
+                    return (tx, ty, tz, saved)
+                color[0] = shade & 0xFF
                 ip += 4
                 continue
             if opcode in (37, 77):
@@ -753,27 +788,55 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
             if opcode in (48, 49, 50, 38, 34, 39):
                 count = _word(data, ip + 2)
                 if count is None or count > 800:
-                    break
+                    return (tx, ty, tz, saved)
                 ip += 4 + 6 * count
                 continue
             if opcode == 45:
-                break
+                return (tx, ty, tz, saved)
             if opcode == 46:
-                ip = ip + _i16(_word(data, ip))
+                disp = _word(data, ip)
+                if disp is None:
+                    return (tx, ty, tz, saved)
+                ip = ip + _i16(disp)
                 continue
             if opcode == 47:
-                disp = _i16(_word(data, ip))
-                work.append((ip + 2, bx, dx, bp, tx, ty, tz, saved))
-                ip = ip + disp
+                disp = _word(data, ip)
+                if disp is None:
+                    return (tx, ty, tz, saved)
+                tx, ty, tz, saved = run(
+                    ip + _i16(disp), bx, dx, bp, tx, ty, tz, saved, slots,
+                    seen, color)
+                ip += 2
                 continue
-            if opcode in (42, 43, 88, 84, 85):
-                disp_at = ip + 2
-                work.append((disp_at + 2, bx, dx, bp, tx, ty, tz, saved))
-                ip = disp_at + _i16(_word(data, disp_at))
-                continue
+            if opcode in (42, 43, 84, 85, 88):
+                # 42 and 43 read one slot word. 84, 85, and 88 read two.
+                skip = 2 if opcode in (42, 43) else 4
+                disp = _word(data, ip + skip)
+                if disp is None:
+                    return (tx, ty, tz, saved)
+                taken = ip + skip + _i16(disp)
+                other = ip + skip + 2
+                if opcode == 88:
+                    # Vertex z above the threshold is the far hull.
+                    ip = taken
+                    continue
+                snap = dict(slots)
+                run(taken, bx, dx, bp, tx, ty, tz, saved, dict(snap),
+                    set(seen), [color[0]])
+                run(other, bx, dx, bp, tx, ty, tz, saved, snap,
+                    set(seen), [color[0]])
+                return (tx, ty, tz, saved)
             if opcode == 44:
-                work.append((ip + _i16(_word(data, ip)), bx, dx, bp, tx, ty, tz, saved))
-                work.append((ip + 2 + _i16(_word(data, ip + 2)), bx, dx, bp, tx, ty, tz, saved))
+                first = _word(data, ip)
+                second = _word(data, ip + 2)
+                if first is None or second is None:
+                    return (tx, ty, tz, saved)
+                tx, ty, tz, saved = run(
+                    ip + _i16(first), bx, dx, bp, tx, ty, tz, saved, slots,
+                    seen, color)
+                tx, ty, tz, saved = run(
+                    ip + 2 + _i16(second), bx, dx, bp, tx, ty, tz, saved,
+                    slots, seen, color)
                 ip += 6
                 continue
             if opcode in (20, 18, 19, 21, 23):
@@ -781,7 +844,10 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
                 continue
             if opcode in (12, 24, 25):
                 continue
-            break
+            return (tx, ty, tz, saved)
+        return (tx, ty, tz, saved)
+
+    run(0x0A, 0, 0, 0, 0, 0, 0, (), {}, set(), [0])
     unique = []
     have = set()
     for polygon in polygons:
@@ -792,18 +858,21 @@ def model_polygons(data: bytes) -> list[tuple[int, tuple]]:
     return unique
 
 
-def write_glb(path: Path, polygons: list[tuple[int, tuple]]) -> bool:
-    """Write one glTF mesh. Coordinates stay in the game's object space."""
+def write_glb(path: Path, polygons: list[tuple[int, tuple]],
+              colors240: list[tuple[int, int, int]] | None = None) -> bool:
+    """Write one glTF mesh. Object +Y becomes glTF up."""
     positions = []
     colors = []
     indices = []
     for color, vertices in polygons:
         base = len(positions) // 3
-        red = ((color * 47) & 255) / 255
-        green = ((color * 91 + 40) & 255) / 255
-        blue = ((color * 23 + 80) & 255) / 255
+        if colors240 is not None and color < len(colors240):
+            red, green, blue = (channel / 255 for channel in colors240[color])
+        else:
+            red = green = blue = 0.6
         for x, y, z in vertices:
-            positions.extend((float(x), float(y), float(z)))
+            # The file's +Y is down, matching VGA. glTF is Y-up.
+            positions.extend((float(x), float(-y), float(z)))
             colors.extend((red, green, blue))
         for index in range(1, len(vertices) - 1):
             indices.extend((base, base + index, base + index + 1))
@@ -863,7 +932,7 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
     (out_dir / f"{stem}.bin").write_bytes(data)
     if suffix == ".res":
         polygons = model_polygons(data)
-        if polygons and write_glb(out_dir / f"{stem}.glb", polygons):
+        if polygons and write_glb(out_dir / f"{stem}.glb", polygons, colors240):
             notes.append(f"{stem}.glb: {len(polygons)} polygons")
     if suffix == ".res" and data.startswith(b"FORM"):
         try:
@@ -1012,7 +1081,8 @@ def main() -> None:
              "With --convert, ILBM images and raw width/height sprites are PNG",
              "(raw sprites use the 16-color or 240-color palette stored with them).",
              "Sample WAVs are unsigned 8-bit mono at 6944 Hz.",
-             "3D objects that decode become .glb meshes in object space.",
+             "3D objects that decode become .glb meshes. File Y grows downward,",
+             "so the mesh negates Y. Colors come from the 240-color sprite table.",
              ""]
     if notes:
         lines.append("conversions:")
