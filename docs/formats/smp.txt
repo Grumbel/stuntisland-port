@@ -9,10 +9,20 @@ RES\COMMNSND.SMP id 0x21C3   32 resources    "Common Sounds"
 
 Names are the cue names in the name table ("Explosion", engine loops,
 and the spoken lines whose text is also in COMMNSND.ZCR). A resource
-of length 1 is a placeholder. Longer resources start with a short
-header (commonly the bytes 02 01, or 01 01 00 00) followed by sample
-bytes. 0x88 is the usual silence fill in the header area. The sample
-rate and the compression, if any, are not decoded.
+of length 1 is a placeholder. Longer resources are unsigned 8-bit PCM
+at 11025 Hz, the rate the manual gives for editable sounds. The center
+sample is 0x80. A leading run of 0x88 is the usual quiet pad, not a
+separate header.
+
+The first byte selects the header:
+
+- 0x02, then one parameter byte, then samples. The parameter is a small
+  integer (often 0 or 1). It is not a sample and not a Sound Blaster
+  time constant.
+- 0x01 0x01 0x00 0x00, then a little-endian length at offset 5, then
+  0x0F at offset 9, then samples. The length is near the sample count
+  but is not always exact. The same header is used by .ESS.
+- 0x00, then samples. The common-sound engine loops use this.
 
 DIALOG.RES uses the same 02 01 header and is speech rather than an
 effect bank. See res.txt.

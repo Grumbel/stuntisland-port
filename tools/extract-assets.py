@@ -12,8 +12,9 @@ in a common form: IFF ILBM and raw indexed sprites become PNG, the
 pilot font becomes a PNG sheet, Creative Voice files become WAV, XMIDI
 members are saved without the leading type byte, and .SET scenes,
 pilots, configuration, film headers, and contest briefings become
-text. Model bytecode is not written as glTF; the polygon program is
-only partly decoded, so those resources stay binary.
+text. Sample banks and dialogue become 11025 Hz WAV. Model bytecode
+is not written as glTF; the polygon program is only partly decoded,
+so those resources stay binary.
 """
 
 import argparse
@@ -396,6 +397,41 @@ def convert_scenes(data: bytes) -> str:
     return "\n".join(lines) + "\n"
 
 
+# The manual's editable sounds are 11 kHz 8-bit mono, and the shipped
+# effects are the same unsigned PCM. The Sound Blaster time constant for
+# that rate is not stored in the resource.
+SAMPLE_RATE = 11025
+
+
+def write_wav(path: Path, samples: bytes, rate: int) -> None:
+    header = struct.pack("<4sI4s4sIHHIIHH4sI",
+                         b"RIFF", 36 + len(samples), b"WAVE",
+                         b"fmt ", 16, 1, 1, rate, rate, 1, 8,
+                         b"data", len(samples))
+    path.write_bytes(header + samples)
+
+
+def pcm_samples(data: bytes, suffix: str, archive: str) -> bytes | None:
+    """Return unsigned 8-bit samples, or None when this is not a cue.
+
+    A 0x02 resource is a one-byte parameter plus samples. A 0x01 0x01
+    resource is a 10-byte header (a length at offset 5 and 0x0F at
+    offset 9) plus samples. Engine loops in a .SMP bank start with
+    0x00 and then samples.
+    A one-byte resource is an empty slot.
+    """
+    audio = suffix in {".smp", ".ess"} or archive.upper() == "DIALOG"
+    if not audio or len(data) <= 1:
+        return None
+    if data[0] == 2 and len(data) > 2:
+        return data[2:]
+    if (len(data) > 10 and data[:4] == b"\x01\x01\x00\x00" and data[9] == 0x0F):
+        return data[10:]
+    if suffix == ".smp" and data[0] == 0 and len(data) > 32:
+        return data[1:]
+    return None
+
+
 def convert_voc(data: bytes, path: Path) -> bool:
     signature = b"Creative Voice File\x1a"
     if not data.startswith(signature) or len(data) < 26:
@@ -430,12 +466,7 @@ def convert_voc(data: bytes, path: Path) -> bool:
             return False
     if rate is None or not samples:
         return False
-    payload = bytes(samples)
-    header = struct.pack("<4sI4s4sIHHIIHH4sI",
-                         b"RIFF", 36 + len(payload), b"WAVE",
-                         b"fmt ", 16, 1, 1, rate, rate, 1, 8,
-                         b"data", len(payload))
-    path.write_bytes(header + payload)
+    write_wav(path, bytes(samples), rate)
     return True
 
 
@@ -478,6 +509,10 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
     if suffix in {".xmi", ".xma", ".xmm", ".xmp"} and write_xmidi(
             data, out_dir / f"{stem}.xmi"):
         notes.append(f"{stem}.xmi: XMIDI")
+    samples = pcm_samples(data, suffix, out_dir.name)
+    if samples:
+        write_wav(out_dir / f"{stem}.wav", samples, SAMPLE_RATE)
+        notes.append(f"{stem}.wav: {len(samples)} bytes at {SAMPLE_RATE} Hz")
 
 
 def extract_rs(path: Path, out_root: Path, game: Path, convert: bool,
@@ -594,7 +629,8 @@ def main() -> None:
              "RS archives are directories of numbered resources plus index.txt.",
              "With --convert, ILBM images and raw width/height sprites are PNG",
              "(raw sprites use the 16-color or 240-color palette stored with them).",
-             "Model bytecode, digitized music, and .SMP samples stay binary.",
+             "Sample WAVs are unsigned 8-bit mono at 11025 Hz.",
+             "Model bytecode stays binary.",
              ""]
     if notes:
         lines.append("conversions:")
