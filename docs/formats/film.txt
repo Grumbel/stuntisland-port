@@ -220,7 +220,7 @@ one tick, the unit the HUD calls a frame, and pause so the picture
 stays there. Space, or A, pauses and resumes. F, or the gamepad
 Back button, toggles a free camera that starts on the current view.
 The mouse and the right stick look around. WASD and the left stick
-move along that view and strafe. Shift moves faster. While that
+move along that view and strafe. Shift, or X, moves faster. While that
 camera is on, a click on the timeline does not seek, and the
 picture keeps the zoom from the moment it was turned on.
 --frame N is a tick index, not a VGA frame.

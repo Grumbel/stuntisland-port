@@ -1620,8 +1620,8 @@ static void draw_sky(const float *view, float fovy, float aspect)
     draw_span(nx, ny, -1e8f, line_t[nlines - 1], ground);
 }
 
-/* Cruise is 200 ft/s. Shift multiplies it. The mouse and the right
- * stick look. WASD and the left stick move along the view and
+/* Cruise is 200 ft/s. Shift and X multiply it. The mouse and the
+ * right stick look. WASD and the left stick move along the view and
  * strafe. Arrows and the d-pad seek the film. The shoulders step
  * one frame. Yaw 0 pitch 0 looks along +Z. */
 #define FREE_SPEED 200.f
@@ -1730,6 +1730,8 @@ static void free_move(FreeCam *cam, SDL_Gamepad *pad, float dt)
         strafe += stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX));
         look_x = stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX));
         look_y = stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY));
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST))
+            fast = 1;
     }
     float mag = sqrtf(forward * forward + strafe * strafe);
     if (mag > 1.f) {
@@ -2467,7 +2469,7 @@ static void print_help(void)
          "to seek.\n"
          "F, or the gamepad Back button, toggles a free camera. The mouse\n"
          "and the right stick look around. WASD and the left stick move.\n"
-         "Shift moves faster. The d-pad seeks the same two seconds as\n"
+         "Shift, or X, moves faster. The d-pad seeks the same two seconds as\n"
          "Left and Right, including while that camera is on. A click on\n"
          "the timeline does not seek while it is on.");
 }
