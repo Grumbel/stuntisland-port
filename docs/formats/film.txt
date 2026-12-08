@@ -207,11 +207,9 @@ next. The intro countdown and the copyright card are therefore
 white on black, and a line such as "The Highway" sits on the
 picture as that fade rises.
 The title card is drawn after the scene, centered on the full
-320×200 frame. The free camera hides that card and draws the
-picture at full brightness while the card would be showing, so
-the fade under the text does not leave a black frame. The intro
-resets that clip on every view. The top line starts on row 85,
-which is (199 − 28) / 2, and the second line is 20 rows lower.
+320×200 frame. The free camera hides that card. The intro resets
+that clip on every view. The top line starts on row 85, which is
+(199 − 28) / 2, and the second line is 20 rows lower.
 An empty top line still leaves the second line on that lower row.
 Glyphs come from PFONT.BIN. The byte at offset c is
 the width of character c, and the bitmap is the eight bytes at
@@ -231,9 +229,10 @@ camera that starts on the current view. The mouse and the right stick
 look around. WASD and the left stick move along that view and strafe.
 Shift, or X, moves faster. While that camera is on, W moves forward
 and does not toggle the wireframe, a click on the timeline does not
-seek, title cards stay off, the fade behind them is drawn at full
-brightness, and the picture keeps the zoom from the moment it was
-turned on.
+seek, and title cards stay off. The picture keeps the zoom from
+the moment it was turned on. B holds palette brightness at full,
+including fades that are not under a title. The HUD says BRIGHT.
+Press B again to follow the film.
 --frame N is a tick index, not a VGA frame.
 
 --frame N FILE.bmp draws frame N at 640×480 and exits. The option can

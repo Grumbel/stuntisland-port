@@ -2150,6 +2150,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     double pad_step_until = 0;
     int film_cam = 1;
     int wire = 0;
+    int full_bright = 0;
     int capture_i = 0;
     FreeCam cam = {0};
     cam.zoom = FLIGHT_DEFAULT_ZOOM;
@@ -2189,6 +2190,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                  * camera is off. Repeat would flip it on every key repeat. */
                 if (event.key.key == SDLK_W && !event.key.repeat && !cam.on)
                     wire = !wire;
+                if (event.key.key == SDLK_B && !event.key.repeat)
+                    full_bright = !full_bright;
                 if (event.key.key == SDLK_TAB) {
                     for (int n = 1; n <= MAX_SLOTS; n++) {
                         int i = (chase + n) % MAX_SLOTS;
@@ -2276,9 +2279,9 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         glViewport(0, 0, w, h);
         float sat = 1.f, bri = 1.f;
         grade_at(film, film_time, &sat, &bri);
-        /* The card's black plate is brightness 0. Free movement drops
-         * that fade with the text and leaves later fades alone. */
-        if (cam.on && card_at(film, film_time))
+        /* B holds channel 14 at full. That covers the title plate and
+         * every other brightness fade. Saturation still follows the film. */
+        if (full_bright)
             bri = 1.f;
         float bg[3];
         index_rgb(OCEAN_COLOR, bg);
@@ -2593,6 +2596,10 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             size_t used = strlen(label);
             snprintf(label + used, sizeof label - used, "  WIRE");
         }
+        if (full_bright) {
+            size_t used = strlen(label);
+            snprintf(label + used, sizeof label - used, "  BRIGHT");
+        }
         nhud = push_text(hud, nhud, 4096, 12, 26, label);
         if (nhud) {
             glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), hud);
@@ -2645,8 +2652,10 @@ static void print_help(void)
          "F, or the gamepad Back button, toggles a free camera. The mouse\n"
          "and the right stick look around. WASD and the left stick move.\n"
          "While that camera is on, W moves forward and does not toggle\n"
-         "the wireframe. Title cards stay off, and the fade behind\n"
-         "them is drawn at full brightness.\n"
+         "the wireframe, and title cards stay off.\n"
+         "B holds palette brightness at full, including fades that are\n"
+         "not under a title. The HUD says BRIGHT. Press B again to\n"
+         "follow the film.\n"
          "Shift, or X, moves faster. The d-pad seeks the same two seconds as\n"
          "Left and Right, including while that camera is on. A click on\n"
          "the timeline does not seek while it is on.");
