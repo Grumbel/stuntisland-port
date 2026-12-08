@@ -38,8 +38,10 @@ has fewer names than members, so later models stay numbered.
 The body is threaded bytecode, not a vertex array. The interpreter
 in segment 1f59 (entry 0ec0; see docs/REVERSE_ENGINEERING.md) fetches
 a word and calls it. In the file that word is opcode × 9, the stub
-address. The stub rewrites itself to the handler on first execution.
-There are 108 opcodes.
+address. The opcode numbers below are decimal and the file stores
+the stub words little-endian. For example, opcode 53 is the word
+0x01DD (53 × 9). The stub rewrites itself to the handler on first
+execution. There are 108 opcodes.
 
 Vertex slots are 12-byte records (int16 x, y, z). The slot numbers in
 the program are byte offsets of those records. Opcodes 0–10 do vector
@@ -51,15 +53,19 @@ shifted right by one. The shape generators do the same. Header byte
 6 is a further scale shift (ES:8, because the resource is loaded at
 ES:2). The drawn coordinate is that high word shifted by the amount
 the interpreter keeps at 806f. In world feet that coordinate is
-V*10/2^(byte 6). Opcodes 26 and
+V*10/2^(byte 6). Opcodes 14 and 15 push and pop the current
+translation. Opcode 16 reads one slot and adds its vector to the
+translation. Opcodes 26 and
 27 draw a flat polygon: a count, then that many slot words. Opcodes
 40 and 78 are the shaded form of that list, followed by one word whose
 high byte is the base color and whose low nibble is how many further
 words to skip. Opcode 45 returns, 46 is a relative jump, and 47 is a
 relative call. Opcodes 42 and 43 read one slot word and then a
-relative displacement; 84 and 85 read two words and then the
-displacement. Each of those tests takes one side. Opcode 88 is the
-depth test: the displaced side is the near, detailed hull.
+relative displacement; 84, 85, and 88 read two words and then the
+displacement. Relative displacements are signed byte offsets from
+the address of the displacement word. Each test chooses a path.
+Opcode 88 is the depth test: the displaced side is the near,
+detailed hull.
 
 The program of a 0x000C resource starts at byte 0x0A. Opcode 11
 builds a shape into slots. Its first word selects the shape: 0 is a
@@ -93,14 +99,40 @@ angle. stunt-extract uses the first id, angle 0. At the default
 flight zoom the bitmap is a square of side scale × 0x7FFF / 65536,
 centered on the slot, with palette index 0 left transparent.
 
-Opcode 11 kind 4 reads one word, the id of a live scene object, and
-draws that object from the scene rather than from this resource.
-Opcode 53, 82, and 83 each read one word that selects a rotation;
-angle 0 leaves the matrix unchanged. Opcode 54 saves that matrix and
-opcode 55 restores it. Opcode 62 reads a slot, a count, and that many
-pointers to live records; those points are not in the file. Opcode 81
-reads a slot and a radius and draws a square in the view plane,
-centered on the slot. A zero radius is a point.
+Opcode 81 reads a slot and a radius and draws a square in the view
+plane, centered on the slot. A zero radius is a point.
+
+Runtime model state
+-------------------
+
+Opcode       Words after the opcode         Operation
+11, kind 4   4, scene object id             Draw a live scene object
+53, 82, 83   rotation selector              Apply a rotation to the object matrix
+54           none                           Save the object matrix
+55           none                           Restore the object matrix
+62           destination slot, count,       Read points from live records
+             count pointer words
+
+The rotation handlers use a runtime angle. Angle 0 leaves the
+matrix unchanged. Opcode 62's pointers refer to runtime data; the
+point coordinates are absent from the model resource.
+
+stunt-film walks the model program in mesh.c and caches the result
+by shape id. During playback it applies the film's position and
+orientation to the entire mesh (film.txt). The mesh walk consumes
+the rotation selectors with identity rotations, skips the matrix
+save/restore and live point records, and consumes kind 4 without
+drawing the referenced object. Aircraft animations such as landing
+gear movement and spinning propellers are currently missing. The
+mapping from the recorded state to individual moving parts still
+needs to be established. In particular, the extra keyframe word
+selected by film flag bit 5 is consumed without interpretation.
+
+The C mesh walk uses the same default view plane for discs and
+squares as the exporter. For opcode 56 it emits a solid quad in
+the current model color at the bitmap's size. stunt-extract can
+apply the bitmap texture to that quad. Both walks currently stop
+at unhandled opcodes and can leave a model partially decoded.
 
 The walker follows these opcodes: 0–10 (vector math), 11 (kinds 0, 2,
 4, and 8), 12–21, 23–28, 30, 33, 34, 36–40, 42–50, 53–56, 62, 77, 78,

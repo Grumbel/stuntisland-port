@@ -31,7 +31,64 @@
 
 extern char **environ;
 
-#define MAX_SLOTS 64
+enum {
+    FILM_KEYFRAME_BASE = 0x40,
+    FILM_SNAPSHOT_CHANNEL_BASE = 0x80,
+    FILM_CAMERA_BASE = 0x90,
+    FILM_CLEAR_CARD = 0x98,
+    FILM_SET_CARD = 0x99,
+    FILM_OBJECT_COUNT = 0x9b,
+    FILM_COMMAND_9C = 0x9c, /* Byte and word payload; meaning unknown. */
+    FILM_IMMEDIATE_CHANNEL_BASE = 0xa0,
+    FILM_PACKET_END = 0xff,
+};
+
+enum {
+    FILM_HAS_DEFINITION = 1 << 0,
+    FILM_HAS_SHAPE = 1 << 1,
+    FILM_POSITION = 1 << 3,
+    FILM_ANGLES = 1 << 4,
+    FILM_EXTRA_WORD = 1 << 5, /* Meaning unknown. */
+    FILM_END_TIME_BIT = 1 << 7,
+    FILM_TAKE_FLAG = 1 << 15,
+    FILM_FLAGS_OFFSET = 4,
+    FILM_HEADER_SIZE = 6,
+    FILM_CHANNEL_COUNT = 16,
+    FILM_BRIGHTNESS_CHANNEL = 14,
+    FILM_SATURATION_CHANNEL = 15,
+};
+
+enum { MAX_SLOTS = FILM_KEYFRAME_BASE };
+
+enum {
+    CAMERA_PROP_SHAPE = 0x3a26,
+    GAME_RES_BANK = 0x01,
+    SET_EVENT_COUNT_OFFSET = 0x53,
+    SET_HEADER_SIZE = 0x54,
+    SET_EVENT_SIZE = 67,
+    SET_PROP_SIZE = 64,
+    SET_PROP_SHAPE_OFFSET = 4,
+};
+
+enum {
+    VGA_WIDTH = 320,
+    VGA_HEIGHT = 200,
+    FLIGHT_DEFAULT_ZOOM = 0x2000,
+    FLIGHT_DEFAULT_FOCAL_PIXELS = 256,
+    MIN_FOCAL_PIXELS = 16,
+    TITLE_CENTERING_HEIGHT = 28,
+    TITLE_LINE_STEP = 20,
+    PALETTE_GRADE_UNITY = 64,
+    OCEAN_COLOR = 0xd0,
+    SKY_ZENITH_COLOR = 0xe0,
+    SKY_HORIZON_COLOR = 0xee,
+    SKY_BAND_COUNT = SKY_HORIZON_COLOR - SKY_ZENITH_COLOR + 1,
+    SKY_BAND_HEIGHT_STEP = 128,
+    SKY_INITIAL_HEIGHT = -2048,
+    SKY_MIN_DEPTH = 0x100,
+};
+
+static const float radians_per_turn = 6.2831853f;
 #define MAX_CAPTURES 16
 /* One film unit is one IRQ0 at PIT divisor 0x5D38 (50 Hz). The intro
  * rate word 0x0100 adds exactly one unit per interrupt. A .SET event
@@ -70,15 +127,15 @@ typedef struct {
  * opcode and holds until the next one. 0 is the subject's own eye.
  * zoom is that camera's channel (camera N reads channel N) after the
  * 0x80 and 0xA0 writes in this packet. 0x2000 is the flight default.
- * ch14 and ch15 are the snapshot values 6599 reads as palette
- * brightness and saturation. 0x8000 is full; 0 leaves the picture
- * black. An immediate 0xA0 write does not feed that palette. */
+ * Brightness and saturation hold the channel snapshots 6599 reads.
+ * 0x8000 is full, and brightness 0 leaves the picture black.
+ * An immediate 0xA0 write does not feed that palette. */
 typedef struct {
     int time;
     int camera;
     int zoom;
-    int ch14;
-    int ch15;
+    int brightness;
+    int saturation;
 } Shot;
 
 /* Opcode 0x99 replaces this card. Opcode 0x98 clears it. The game
@@ -197,7 +254,7 @@ static bool add_sample(Slot *slot, Sample sample)
 static bool read_pose(const uint8_t *data, size_t size, size_t *pos,
                       unsigned flags, Sample *sample)
 {
-    if (flags & 8) {
+    if (flags & FILM_POSITION) {
         if (!need(*pos, 12, size))
             return false;
         sample->x = horiz_feet(rd32(data + *pos));
@@ -206,7 +263,7 @@ static bool read_pose(const uint8_t *data, size_t size, size_t *pos,
         sample->has_pos = 1;
         *pos += 12;
     }
-    if (flags & 0x10) {
+    if (flags & FILM_ANGLES) {
         if (!need(*pos, 6, size))
             return false;
         sample->roll = turns(rd16(data + *pos));
@@ -215,7 +272,7 @@ static bool read_pose(const uint8_t *data, size_t size, size_t *pos,
         sample->has_ang = 1;
         *pos += 6;
     }
-    if (flags & 0x20) {
+    if (flags & FILM_EXTRA_WORD) {
         if (!need(*pos, 2, size))
             return false;
         *pos += 2;
@@ -226,23 +283,23 @@ static bool read_pose(const uint8_t *data, size_t size, size_t *pos,
 static bool load_film(const uint8_t *data, size_t size, Film *film)
 {
     memset(film, 0, sizeof *film);
-    if (size < 8 || memcmp(data, "FILM", 4) != 0)
+    if (size < FILM_HEADER_SIZE + 2 || memcmp(data, "FILM", 4) != 0)
         return false;
 
-    size_t pos = 6;
+    size_t pos = FILM_HEADER_SIZE;
     int clock = 0;
-    int channel[16];
-    for (int i = 0; i < 16; i++)
-        channel[i] = 0x2000;
+    int channel[FILM_CHANNEL_COUNT];
+    for (int i = 0; i < FILM_CHANNEL_COUNT; i++)
+        channel[i] = FLIGHT_DEFAULT_ZOOM;
     /* 6936 copies the channel snapshots into the live table, which
      * starts at 0. Channels 14 and 15 are brightness and saturation. */
-    int ch14 = 0;
-    int ch15 = 0;
+    int brightness = 0;
+    int saturation = 0;
     int camera = 0;
     while (pos < size) {
         size_t start = pos;
         unsigned dt = data[pos++];
-        if (dt & 0x80) {
+        if (dt & FILM_END_TIME_BIT) {
             film->frames = clock;
             return true;
         }
@@ -252,17 +309,17 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
 
         while (pos < size) {
             unsigned op = data[pos++];
-            if (op == 0xff)
+            if (op == FILM_PACKET_END)
                 break;
-            if (op < 0x40) {
+            if (op < FILM_KEYFRAME_BASE) {
                 if (pos >= size)
                     return false;
                 unsigned flags = data[pos++];
                 film->slots[op].flags = flags;
                 film->slots[op].used = 1;
                 Sample sample = {0};
-                if (flags & 1) {
-                    if (flags & 2) {
+                if (flags & FILM_HAS_DEFINITION) {
+                    if (flags & FILM_HAS_SHAPE) {
                         if (!need(pos, 2, size))
                             return false;
                         if (!add_shape(&film->slots[op], clock, rd16(data + pos)))
@@ -272,52 +329,45 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
                     /* The definition payload uses the opposite sense of
                      * bits 3 and 4 from a later keyframe. */
                     unsigned as_key = 0;
-                    if (!(flags & 8))
-                        as_key |= 8;
-                    if (!(flags & 0x10))
-                        as_key |= 0x10;
+                    if (!(flags & FILM_POSITION))
+                        as_key |= FILM_POSITION;
+                    if (!(flags & FILM_ANGLES))
+                        as_key |= FILM_ANGLES;
                     if (!read_pose(data, size, &pos, as_key, &sample))
                         return false;
                 }
                 sample.time = clock;
                 pending[op] = sample;
-            } else if (op < 0x80) {
-                unsigned slot = op & 0x3f;
+            } else if (op < FILM_SNAPSHOT_CHANNEL_BASE) {
+                unsigned slot = op - FILM_KEYFRAME_BASE;
                 unsigned flags = film->slots[slot].flags;
                 Sample sample = pending[slot];
-                unsigned as_key = 0;
-                if (flags & 0x38) {
-                    if (flags & 8)
-                        as_key |= 8;
-                    if (flags & 0x10)
-                        as_key |= 0x10;
-                    if (flags & 0x20)
-                        as_key |= 0x20;
-                }
-                if (!read_pose(data, size, &pos, as_key, &sample))
+                if (!read_pose(data, size, &pos, flags, &sample))
                     return false;
                 sample.time = clock;
                 pending[slot] = sample;
-            } else if (op < 0x90 || (op >= 0xa0 && op <= 0xaf)) {
+            } else if (op < FILM_CAMERA_BASE ||
+                       (op >= FILM_IMMEDIATE_CHANNEL_BASE &&
+                        op < FILM_IMMEDIATE_CHANNEL_BASE + FILM_CHANNEL_COUNT)) {
                 if (!need(pos, 2, size))
                     return false;
-                int n = (int)(op & 0xf);
+                int n = (int)(op & (FILM_CHANNEL_COUNT - 1));
                 int value = (int)rd16(data + pos);
                 channel[n] = value;
                 /* Only the 0x80 snapshot reaches the palette words.
                  * 0xA0 writes the unread immediate table at +0x9E. */
-                if (op < 0x90 && n == 14)
-                    ch14 = value;
-                if (op < 0x90 && n == 15)
-                    ch15 = value;
+                if (op < FILM_CAMERA_BASE && n == FILM_BRIGHTNESS_CHANNEL)
+                    brightness = value;
+                if (op < FILM_CAMERA_BASE && n == FILM_SATURATION_CHANNEL)
+                    saturation = value;
                 pos += 2;
-            } else if (op < 0x98) {
+            } else if (op < FILM_CLEAR_CARD) {
                 /* 0x90–0x97 select camera slot 0–7. */
-                camera = (int)op - 0x90;
-            } else if (op == 0x98) {
+                camera = (int)op - FILM_CAMERA_BASE;
+            } else if (op == FILM_CLEAR_CARD) {
                 if (!add_card(film, clock, 0, NULL, NULL))
                     return false;
-            } else if (op == 0x99) {
+            } else if (op == FILM_SET_CARD) {
                 char line[2][CARD_TEXT];
                 line[0][0] = 0;
                 line[1][0] = 0;
@@ -341,11 +391,11 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
                     snprintf(film->title, sizeof film->title, "%s", line[0]);
                 if (!add_card(film, clock, 1, line[0], line[1]))
                     return false;
-            } else if (op == 0x9b) {
+            } else if (op == FILM_OBJECT_COUNT) {
                 if (pos >= size)
                     return false;
                 pos++;
-            } else if (op == 0x9c) {
+            } else if (op == FILM_COMMAND_9C) {
                 if (!need(pos, 3, size))
                     return false;
                 pos += 3;
@@ -368,8 +418,8 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
         shot->time = clock;
         shot->camera = camera;
         shot->zoom = channel[camera];
-        shot->ch14 = ch14;
-        shot->ch15 = ch15;
+        shot->brightness = brightness;
+        shot->saturation = saturation;
         for (int i = 0; i < MAX_SLOTS; i++) {
             if (!pending[i].has_pos && !pending[i].has_ang && !film->slots[i].used)
                 continue;
@@ -399,7 +449,7 @@ static void mark_camera(Film *film, int slot, unsigned shape)
 {
     if (slot < 0 || slot >= MAX_SLOTS)
         return;
-    if (shape == 0x3a26)
+    if (shape == CAMERA_PROP_SHAPE)
         film->slots[slot].camera = 1;
 }
 
@@ -444,13 +494,13 @@ static void load_set_cameras(Film *film, const char *film_path)
         return;
     }
     fclose(file);
-    if (length < 0x54)
+    if (length < SET_HEADER_SIZE)
         goto done;
-    int events = data[0x53];
-    size_t props = 0x54u + 67u * (size_t)events;
-    for (size_t at = props; at + 64 <= (size_t)length; at += 64) {
+    int events = data[SET_EVENT_COUNT_OFFSET];
+    size_t props = SET_HEADER_SIZE + SET_EVENT_SIZE * (size_t)events;
+    for (size_t at = props; at + SET_PROP_SIZE <= (size_t)length; at += SET_PROP_SIZE) {
         int slot = rd16(data + at);
-        unsigned shape = rd16(data + at + 4);
+        unsigned shape = rd16(data + at + SET_PROP_SHAPE_OFFSET);
         mark_camera(film, slot, shape);
         if (slot >= 0 && slot < MAX_SLOTS && film->slots[slot].shape_count == 0 &&
             shape != 0)
@@ -470,7 +520,7 @@ static void mark_film_cameras(Film *film)
 
 static Shot shot_at(const Film *film, double time)
 {
-    Shot none = {0, -1, 0x2000, 0, 0};
+    Shot none = {0, -1, FLIGHT_DEFAULT_ZOOM, 0, 0};
     if (!film->shot_count)
         return none;
     if (time <= film->shots[0].time)
@@ -498,8 +548,8 @@ static int round_high(int value)
 
 static void grade_at(const Film *film, double time, float *sat, float *bri)
 {
-    int ch14 = 0;
-    int ch15 = 0;
+    int brightness = 0;
+    int saturation = 0;
     if (film->shot_count > 0) {
         int i = 0;
         if (time > film->shots[0].time) {
@@ -514,8 +564,8 @@ static void grade_at(const Film *film, double time, float *sat, float *bri)
             }
             i = lo;
         }
-        ch14 = film->shots[i].ch14;
-        ch15 = film->shots[i].ch15;
+        brightness = film->shots[i].brightness;
+        saturation = film->shots[i].saturation;
         int next = i + 1;
         while (next < film->shot_count && film->shots[next].time <= film->shots[i].time)
             next++;
@@ -526,12 +576,12 @@ static void grade_at(const Film *film, double time, float *sat, float *bri)
                 u = 0;
             if (u > 1)
                 u = 1;
-            ch14 = (int)lround(ch14 + (film->shots[next].ch14 - ch14) * u);
-            ch15 = (int)lround(ch15 + (film->shots[next].ch15 - ch15) * u);
+            brightness = (int)lround(brightness + (film->shots[next].brightness - brightness) * u);
+            saturation = (int)lround(saturation + (film->shots[next].saturation - saturation) * u);
         }
     }
-    *sat = round_high(ch15) / 64.f;
-    *bri = round_high(ch14) / 64.f;
+    *sat = round_high(saturation) / PALETTE_GRADE_UNITY;
+    *bri = round_high(brightness) / PALETTE_GRADE_UNITY;
 }
 
 static void grade_rgb(float rgb[3], float sat, float bri)
@@ -604,7 +654,7 @@ static int dump_film(const Film *film, unsigned flags)
         if (film->slots[i].used)
             objects++;
     printf("%s  %d packets  %d frames  %d objects\n",
-           flags & 0x8000 ? "take" : "film",
+           flags & FILM_TAKE_FLAG ? "take" : "film",
            film->packets, film->frames, objects);
     if (film->title[0])
         printf("title: %s\n", film->title);
@@ -948,8 +998,8 @@ static int title_quad(int n, float x, float y, float w, float h,
 static int blit_line(int n, int win_w, int win_h, int gx, int gy,
                      const char *text, float r, float g, float b)
 {
-    float sx = (float)win_w / 320.f;
-    float sy = (float)win_h / 200.f;
+    float sx = (float)win_w / VGA_WIDTH;
+    float sy = (float)win_h / VGA_HEIGHT;
     int pen = gx;
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
         if (*p >= 128)
@@ -976,7 +1026,7 @@ static int build_title(const Film *film, double time, int win_w, int win_h)
     if (!card || !font.ready)
         return 0;
     int n = 0;
-    int y = (199 - 28) / 2;
+    int y = (VGA_HEIGHT - 1 - TITLE_CENTERING_HEIGHT) / 2;
     for (int pass = 0; pass < 2; pass++) {
         float r = pass ? 1.f : 0.f;
         float g = r, b = r;
@@ -984,8 +1034,8 @@ static int build_title(const Film *film, double time, int win_w, int win_h)
         for (int line = 0; line < 2; line++) {
             if (!card->line[line][0])
                 continue;
-            int x = (319 - string_px(card->line[line])) / 2 + shift;
-            n = blit_line(n, win_w, win_h, x, y + line * 20,
+            int x = (VGA_WIDTH - 1 - string_px(card->line[line])) / 2 + shift;
+            n = blit_line(n, win_w, win_h, x, y + line * TITLE_LINE_STEP,
                           card->line[line], r, g, b);
         }
     }
@@ -1290,14 +1340,15 @@ static void index_rgb(int index, float rgb[3])
 {
     if (mesh_color(index, rgb))
         return;
-    if (index == 0xD0) {
+    if (index == OCEAN_COLOR) {
         rgb[0] = 19.f / 255.f;
         rgb[1] = 75.f / 255.f;
         rgb[2] = 123.f / 255.f;
         return;
     }
-    if (index >= 0xE0 && index <= 0xEE) {
-        float t = (float)(index - 0xE0) / (float)(0xEE - 0xE0);
+    if (index >= SKY_ZENITH_COLOR && index <= SKY_HORIZON_COLOR) {
+        float t = (float)(index - SKY_ZENITH_COLOR) /
+                  (SKY_HORIZON_COLOR - SKY_ZENITH_COLOR);
         rgb[0] = (67.f + t * (211.f - 67.f)) / 255.f;
         rgb[1] = (151.f + t * (227.f - 151.f)) / 255.f;
         rgb[2] = (235.f + t * (255.f - 235.f)) / 255.f;
@@ -1374,7 +1425,7 @@ static void draw_span(float nx, float ny, float lo, float hi, int color)
 static int sky_front(int x, int yd, int z, int fx15, int fy15, int fz15)
 {
     int64_t prod = (int64_t)x * fx15 + (int64_t)yd * fy15 + (int64_t)z * fz15;
-    return (prod >> 16) >= 0x100;
+    return (prod >> 16) >= SKY_MIN_DEPTH;
 }
 
 static int project_t(float rx, float ry, float rz, float ux, float uy, float uz,
@@ -1414,7 +1465,7 @@ static void draw_sky(const float *view, float fovy, float aspect)
     float ny = uy;
     float nlen = sqrtf(nx * nx + ny * ny);
     if (nlen < 1e-3f) {
-        draw_span(0.f, 1.f, -1e8f, 1e8f, fy > 0.f ? 0xE0 : 0xD0);
+        draw_span(0.f, 1.f, -1e8f, 1e8f, fy > 0.f ? SKY_ZENITH_COLOR : OCEAN_COLOR);
         return;
     }
     nx /= nlen;
@@ -1429,16 +1480,16 @@ static void draw_sky(const float *view, float fovy, float aspect)
     int fy15 = clamp15(-fy);
     int fz15 = clamp15(fz);
 
-    int x = 0, yd = -2048, z = 0;
-    int band = 15;
+    int x = 0, yd = SKY_INITIAL_HEIGHT, z = 0;
+    int band = SKY_BAND_COUNT;
     int succeeded = 0;
-    float line_t[16];
-    int line_color[16];
+    float line_t[SKY_BAND_COUNT];
+    int line_color[SKY_BAND_COUNT];
     int nlines = 0;
-    int ground = 0xD0;
-    while (band > 0 && nlines < 16) {
+    int ground = OCEAN_COLOR;
+    while (band > 0) {
         x += step_x;
-        yd += 128;
+        yd += SKY_BAND_HEIGHT_STEP;
         z += step_z;
         float t = 0.f;
         int front = sky_front(x, yd, z, fx15, fy15, fz15) &&
@@ -1450,21 +1501,21 @@ static void draw_sky(const float *view, float fovy, float aspect)
                     break;
                 continue;
             }
-            ground = 0xEF - band;
+            ground = SKY_HORIZON_COLOR + 1 - band;
             break;
         }
         succeeded = 1;
         line_t[nlines] = t;
-        line_color[nlines] = 0xEF - band;
+        line_color[nlines] = SKY_HORIZON_COLOR + 1 - band;
         nlines++;
         band--;
     }
     if (!succeeded) {
-        draw_span(0.f, 1.f, -1e8f, 1e8f, fy > 0.f ? 0xE0 : 0xD0);
+        draw_span(0.f, 1.f, -1e8f, 1e8f, fy > 0.f ? SKY_ZENITH_COLOR : OCEAN_COLOR);
         return;
     }
     if (band == 0)
-        ground = 0xD0;
+        ground = OCEAN_COLOR;
     if (nlines >= 2 && line_t[1] > line_t[0]) {
         nx = -nx;
         ny = -ny;
@@ -1561,7 +1612,7 @@ static void free_seed(FreeCam *cam, const float *view, float hx, float hy, float
         fy = -1.f;
     cam->pitch = asinf(fy);
     cam->yaw = fabsf(cosf(cam->pitch)) > 1e-3f ? atan2f(fx, fz) : 0.f;
-    cam->zoom = zoom > 0 ? zoom : 0x2000;
+    cam->zoom = zoom > 0 ? zoom : FLIGHT_DEFAULT_ZOOM;
     cam->ready = 1;
     cam->mouse_dx = 0;
     cam->mouse_dy = 0;
@@ -1618,16 +1669,24 @@ static void free_move(FreeCam *cam, SDL_Gamepad *pad, float dt)
     cam->z += (forward * fz - strafe * sinf(cam->yaw)) * step;
 }
 
+/* 67c3 uses a 256-pixel focal length at the default camera zoom
+ * and global zoom 0x7fff. The horizontal view spans the VGA width. */
+static float flight_fovy(int zoom, float aspect)
+{
+    if (zoom <= 0)
+        zoom = FLIGHT_DEFAULT_ZOOM;
+    float focal = FLIGHT_DEFAULT_FOCAL_PIXELS * ((float)zoom / FLIGHT_DEFAULT_ZOOM);
+    if (focal < MIN_FOCAL_PIXELS)
+        focal = MIN_FOCAL_PIXELS;
+    float hfov = 2.f * atanf((VGA_WIDTH * 0.5f) / focal);
+    return 2.f * atanf(tanf(hfov * 0.5f) / aspect);
+}
+
 static void free_view(const FreeCam *cam, float aspect, float *view, float *fovy)
 {
     if (aspect < 1e-4f)
         aspect = 1.f;
-    int zoom = cam->zoom > 0 ? cam->zoom : 0x2000;
-    float focal = 256.f * ((float)zoom / 8192.f);
-    if (focal < 16.f)
-        focal = 16.f;
-    float hfov = 2.f * atanf(160.f / focal);
-    *fovy = 2.f * atanf(tanf(hfov * 0.5f) / aspect);
+    *fovy = flight_fovy(cam->zoom, aspect);
     object_basis(view, cam->yaw, cam->pitch, 0.f);
 }
 
@@ -1707,7 +1766,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     int film_cam = 1;
     int capture_i = 0;
     FreeCam cam = {0};
-    cam.zoom = 0x2000;
+    cam.zoom = FLIGHT_DEFAULT_ZOOM;
     Uint64 last = SDL_GetTicks();
     int running = 1;
     double dt = 0;
@@ -1818,8 +1877,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         glViewport(0, 0, w, h);
         float sat = 1.f, bri = 1.f;
         grade_at(film, film_time, &sat, &bri);
-        float bg[3] = {19.f / 255.f, 75.f / 255.f, 123.f / 255.f};
-        mesh_color(0xD0, bg);
+        float bg[3];
+        index_rgb(OCEAN_COLOR, bg);
         grade_rgb(bg, sat, bri);
         glClearColor(bg[0], bg[1], bg[2], 1.f);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -1831,24 +1890,16 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         int film_view = 0;
         float view[16];
         if (use_film) {
-            float yaw = hero.has_ang ? hero.yaw * 6.2831853f : 0;
-            float pitch = hero.has_ang ? hero.pitch * 6.2831853f : 0;
-            float roll = hero.has_ang ? hero.roll * 6.2831853f : 0;
-            /* 67c3: focal length in pixels is 256 * (camera zoom / 0x2000)
-             * while the global zoom is 0x7fff, which the intro sets.
-             * The 320-wide view spans 2*atan(160/focal), drawn at 4:3. */
-            int zoom = shot.zoom > 0 ? shot.zoom : 0x2000;
-            float focal = 256.f * ((float)zoom / 8192.f);
-            if (focal < 16.f)
-                focal = 16.f;
-            float hfov = 2.f * atanf(160.f / focal);
-            fovy = 2.f * atanf(tanf(hfov * 0.5f) / aspect);
+            float yaw = hero.has_ang ? hero.yaw * radians_per_turn : 0;
+            float pitch = hero.has_ang ? hero.pitch * radians_per_turn : 0;
+            float roll = hero.has_ang ? hero.roll * radians_per_turn : 0;
+            fovy = flight_fovy(shot.zoom, aspect);
             object_basis(view, yaw, pitch, roll);
             film_view = 1;
         } else if (hero.has_ang) {
             float ox, oy, oz;
-            rotate_point(hero.yaw * 6.2831853f, hero.pitch * 6.2831853f,
-                         hero.roll * 6.2831853f, 0, 0, -1, &ox, &oy, &oz);
+            rotate_point(hero.yaw * radians_per_turn, hero.pitch * radians_per_turn,
+                         hero.roll * radians_per_turn, 0, 0, -1, &ox, &oy, &oz);
             eye_x = ox * 140.f;
             eye_y = oy * 140.f + 50.f;
             eye_z = oz * 140.f;
@@ -1899,14 +1950,14 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             float ox = pose.x - world_x;
             float oy = pose.y - world_y;
             float oz = pose.z - world_z;
-            float yaw = pose.has_ang ? pose.yaw * 6.2831853f : 0;
-            float pitch = pose.has_ang ? pose.pitch * 6.2831853f : 0;
-            float roll = pose.has_ang ? pose.roll * 6.2831853f : 0;
+            float yaw = pose.has_ang ? pose.yaw * radians_per_turn : 0;
+            float pitch = pose.has_ang ? pose.pitch * radians_per_turn : 0;
+            float roll = pose.has_ang ? pose.roll * radians_per_turn : 0;
             unsigned shape = shape_at(&film->slots[i], film_time);
             /* Shape 0 is an empty object. A later define may fill it in.
              * 0x01xx is GAME.RES, small data records rather than meshes.
              * Sprites from that bank are not drawn. */
-            if (shape == 0 || (shape >> 8) == 0x01)
+            if (shape == 0 || (shape >> 8) == GAME_RES_BANK)
                 continue;
             const Mesh *mesh = mesh_shape(shape);
             if (mesh) {
@@ -2283,7 +2334,7 @@ int main(int argc, char **argv)
     }
     fclose(file);
     Film film;
-    unsigned flags = length >= 6 ? rd16(data + 4) : 0;
+    unsigned flags = length >= FILM_HEADER_SIZE ? rd16(data + FILM_FLAGS_OFFSET) : 0;
     if (!load_film(data, (size_t)length, &film)) {
         fprintf(stderr, "%s is not a film this player understands\n", path);
         free_film(&film);
