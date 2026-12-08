@@ -386,6 +386,7 @@ is a count N followed by N vertex offsets.
 | 26, 27 | `190b`, `1938` | Flat polygon: `[8080]`, then `1000:f365` with color `41e8` |
 | 28 | `1b75` | Disc (spans built by `4cf9`) or a single pixel |
 | 29 | `1c7f` | Ellipse (spans built by `4edd`) |
+| 30 | `1e00` | Disc around an axis: `1e4e` builds the ellipse with `4edd`; a zero axis or a degenerate projection jumps to `207c` and draws nothing |
 | 40, 78 | `171c`, `17e4` | Shaded polygon: flat with color base + shade, or Gouraud through `1000:e930`, selected by `806b` |
 | 41 | `18b4` | Gouraud polygon with explicit per-vertex colors |
 | 64, 65 | `1919`, `1947` | Build a span list into `[bx+423e]` and defer the fill |

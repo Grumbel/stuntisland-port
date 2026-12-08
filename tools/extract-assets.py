@@ -902,7 +902,10 @@ def model_polygons(data: bytes) -> tuple[list, list, list, list]:
                 ax, ay, az = get(axis_slot)
                 center = (_i16(x + tx), _i16(y + ty), _i16(z + tz))
                 axis = (_i16(ax - x), _i16(ay - y), _i16(az - z))
-                add_disc(center, axis, object_radius(radius_word), color[0])
+                # 1e4e finds no ellipse for a zero axis, and 207c
+                # returns without drawing.
+                if axis != (0, 0, 0):
+                    add_disc(center, axis, object_radius(radius_word), color[0])
                 continue
             if opcode == 33:
                 shade = _word(data, ip)

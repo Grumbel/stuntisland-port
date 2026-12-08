@@ -1241,10 +1241,10 @@ static Xform walk_body(Walk *w, int ip, int bx, int dx, int bp, Xform xf,
             slot_get(w, as, &ax, &ay, &az);
             int dx = i16(ax - x), dy = i16(ay - y), dz = i16(az - z);
             int cx = i16(x + xf.tx), cy = i16(y + xf.ty), cz = i16(z + xf.tz);
-            /* A zero axis is the same view plane as opcode 28. */
-            if (dx == 0 && dy == 0 && dz == 0)
-                emit_circle(w, cx, cy, cz, radius_of(rad), w->color);
-            else
+            /* 1e4e builds the ellipse from the axis. A zero axis leaves
+             * no ellipse, and 207c returns without drawing. Model 064a
+             * near the stadium has two of these, 312 and 936 feet wide. */
+            if (dx != 0 || dy != 0 || dz != 0)
                 disc(w, cx, cy, cz, dx, dy, dz, radius_of(rad), w->color);
             continue;
         }

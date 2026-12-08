@@ -111,13 +111,13 @@ shape stays round as the camera moves. Tree crowns are this opcode.
 Opcode 30 draws a flat disc. The words are a center slot, a radius,
 and an axis slot. The disc is perpendicular to the vector between
 those slots, so a wheel foreshortens into an ellipse and goes edge-on.
-A zero axis uses the same view plane as opcode 28, and a zero radius
-is a point. At the default flight zoom the radius word becomes an
-object-space radius of radius × 0x7FFF / 65536. stunt-extract fills
-either disc with a 32-sided polygon in the object's plane, using +Z
-when the disc faces the view. stunt-film keeps opcode 28, and an
-opcode 30 whose axis is zero, as a circle and rebuilds that circle
-in the view plane when it draws. An opcode 30 with an axis stays a
+The game draws nothing for a zero axis (1f59:1e4e finds no ellipse
+and 207c returns), and a zero radius is a point. At the default
+flight zoom the radius word becomes an object-space radius of
+radius × 0x7FFF / 65536. stunt-extract fills either disc with a
+32-sided polygon in the object's plane, using +Z when the disc faces
+the view. stunt-film keeps opcode 28 as a circle and rebuilds that
+circle in the view plane when it draws. An opcode 30 with an axis stays a
 polygon in the object's plane. The game paints a disc after the
 polygons before it, so a roundel whose axis is a few degrees off
 the wing skin still shows whole. The C mesh walk therefore moves a
