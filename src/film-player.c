@@ -3152,14 +3152,16 @@ typedef struct {
 } StereoEye;
 
 /* The eye's view: the inverse of the eye's pose in the camera, after
- * the camera's own view. */
+ * the camera's own view. The inverse turn is the transpose of rot,
+ * and column j of the column-major m is row j of that transpose:
+ * column j of rot. */
 static void eye_view(float *out, const StereoEye *e, const float *camera)
 {
     float m[16];
     memset(m, 0, sizeof m);
     for (int j = 0; j < 3; j++)
         for (int i = 0; i < 3; i++)
-            m[j * 4 + i] = e->rot[i * 3 + j];
+            m[j * 4 + i] = e->rot[j * 3 + i];
     for (int i = 0; i < 3; i++) {
         float t = 0.f;
         for (int j = 0; j < 3; j++)
