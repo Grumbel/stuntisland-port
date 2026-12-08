@@ -29,4 +29,8 @@ const MeshCircle *island_circles(int *count);
  * until the next call. */
 const float *island_terrain(float eye_x, float eye_y, float eye_z, int *count);
 
+/* Highest terrain triangle at (x, z) that is not above y. Returns 0
+ * when no triangle covers that column. */
+int island_ground(float x, float y, float z, float *ground);
+
 #endif

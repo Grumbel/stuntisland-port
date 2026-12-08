@@ -590,3 +590,35 @@ const float *island_terrain(float eye_x, float eye_y, float eye_z, int *count)
         *count = n;
     return visible;
 }
+
+int island_ground(float x, float y, float z, float *ground)
+{
+    int found = 0;
+    float best = 0;
+    for (int i = 0; i + 2 < terrain_count; i += 3) {
+        const float *a = terrain + (size_t)i * 6;
+        const float *b = terrain + (size_t)(i + 1) * 6;
+        const float *c = terrain + (size_t)(i + 2) * 6;
+        float den = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+        if (den < 1e-4f && den > -1e-4f)
+            continue;
+        float w0 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / den;
+        float w1 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / den;
+        float w2 = 1.f - w0 - w1;
+        if (w0 < -0.02f || w1 < -0.02f || w2 < -0.02f)
+            continue;
+        float h = w0 * a[1] + w1 * b[1] + w2 * c[1];
+        /* A bridge deck above the object is not the ground under it. */
+        if (h > y + 2.f)
+            continue;
+        if (!found || h > best) {
+            best = h;
+            found = 1;
+        }
+    }
+    if (!found)
+        return 0;
+    if (ground)
+        *ground = best;
+    return 1;
+}

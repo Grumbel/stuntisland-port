@@ -163,6 +163,14 @@ typedef struct {
     int steps;
     int color;
     int ink;
+    /* Opcodes 36, 37, and 77 set one flat color from a normal. The
+     * polygons that follow keep it until opcode 33 replaces it. */
+    int flat_on;
+    int flat_at;
+    int flat_shift;
+    int flat_neg;
+    /* Set while a polygon opcode emits, so its triangles are one-sided. */
+    int sided;
     const MeshRuntime *runtime;
     unsigned runtime_dependencies;
     float unit;
@@ -433,6 +441,12 @@ static int painter_rank(Walk *w, const int *xyz, int n)
             int next;
             if (!polys_overlap(&w->polys[i], &neu))
                 continue;
+            /* Opposite faces of a thin wing share a plane. Pulling the
+             * later one forward would hide the side that faces the camera.
+             * A decal points the same way as the surface it lies on. */
+            if (w->polys[i].nx * neu.nx + w->polys[i].ny * neu.ny +
+                    w->polys[i].nz * neu.nz <= 0)
+                continue;
             next = w->polys[i].rank + 1;
             if (next > rank)
                 rank = next;
@@ -580,9 +594,12 @@ static int16_t clamp_normal(float value)
 
 /* Opcode 38 normals are in the frame of the current model matrix.
  * Vertices are already multiplied by that matrix, so the normal is too.
- * The film pose rotates them again at draw time. */
+ * The film pose rotates them again at draw time. bias is the flat
+ * shade of opcodes 36, 37, and 77. negate turns opcode 37's shade
+ * around, which is the side facing away from the stored normal. */
 static void emit(Walk *w, int color, const int *xyz, int n,
-                 const int *shade_at, int shift, const Matrix *rotation)
+                 const int *shade_at, int shift, int bias, int negate,
+                 const Matrix *rotation)
 {
     int unique = 0;
     int prevx = xyz[0], prevy = xyz[1], prevz = xyz[2];
@@ -625,6 +642,11 @@ static void emit(Walk *w, int color, const int *xyz, int n,
                     float fx = w->normal_x[at];
                     float fy = w->normal_y[at];
                     float fz = w->normal_z[at];
+                    if (negate) {
+                        fx = -fx;
+                        fy = -fy;
+                        fz = -fz;
+                    }
                     if (rotation) {
                         const float (*m)[3] = rotation->m;
                         float x = fx, y = fy, z = fz;
@@ -641,7 +663,9 @@ static void emit(Walk *w, int color, const int *xyz, int n,
                     lit.nz = clamp_normal(fz);
                     lit.base = (uint8_t)(color & 255);
                     lit.shift = (uint8_t)shift;
+                    lit.bias = (uint8_t)(bias ? 1 : 0);
                 }
+                lit.sided = (uint8_t)w->sided;
                 w->light[w->verts] = lit;
             }
             if (w->ranks)
@@ -793,7 +817,7 @@ static void disc(Walk *w, int cx, int cy, int cz, int ax, int ay, int az,
 {
     if (radius < 1) {
         int p[3] = {cx, cy, cz};
-        emit(w, color, p, 1, NULL, 0, NULL);
+        emit(w, color, p, 1, NULL, 0, 0, 0, NULL);
         return;
     }
     float fx = (float)ax, fy = (float)ay, fz = (float)az;
@@ -828,7 +852,7 @@ static void disc(Walk *w, int cx, int cy, int cz, int ax, int ay, int az,
         pts[i * 3 + 1] = (int)lroundf((float)cy + (float)radius * (c * uy + s * vy));
         pts[i * 3 + 2] = (int)lroundf((float)cz + (float)radius * (c * uz + s * vz));
     }
-    emit(w, color, pts, 32, NULL, 0, NULL);
+    emit(w, color, pts, 32, NULL, 0, 0, 0, NULL);
 }
 
 static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
@@ -1007,7 +1031,24 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             xf.tz = i16(xf.tz + z);
             continue;
         }
-        if (opcode == 17 || opcode == 37 || opcode == 77) {
+        if (opcode == 17) {
+            ip += 4;
+            continue;
+        }
+        /* 36 and 77 add the lit shade. 37 adds the shade of the
+         * opposite normal. The next flat polygon draws that color.
+         * The low byte of the second word is the unlit ramp index.
+         * Shift 2 is opcode 77; 36 and 37 shift once. */
+        if (opcode == 36 || opcode == 37 || opcode == 77) {
+            int at = word_at(w->data, w->size, ip);
+            int col = word_at(w->data, w->size, ip + 2);
+            if (at < 0 || col < 0)
+                return xf;
+            w->flat_on = 1;
+            w->flat_at = at;
+            w->flat_shift = opcode == 77 ? 2 : 1;
+            w->flat_neg = opcode == 37;
+            w->color = col & 255;
             ip += 4;
             continue;
         }
@@ -1029,6 +1070,8 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             int face = w->color;
             int shade_at[24];
             int shift = 0;
+            int bias = 0;
+            int negate = 0;
             if (opcode == 40 || opcode == 78) {
                 int header = word_at(w->data, w->size, ip);
                 if (header < 0)
@@ -1046,9 +1089,18 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
                  * vertex count, and each word indexes opcode 38. */
                 if (extra == count)
                     shift = opcode == 78 ? 2 : 1;
+            } else if (w->flat_on) {
+                face = w->color;
+                for (int s = 0; s < count && s < 24; s++)
+                    shade_at[s] = w->flat_at;
+                shift = w->flat_shift;
+                bias = 1;
+                negate = w->flat_neg;
             }
+            w->sided = 1;
             emit(w, face & 255, pts, count, shift ? shade_at : NULL, shift,
-                 &xf.rotation);
+                 bias, negate, &xf.rotation);
+            w->sided = 0;
             continue;
         }
         if (opcode == 28 || opcode == 81) {
@@ -1069,13 +1121,13 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
                 emit_circle(w, x, y, z, rr, w->color);
             } else if (rr < 1) {
                 int p[3] = {x, y, z};
-                emit(w, w->color, p, 1, NULL, 0, NULL);
+                emit(w, w->color, p, 1, NULL, 0, 0, 0, NULL);
             } else {
                 int q[12] = {
                     x - rr, y - rr, z, x + rr, y - rr, z,
                     x + rr, y + rr, z, x - rr, y + rr, z,
                 };
-                emit(w, w->color, q, 4, NULL, 0, NULL);
+                emit(w, w->color, q, 4, NULL, 0, 0, 0, NULL);
             }
             continue;
         }
@@ -1102,19 +1154,13 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             int shade = word_at(w->data, w->size, ip);
             if (shade < 0)
                 return xf;
-            if (opcode == 33)
+            if (opcode == 33) {
                 w->color = shade & 255;
-            else
+                w->flat_on = 0;
+            } else {
                 w->ink = shade & 255;
+            }
             ip += 2;
-            continue;
-        }
-        if (opcode == 36) {
-            int shade = word_at(w->data, w->size, ip + 2);
-            if (shade < 0)
-                return xf;
-            w->color = shade & 255;
-            ip += 4;
             continue;
         }
         if (opcode == 38) {
@@ -1220,6 +1266,10 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             Slot *snap = malloc(sizeof(Slot) * SLOT_MAX);
             int color = w->color;
             int ink = w->ink;
+            int flat_on = w->flat_on;
+            int flat_at = w->flat_at;
+            int flat_shift = w->flat_shift;
+            int flat_neg = w->flat_neg;
             if (!snap)
                 return xf;
             memcpy(snap, w->slots, sizeof(Slot) * SLOT_MAX);
@@ -1227,10 +1277,18 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             memcpy(w->slots, snap, sizeof(Slot) * SLOT_MAX);
             w->color = color;
             w->ink = ink;
+            w->flat_on = flat_on;
+            w->flat_at = flat_at;
+            w->flat_shift = flat_shift;
+            w->flat_neg = flat_neg;
             Xform second = walk(w, other, bx, dx, bp, xf);
             memcpy(w->slots, snap, sizeof(Slot) * SLOT_MAX);
             w->color = color;
             w->ink = ink;
+            w->flat_on = flat_on;
+            w->flat_at = flat_at;
+            w->flat_shift = flat_shift;
+            w->flat_neg = flat_neg;
             free(snap);
             if (second.depth < first.depth ||
                 (second.depth == first.depth && second.matrix_depth < first.matrix_depth))
@@ -1304,7 +1362,7 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             int x, y, z;
             slot_get(w, slot, &x, &y, &z);
             int p[3] = {i16(x + xf.tx), i16(y + xf.ty), i16(z + xf.tz)};
-            emit(w, w->ink, p, 1, NULL, 0, NULL);
+            emit(w, w->ink, p, 1, NULL, 0, 0, 0, NULL);
             continue;
         }
         return xf;
@@ -1368,7 +1426,7 @@ static int decode(const uint8_t *data, size_t size, const MeshRuntime *runtime,
     int lit = 0;
     if (w.light) {
         for (int i = 0; i < w.verts; i++) {
-            if (w.light[i].shift) {
+            if (w.light[i].shift || w.light[i].sided) {
                 lit = 1;
                 break;
             }

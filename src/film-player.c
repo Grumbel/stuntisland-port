@@ -2082,13 +2082,80 @@ static void painter_offset(int model, int rank)
     glPolygonOffset(-(float)(1 + rank), -(float)steps);
 }
 
+/* A wing is two polygons on one plane, with opposite windings. The
+ * side whose winding faces the camera keeps the rank offset. The
+ * other sits two depth units farther, so it does not show through.
+ * Winding, not a cull mode: both orders occur on the Pitts. ex, ey,
+ * ez are the eye subtracted in the vertex shader. */
+static void draw_layered(const float *xyzrgb, int count, int model, int rank,
+                         int wire, float ex, float ey, float ez)
+{
+    if (count <= 0 || !xyzrgb)
+        return;
+    if (wire) {
+        draw_colored(xyzrgb, count, 1);
+        return;
+    }
+    static float *facing[2];
+    static int cap[2];
+    int n[2] = {0, 0};
+    int tris = count / 3;
+    for (int side = 0; side < 2; side++) {
+        if (count > cap[side]) {
+            int next = cap[side] ? cap[side] : 4096;
+            while (count > next)
+                next *= 2;
+            float *grown = realloc(facing[side], (size_t)next * 6 * sizeof(float));
+            if (!grown)
+                return;
+            facing[side] = grown;
+            cap[side] = next;
+        }
+    }
+    for (int t = 0; t < tris; t++) {
+        const float *tri = xyzrgb + t * 18;
+        float ux = tri[6] - tri[0], uy = tri[7] - tri[1], uz = tri[8] - tri[2];
+        float vx = tri[12] - tri[0], vy = tri[13] - tri[1], vz = tri[14] - tri[2];
+        float nx = uy * vz - uz * vy;
+        float ny = uz * vx - ux * vz;
+        float nz = ux * vy - uy * vx;
+        float cx = (tri[0] + tri[6] + tri[12]) / 3.f - ex;
+        float cy = (tri[1] + tri[7] + tri[13]) / 3.f - ey;
+        float cz = (tri[2] + tri[8] + tri[14]) / 3.f - ez;
+        int away = nx * cx + ny * cy + nz * cz > 0.f;
+        float *dst = facing[away] + n[away] * 6;
+        memcpy(dst, tri, 18 * sizeof(float));
+        n[away] += 3;
+    }
+    int steps = (model ? 1 : 0) + rank;
+    if (n[1]) {
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(-(float)rank, -(float)steps + 2.f);
+        bind_colored(facing[1]);
+        glDrawArrays(GL_TRIANGLES, 0, n[1]);
+    }
+    if (n[0]) {
+        if (steps <= 0)
+            glDisable(GL_POLYGON_OFFSET_FILL);
+        else {
+            glEnable(GL_POLYGON_OFFSET_FILL);
+            glPolygonOffset(-(float)(1 + rank), -(float)steps);
+        }
+        bind_colored(facing[0]);
+        glDrawArrays(GL_TRIANGLES, 0, n[0]);
+    }
+}
+
 /* Opcode 38 keeps the high word of normal · light, clamps it, and
  * negates it. A negative dot is the side facing the sun and becomes
- * a positive shade. Opcode 40 then shifts by 1 and opcode 78 by 2.
- * The high byte of a positive result is added to the base index.
- * The sun stands in for the overhead case of 6f33: file (0, 32767, 0)
- * with Y flipped up, so the direction points down and the tops light. */
-static int shade_index(int nx, int ny, int nz, int shift, int base)
+ * a positive shade. Opcodes 36, 37, and 40 then shift by 1. Opcodes
+ * 77 and 78 shift by 2. The high byte of a positive result is added
+ * to the base index. Opcodes 36, 37, and 77 also subtract 2 from that
+ * byte when the base is 16, and drop the shade if the byte goes
+ * negative. The sun stands in for the overhead case of 6f33: file
+ * (0, 32767, 0) with Y flipped up, so the direction points down and
+ * the tops light. */
+static int shade_index(int nx, int ny, int nz, int shift, int base, int bias)
 {
     const int lx = 0, ly = -32767, lz = 0;
     int64_t dot = (int64_t)nx * lx + (int64_t)ny * ly + (int64_t)nz * lz;
@@ -2102,7 +2169,13 @@ static int shade_index(int nx, int ny, int nz, int shift, int base)
         shade >>= shift;
     if (shade < 0)
         shade = 0;
-    int index = base + (shade >> 8);
+    int step = shade >> 8;
+    if (bias && base == 16) {
+        step -= 2;
+        if (step < 0)
+            step = 0;
+    }
+    int index = base + step;
     if (index > 239)
         index = 239;
     if (index < 0)
@@ -2138,26 +2211,80 @@ static void append_object_vertices(float **buffer, int *count, int *capacity,
         *buffer = grown;
         *capacity = next;
     }
+    int out = *count;
     for (int p = 0; p < vertices; p++) {
         const float *s = source + p * 6;
-        float *v = *buffer + (*count + p) * 6;
+        float *v = *buffer + (light ? out + p % 3 : out + p) * 6;
         rotate_point(yaw, pitch, roll, s[0], s[1], s[2], &v[0], &v[1], &v[2]);
         v[0] += ox;
         v[1] += oy;
         v[2] += oz;
         memcpy(v + 3, s + 3, 3 * sizeof(float));
-        if (!light || !light[p].shift)
-            continue;
-        float nx, ny, nz;
-        rotate_point(yaw, pitch, roll, light[p].nx, light[p].ny, light[p].nz,
-                     &nx, &ny, &nz);
-        float rgb[3];
-        if (mesh_color(shade_index(clamp_i16(nx), clamp_i16(ny), clamp_i16(nz),
-                                   light[p].shift, light[p].base), rgb)) {
-            v[3] = rgb[0];
-            v[4] = rgb[1];
-            v[5] = rgb[2];
+        if (light && light[p].shift) {
+            float nx, ny, nz;
+            rotate_point(yaw, pitch, roll, light[p].nx, light[p].ny, light[p].nz,
+                         &nx, &ny, &nz);
+            float rgb[3];
+            if (mesh_color(shade_index(clamp_i16(nx), clamp_i16(ny), clamp_i16(nz),
+                                       light[p].shift, light[p].base, light[p].bias),
+                           rgb)) {
+                v[3] = rgb[0];
+                v[4] = rgb[1];
+                v[5] = rgb[2];
+            }
         }
+        if (!light || p % 3 != 2)
+            continue;
+        /* The eye is the origin here. A one-sided triangle whose
+         * front points away from it is the hidden side of a wing. */
+        const float *t = *buffer + out * 6;
+        if (light[p].sided) {
+            float ux = t[6] - t[0], uy = t[7] - t[1], uz = t[8] - t[2];
+            float wx = t[12] - t[0], wy = t[13] - t[1], wz = t[14] - t[2];
+            float nx = uy * wz - uz * wy;
+            float ny = uz * wx - ux * wz;
+            float nz = ux * wy - uy * wx;
+            if (nx * t[0] + ny * t[1] + nz * t[2] >= 0.f)
+                continue;
+        }
+        out += 3;
+    }
+    *count = light ? out : out + vertices;
+}
+
+/* The game's shadow pass clears the vertical row of the object matrix
+ * and redraws the model in color 0. Here the posed mesh is dropped
+ * onto one terrain height, the ground under the object's origin.
+ * x, y, z are world feet. */
+static void append_shadow(float **buffer, int *count, int *capacity,
+                          const float *source, int vertices,
+                          float yaw, float pitch, float roll,
+                          float x, float y, float z)
+{
+    if (!vertices)
+        return;
+    if (*count + vertices > *capacity) {
+        int next = *capacity ? *capacity * 2 : 4096;
+        while (*count + vertices > next)
+            next *= 2;
+        float *grown = realloc(*buffer, (size_t)next * 6 * sizeof(float));
+        if (!grown)
+            return;
+        *buffer = grown;
+        *capacity = next;
+    }
+    for (int p = 0; p < vertices; p++) {
+        const float *s = source + p * 6;
+        float *v = *buffer + (*count + p) * 6;
+        float rx, ry, rz;
+        rotate_point(yaw, pitch, roll, s[0], s[1], s[2], &rx, &ry, &rz);
+        v[0] = rx + x;
+        v[1] = y + 0.4f;
+        v[2] = rz + z;
+        v[3] = 0.f;
+        v[4] = 0.f;
+        v[5] = 0.f;
+        (void)ry;
     }
     *count += vertices;
 }
@@ -2431,6 +2558,9 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         static float *lines;
         static int line_cap;
         int nlines = 0;
+        static float *shadow_verts;
+        static int shadow_cap;
+        int shadow_count = 0;
         for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
             obj_count[rank] = 0;
         int billboard_count = 0;
@@ -2468,6 +2598,15 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             runtime.object_parameter = model_parameter_at(&film->slots[i], tick);
             const Mesh *mesh = mesh_shape_at(shape, runtime);
             if (mesh) {
+                /* PRODTOOL shapes are cameras and markers. The eye is
+                 * already skipped above, which is the cockpit object. */
+                if ((shape >> 8) != 0x3a && mesh->verts) {
+                    float gy = 0.f;
+                    island_ground(pose.x, pose.y, pose.z, &gy);
+                    append_shadow(&shadow_verts, &shadow_count, &shadow_cap,
+                                  mesh->xyzrgb, mesh->verts, yaw, pitch, roll,
+                                  pose.x, gy, pose.z);
+                }
                 int begin = 0;
                 for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
                     int n = mesh->rank_verts[rank];
@@ -2590,19 +2729,19 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             glUniform3f(eye_loc, eye_wx, eye_wy, eye_wz);
             int ground_n = 0;
             const float *ground = island_terrain(eye_wx, eye_wy, eye_wz, &ground_n);
-            if (ground && ground_n > 0) {
-                if (!wire)
-                    painter_offset(0, 0);
-                draw_colored(ground, ground_n, wire);
+            if (ground && ground_n > 0)
+                draw_layered(ground, ground_n, 0, 0, wire, eye_wx, eye_wy, eye_wz);
+            if (!wire && shadow_count > 0) {
+                glEnable(GL_POLYGON_OFFSET_FILL);
+                glPolygonOffset(0.f, -1.f);
+                draw_colored(shadow_verts, shadow_count, 0);
             }
             for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
                 int scenery_n = 0;
                 const float *scenery = island_scenery(rank, &scenery_n);
                 if (!scenery || scenery_n <= 0)
                     continue;
-                if (!wire)
-                    painter_offset(1, rank);
-                draw_colored(scenery, scenery_n, wire);
+                draw_layered(scenery, scenery_n, 1, rank, wire, eye_wx, eye_wy, eye_wz);
             }
             int sprite_count;
             const MeshBillboard *sprites = island_billboards(&sprite_count);
@@ -2619,9 +2758,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
             if (!obj_count[rank])
                 continue;
-            if (!wire)
-                painter_offset(1, rank);
-            draw_colored(obj_verts[rank], obj_count[rank], wire);
+            draw_layered(obj_verts[rank], obj_count[rank], 1, rank, wire, 0.f, 0.f, 0.f);
         }
         if (nlines) {
             glUniform1f(bias_loc, LINE_DEPTH_BIAS);

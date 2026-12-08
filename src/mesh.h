@@ -33,12 +33,20 @@ enum { MESH_PAINTER_RANKS = 4 };
  * already stored there. Otherwise nx, ny, nz are the object-space
  * normal in the same Y-up space as the position, at 1.15 scale, and
  * base is the dark palette index. shift is the arithmetic shift
- * opcode 40 (1) or opcode 78 (2) applies to the shade word. NULL
- * when the mesh has no shaded polygon. */
+ * applied to the shade word: 1 for opcodes 36, 37, and 40, and 2 for
+ * opcodes 77 and 78. bias is the flat-color adjustment opcodes 36,
+ * 37, and 77 apply when the base is 16. sided is 1 on the triangles
+ * of a polygon opcode (26, 27, 40, 78), whose winding is
+ * counterclockwise from the front. A draw may drop those triangles
+ * when they face away, which stands in for the facing branches
+ * (opcodes 42 and 43) that hide the far side of a wing. Discs and
+ * markers are 0 and stay two-sided. NULL when the mesh has neither. */
 typedef struct {
     int16_t nx, ny, nz;
     uint8_t base;
     uint8_t shift;
+    uint8_t bias;
+    uint8_t sided;
 } MeshLight;
 
 typedef struct {

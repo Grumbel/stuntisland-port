@@ -57,12 +57,21 @@ the interpreter keeps at 806f. In world feet that coordinate is
 V*10/2^(byte 6). Opcodes 14 and 15 push and pop the current
 translation. Opcode 16 reads one slot and adds its vector to the
 translation. Opcodes 26 and
-27 draw a flat polygon: a count, then that many slot words. Opcodes
-40 and 78 are the shaded form of that list, followed by one word whose
-high byte is the base color and whose low nibble counts further words,
-one per vertex. Each of those words is a byte offset into the normal
-table opcode 38 fills: a byte offset, a count, and that many int16
-normals. The light math is in docs/REVERSE_ENGINEERING.md.
+27 draw a flat polygon: a count, then that many slot words. The color
+is the low byte last stored at 41e8. Opcode 33 writes that word.
+Opcodes 36, 37, and 77 write it from one shared normal: a byte offset
+into the table opcode 38 fills, then a word whose low byte is the
+unlit ramp index. 37 uses the negated shade. 36 and 37 shift the
+shade by 1 and 77 shifts it by 2. When the base index is 16, the
+high byte of the shifted shade loses 2, and a negative byte adds
+nothing. The polygons that follow keep that color until opcode 33.
+Opcodes 40 and 78 are the Gouraud form of the polygon list, followed
+by one word whose high byte is the base color and whose low nibble
+counts further words, one per vertex. Each of those words is a byte
+offset into the same normal table. Opcode 40 shifts by 1 and opcode
+78 shifts by 2. They do not apply the base-16 adjustment. The light
+math is in docs/REVERSE_ENGINEERING.md. The glTF export uses the
+unlit base index for opcodes 36, 37, and 77.
 Opcode 45 returns, 46 is a relative jump, and 47 is a relative call. Opcodes 42 and 43 read one slot word and then a
 relative displacement. Opcode 88 reads two words and then the
 displacement. Relative displacements are signed byte offsets from

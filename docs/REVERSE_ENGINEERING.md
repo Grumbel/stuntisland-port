@@ -545,9 +545,9 @@ angle `0x071c` in `BX`. `05d2` looks both angles up in the sine
 table at `19aa` and the cosine table at `21aa` and returns a 1.15
 direction. The caller stores it at `b93a` and stores the negated
 vector at renderer `8078`, which is the direction `0e4e` draws the
-sun disc along. Every model draw passes `b93a` through to the
-interpreter unchanged. `0ec0` copies `AX`, `BX`, and `DX` to the
-light at `8072`. It does not rotate that vector into the object.
+sun disc along. `0ec0` copies `AX`, `BX`, and `DX` to the light at `8072`. It does
+not rotate that vector. The normal draw at `72c2` does, through
+`1f59:071d`, before the call. The shadow draw does not.
 
 Shipped resources already contain opcode 38, which is the baked
 form of opcode 34. The operands are a byte offset, a count, and
@@ -570,15 +570,42 @@ the brighter step of the same ramp, so the base color is the
 unlit end.
 
 `stunt-film` does not read the set clock, does not rebuild the sky
-ramp, and does not draw the sun disc. It does light opcode 40 and
-78 faces. The sun stands in for the angle-0 overhead case: in the
-viewer's Y-up space the direction is `(0, -32767, 0)`, the file
-vector `(0, 32767, 0)` with Y flipped. A model's own matrix is
-applied first, the same matrix that places its vertices. The
-film pose then rotates the normal, so pitch and roll move the
-bright side. The game dots the stored normals with one world
-vector and does not rotate that vector per object. Island terrain and
-the scenery hung on the world tree are still unlit.
+ramp, and does not draw the sun disc. It lights opcodes 36, 37, 40,
+77, and 78. Opcodes 40 and 78 are the per-vertex Gouraud path above.
+Opcodes 36, 37, and 77 store one flat color and the polygons that
+follow keep it until opcode 33. 37 uses the negated shade, so that
+face lights when the stored normal faces away from the sun. 77
+shifts by 2. 36 and 37 shift by 1. When the base index is 16, the
+high byte of the shifted shade loses 2, and a negative byte adds
+nothing. That rule is not applied to opcodes 40 and 78. The sun
+stands in for the angle-0 overhead case: in the viewer's Y-up space
+the direction is `(0, -32767, 0)`, the file vector `(0, 32767, 0)`
+with Y flipped. A model's own matrix is applied first, the same
+matrix that places its vertices. The film pose then rotates the
+normal, so pitch and roll move the bright side. The normal draw
+rotates `b93a` into object space at `7310` (`1f59:071d`) before
+opcode 38 dots it. Island terrain and the scenery hung on the world
+tree are still unlit.
+
+A film prop other than a PRODTOOL shape is also drawn a second time
+in black, flattened onto the terrain height under its origin, after
+the ground and before the scenery. The camera eye is skipped. The
+game's shadow is the node whose flag bit 7 is clear. `71c7` builds
+the object rotation, clears its vertical row when object `+1e` is 0,
+and otherwise rebuilds that row from the ground plane `+1e` points
+at. It then sets `806c` and redraws the model, so every pixel is
+color 0.
+
+The game hides the far side of a wing with the facing branches,
+opcodes 42 and 43. `stunt-film` walks both sides of every branch
+once, so a film prop drops each triangle of a polygon opcode (26,
+27, 40, 78) whose counterclockwise front faces away from the eye.
+The top and the underside of a wing are separate polygons with
+opposite windings, so only the visible one is drawn. Discs and
+markers stay two-sided, which keeps the far wheel. Terrain,
+scenery, and the props that remain are split by the same facing
+test: the side facing away is drawn two depth units farther, so a
+coplanar pair does not fight.
 
 #### Results
 
@@ -733,7 +760,8 @@ aircraft `9a78` and `9ad2`. Camera *i* views from object
 | `+2` | Model |
 | `+4`, `+8`, `+c` | x, y, z, 32-bit 16.16 fixed point |
 | `+10`, `+12`, `+14` | Angles; `+14` is the yaw, 4000h per quarter turn |
-| `+1e`, `+20`, `+22` | Ground reference used by `6fc3` for the shadow height |
+| `+1e` | Near pointer to the shadow's ground plane, or 0 for a level plane |
+| `+20`, `+22` | When `+22` is nonzero, `6fc3` uses this height instead of `+1e` |
 
 The loop skips `[922c]`, the object the camera sits in. `7057`
 transforms each remaining object to camera space with `8796` and

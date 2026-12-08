@@ -911,14 +911,14 @@ def model_polygons(data: bytes) -> tuple[list, list, list, list]:
                 color[0] = shade & 0xFF
                 ip += 2
                 continue
-            if opcode == 36:
+            if opcode in (36, 37, 77):
+                # Flat shaded color. The second word's low byte is the
+                # unlit ramp index. 37 negates the shade and 77 shifts
+                # it by two; the export keeps the unlit base.
                 shade = _word(data, ip + 2)
                 if shade is None:
                     return abort("truncated program")
                 color[0] = shade & 0xFF
-                ip += 4
-                continue
-            if opcode in (37, 77):
                 ip += 4
                 continue
             if opcode in (48, 49, 50, 38, 34, 39):
