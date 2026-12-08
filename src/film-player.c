@@ -2392,6 +2392,15 @@ static void draw_circles(const MeshCircle *circles, int count, const float view[
  * more than the models they belong to. */
 #define DEPTH_STEP (1.f / 8388608.f)
 
+/* The width in screen pixels of one row of the game's 200-row screen
+ * on a viewport vh pixels high. Model lines and strokes take this
+ * width so they keep the weight of the 320x200 lines. */
+static float game_pixel_width(int vh)
+{
+    float width = (float)vh / 200.f;
+    return width < 1.f ? 1.f : width;
+}
+
 static void bind_colored(const float *xyzrgb)
 {
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), xyzrgb);
@@ -2436,6 +2445,71 @@ static void draw_colored(const float *xyzrgb, int count, int wire)
     }
     bind_colored(edges);
     glDrawArrays(GL_LINES, 0, out);
+}
+
+/* Draws GL_LINES pairs of xyzrgb vertices as ribbons of triangles
+ * that face the eye at the origin. Wide GL lines are optional in
+ * GLES2, and many drivers clamp them to one pixel. half is half the
+ * ribbon width at unit distance; each end is pushed out by the same
+ * amount so the lines of a polyline meet at the corners. The polygon
+ * offset is turned off: the caller's u_depth_bias places the lines. */
+static void draw_wide_lines(const float *lines, int count, float half)
+{
+    static float *tris;
+    static int cap;
+    int need = count / 2 * 6;
+    if (need > cap) {
+        float *grown = realloc(tris, (size_t)need * 6 * sizeof(float));
+        if (!grown)
+            return;
+        tris = grown;
+        cap = need;
+    }
+    int out = 0;
+    for (int i = 0; i + 1 < count; i += 2) {
+        const float *a = lines + i * 6, *b = lines + (i + 1) * 6;
+        float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+        float length = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (length <= 0.f)
+            continue;
+        for (int k = 0; k < 3; k++)
+            d[k] /= length;
+        float mid[3] = {(a[0] + b[0]) * 0.5f, (a[1] + b[1]) * 0.5f, (a[2] + b[2]) * 0.5f};
+        float side[3] = {
+            d[1] * mid[2] - d[2] * mid[1],
+            d[2] * mid[0] - d[0] * mid[2],
+            d[0] * mid[1] - d[1] * mid[0],
+        };
+        float side_len = sqrtf(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
+        if (side_len <= 0.f)
+            continue; /* Seen end on. */
+        for (int k = 0; k < 3; k++)
+            side[k] /= side_len;
+        /* Scale by each end's distance so the width is constant on
+         * the screen. */
+        float ha = half * sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        float hb = half * sqrtf(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+        float p[4][6];
+        for (int k = 0; k < 3; k++) {
+            p[0][k] = a[k] - d[k] * ha + side[k] * ha;
+            p[1][k] = a[k] - d[k] * ha - side[k] * ha;
+            p[2][k] = b[k] + d[k] * hb - side[k] * hb;
+            p[3][k] = b[k] + d[k] * hb + side[k] * hb;
+            p[0][k + 3] = p[1][k + 3] = a[k + 3];
+            p[2][k + 3] = p[3][k + 3] = b[k + 3];
+        }
+        static const int order[6] = {0, 1, 2, 0, 2, 3};
+        for (int v = 0; v < 6; v++)
+            memcpy(tris + (out++) * 6, p[order[v]], 6 * sizeof(float));
+    }
+    if (!out)
+        return;
+    GLboolean offset = glIsEnabled(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    bind_colored(tris);
+    glDrawArrays(GL_TRIANGLES, 0, out);
+    if (offset)
+        glEnable(GL_POLYGON_OFFSET_FILL);
 }
 
 /* Negative polygon offset pulls toward the camera. One scale of steps
@@ -3227,7 +3301,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         float proj[16], mvp[16];
         perspective(proj, fovy, aspect, 1.f, 800000.f);
         multiply(mvp, proj, view);
-        const float pixel = 2.f * tanf(fovy * 0.5f) / (float)vh;
+        const float pixel = 2.f * tanf(fovy * 0.5f) / (float)vh * game_pixel_width(vh);
 
         static float *obj_verts[MESH_PAINTER_RANKS];
         static int obj_count[MESH_PAINTER_RANKS];
@@ -3416,8 +3490,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         }
         if (nlines) {
             glUniform1f(bias_loc, (float)(model_steps + 1) * DEPTH_STEP);
-            bind_colored(lines);
-            glDrawArrays(GL_LINES, 0, nlines);
+            draw_wide_lines(lines, nlines, 0.5f * pixel);
             glUniform1f(bias_loc, 0.f);
         }
 
@@ -4045,8 +4118,9 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
                                            0, 0, 0, rel[0], rel[1], rel[2]);
                 begin += n;
             }
-            append_strokes(obj_verts, obj_count, obj_cap, mesh, facing,
-                           2.f * tanf(fovy * 0.5f) / (float)(h > 0 ? h : 1),
+            const float stroke_pixel =
+                2.f * tanf(fovy * 0.5f) / (float)(h > 0 ? h : 1) * game_pixel_width(h);
+            append_strokes(obj_verts, obj_count, obj_cap, mesh, facing, stroke_pixel,
                            0, 0, 0, rel[0], rel[1], rel[2]);
             for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
                 draw_layered(obj_verts[rank], obj_count[rank], model_steps + rank, wire,
@@ -4059,8 +4133,8 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
                                    0, 0, 0, rel[0], rel[1], rel[2]);
             if (model_lines) {
                 glUniform1f(gl.bias, (float)(model_steps + 1) * DEPTH_STEP);
-                bind_colored(model_line_buf);
-                glDrawArrays(GL_LINES, 0, model_lines);
+                draw_wide_lines(model_line_buf, model_lines,
+                                0.5f * stroke_pixel);
                 glUniform1f(gl.bias, 0.f);
             }
             free(circles);

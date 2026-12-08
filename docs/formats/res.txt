@@ -141,8 +141,10 @@ line loses to the polygon under it. The C mesh walk therefore turns a
 line into a stroke when both ends lie on a recent polygon (within
 3 units) and its midpoint falls inside that polygon. The stroke takes
 the polygon's normal and the rank above every polygon under it.
-stunt-film draws a stroke as a strip one pixel wide in the polygon's
-plane, at that painter rank, and drops it when the polygon faces away.
+stunt-film draws a stroke as a strip in the polygon's plane, at that
+painter rank, and drops it when the polygon faces away. Other lines
+become ribbons that face the eye. Both are one pixel of the game's
+200-row screen wide, so lines keep their weight at high resolutions.
 
 Opcode 81 reads a slot and a radius and draws a square in the view
 plane, centered on the slot. A zero radius is a point.
