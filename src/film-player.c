@@ -1621,8 +1621,9 @@ static void draw_sky(const float *view, float fovy, float aspect)
 }
 
 /* Cruise is 200 ft/s. Shift and the left shoulder multiply it.
- * Mouse and the right stick look. Arrows, the left stick, and the
- * d-pad move along the view and strafe. Yaw 0 pitch 0 looks along +Z. */
+ * Mouse and the right stick look. WASD and the left stick move
+ * along the view and strafe. Arrows and the d-pad seek the film.
+ * Yaw 0 pitch 0 looks along +Z. */
 #define FREE_SPEED 200.f
 #define FREE_FAST 8.f
 #define FREE_MOUSE 0.0022f
@@ -1714,27 +1715,19 @@ static void free_move(FreeCam *cam, SDL_Gamepad *pad, float dt)
 {
     float forward = 0, strafe = 0;
     const bool *keys = SDL_GetKeyboardState(NULL);
-    if (keys[SDL_SCANCODE_UP])
+    if (keys[SDL_SCANCODE_W])
         forward += 1.f;
-    if (keys[SDL_SCANCODE_DOWN])
+    if (keys[SDL_SCANCODE_S])
         forward -= 1.f;
-    if (keys[SDL_SCANCODE_RIGHT])
+    if (keys[SDL_SCANCODE_D])
         strafe += 1.f;
-    if (keys[SDL_SCANCODE_LEFT])
+    if (keys[SDL_SCANCODE_A])
         strafe -= 1.f;
     float look_x = 0, look_y = 0;
     int fast = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
     if (pad) {
         forward -= stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY));
         strafe += stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX));
-        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP))
-            forward += 1.f;
-        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN))
-            forward -= 1.f;
-        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT))
-            strafe += 1.f;
-        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT))
-            strafe -= 1.f;
         look_x = stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX));
         look_y = stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY));
         if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER))
@@ -1759,6 +1752,34 @@ static void free_move(FreeCam *cam, SDL_Gamepad *pad, float dt)
     cam->x += (forward * fx + strafe * cosf(cam->yaw)) * step;
     cam->y += forward * fy * step;
     cam->z += (forward * fz - strafe * sinf(cam->yaw)) * step;
+}
+
+/* The d-pad seeks two seconds, then repeats while it is held. */
+static void seek_pad(SDL_Gamepad *pad, double *film_time, double dt,
+                     int *held, double *until)
+{
+    int dir = 0;
+    if (pad) {
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT))
+            dir++;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT))
+            dir--;
+    }
+    if (dir == 0) {
+        *held = 0;
+        return;
+    }
+    if (dir != *held) {
+        *held = dir;
+        *until = 0.40;
+        *film_time += (double)dir * TICK_HZ * 2.0;
+        return;
+    }
+    *until -= dt;
+    if (*until <= 0) {
+        *film_time += (double)dir * TICK_HZ * 2.0;
+        *until = 0.12;
+    }
 }
 
 /* 67c3 uses a 256-pixel focal length at the default camera zoom
@@ -1948,6 +1969,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     }
     double film_time = 0;
     int paused = 0;
+    int pad_seek = 0;
+    double pad_seek_until = 0;
     int film_cam = 1;
     int capture_i = 0;
     FreeCam cam = {0};
@@ -1972,9 +1995,9 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                     running = 0;
                 if (event.key.key == SDLK_SPACE)
                     paused = !paused;
-                if (!cam.on && event.key.key == SDLK_RIGHT)
+                if (event.key.key == SDLK_RIGHT)
                     film_time += TICK_HZ * 2;
-                if (!cam.on && event.key.key == SDLK_LEFT)
+                if (event.key.key == SDLK_LEFT)
                     film_time -= TICK_HZ * 2;
                 if (event.key.key == SDLK_F && !event.key.repeat)
                     free_set(window, &cam, !cam.on);
@@ -2036,6 +2059,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             Uint64 now = SDL_GetTicks();
             dt = (double)(now - last) / 1000.0;
             last = now;
+            seek_pad(pad, &film_time, dt > 0.1 ? 0.1 : dt, &pad_seek, &pad_seek_until);
             if (!paused)
                 film_time += dt * TICK_HZ;
             if (film_time < 0)
@@ -2394,9 +2418,10 @@ static void print_help(void)
          "Space pauses. Left and Right seek. C toggles the film camera.\n"
          "Tab follows the next object. Click the timeline to seek.\n"
          "F, or the gamepad Back button, toggles a free camera. The mouse\n"
-         "and the right stick look around. The arrow keys, the left stick,\n"
-         "and the d-pad move. Shift, or the left shoulder, moves faster.\n"
-         "While it is on, the arrow keys and the timeline do not seek.");
+         "and the right stick look around. WASD and the left stick move.\n"
+         "Shift, or the left shoulder, moves faster. The d-pad seeks the\n"
+         "same two seconds as Left and Right, including while that camera\n"
+         "is on. A click on the timeline does not seek while it is on.");
 }
 
 static void use_software_mesa(void)
