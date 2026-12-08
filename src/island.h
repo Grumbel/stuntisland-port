@@ -36,6 +36,11 @@ const float *island_terrain(float eye_x, float eye_y, float eye_z, int rank, int
 /* One more than the highest terrain rank, and at least 1. */
 int island_terrain_ranks(void);
 
+/* Scenery placements, in tree order. Each is a RES model at an
+ * absolute Y-up position in feet, the same space as a film pose. */
+int island_instance_count(void);
+int island_instance(int index, unsigned *shape, float *x, float *y, float *z);
+
 /* Highest terrain triangle at (x, z) that is not above y. Returns 0
  * when no triangle covers that column. */
 int island_ground(float x, float y, float z, float *ground);

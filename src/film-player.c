@@ -1011,25 +1011,52 @@ static int glyph_row(char c, int row)
     };
     static const uint8_t letter[26][7] = {
         {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11},
-        {0},
+        {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E},
         {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E},
-        {0},
+        {0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C},
         {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F},
         {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10},
-        {0}, {0},
+        {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F},
+        {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11},
         {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E},
-        {0},
+        {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C},
         {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11},
-        {0},
+        {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F},
         {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11},
-        {0},
+        {0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11},
         {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E},
         {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10},
-        {0},
+        {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D},
         {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11},
-        {0},
+        {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E},
         {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04},
+        {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E},
+        {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04},
+        {0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A},
+        {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11},
+        {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04},
+        {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F},
     };
+    static const struct {
+        char c;
+        uint8_t rows[7];
+    } mark[] = {
+        {'.', {0, 0, 0, 0, 0, 0x0C, 0x0C}},
+        {',', {0, 0, 0, 0, 0x0C, 0x04, 0x08}},
+        {':', {0, 0x0C, 0x0C, 0, 0x0C, 0x0C, 0}},
+        {'-', {0, 0, 0, 0x1F, 0, 0, 0}},
+        {'+', {0, 0x04, 0x04, 0x1F, 0x04, 0x04, 0}},
+        {'#', {0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A}},
+        {'(', {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02}},
+        {')', {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08}},
+        {'_', {0, 0, 0, 0, 0, 0, 0x1F}},
+        {'\'', {0x04, 0x04, 0x08, 0, 0, 0, 0}},
+        {'=', {0, 0, 0x1F, 0, 0x1F, 0, 0}},
+        {'/', {0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10}},
+    };
+    for (size_t i = 0; i < sizeof mark / sizeof mark[0]; i++)
+        if (mark[i].c == c)
+            return row >= 0 && row <= 6 ? mark[i].rows[row] : 0;
     if (row < 0 || row > 6)
         return 0;
     if (c >= '0' && c <= '9')
@@ -1038,8 +1065,6 @@ static int glyph_row(char c, int row)
         c = (char)(c - 'a' + 'A');
     if (c >= 'A' && c <= 'Z')
         return letter[c - 'A'][row];
-    if (c == '/')
-        return (int)(0x01 << row);
     return 0;
 }
 
@@ -2431,6 +2456,26 @@ static void painter_offset(int steps)
     glPolygonOffset(-(float)steps, -(float)steps);
 }
 
+/* The model viewer's K colors each draw by its offset steps, so a
+ * tie between two polygons on one step shows as one flat color. */
+static int tint_steps;
+
+static void tint_triangles(float *xyzrgb, int count, int steps)
+{
+    static const float hue[8][3] = {
+        {0.25f, 0.45f, 1.f}, {0.2f, 0.9f, 0.3f}, {1.f, 0.85f, 0.2f}, {1.f, 0.3f, 0.25f},
+        {0.85f, 0.35f, 1.f}, {0.2f, 0.95f, 0.95f}, {1.f, 0.6f, 0.2f}, {1.f, 1.f, 1.f},
+    };
+    const float *h = hue[(steps < 0 ? 0 : steps) & 7];
+    for (int i = 0; i < count; i++) {
+        float *c = xyzrgb + i * 6 + 3;
+        float grey = 0.4f + 0.6f * (3.f * c[0] + 4.f * c[1] + c[2]) / 8.f;
+        c[0] = h[0] * grey;
+        c[1] = h[1] * grey;
+        c[2] = h[2] * grey;
+    }
+}
+
 /* A wing is two polygons on one plane, with opposite windings. The
  * side whose winding faces the camera keeps the rank offset. The
  * other sits two depth units farther, so it does not show through.
@@ -2475,6 +2520,10 @@ static void draw_layered(const float *xyzrgb, int count, int steps,
         float *dst = facing[away] + n[away] * 6;
         memcpy(dst, tri, 18 * sizeof(float));
         n[away] += 3;
+    }
+    if (tint_steps) {
+        tint_triangles(facing[0], n[0], steps);
+        tint_triangles(facing[1], n[1], steps);
     }
     if (n[1]) {
         glEnable(GL_POLYGON_OFFSET_FILL);
@@ -2676,30 +2725,18 @@ static void append_shadow(float **buffer, int *count, int *capacity,
     *count += vertices;
 }
 
-/* 3 means the GL context could not be created, so the caller may retry under Xvfb. */
-/* The free camera holds the mouse. The menu lends it back. */
-static void menu_open(Menu *menu, SDL_Window *window)
-{
-    menu->open = 1;
-    menu->stick_x = 0;
-    menu->stick_y = 0;
-    SDL_SetWindowRelativeMouseMode(window, false);
-}
+typedef struct {
+    SDL_Window *window;
+    SDL_GLContext context;
+    GLuint program;
+    GLint mvp, eye, bias, sat, bri, textured;
+} Gl;
 
-static void menu_close(SDL_Window *window, FreeCam *cam)
+/* 3 means the GL context could not be created, so the caller may
+ * retry under Xvfb. A capture uses a fixed 640x480 window. */
+static int gl_open(Gl *gl, const char *title, int capturing)
 {
-    if (!cam->on)
-        return;
-    SDL_SetWindowRelativeMouseMode(window, true);
-    cam->eat_mouse = 2;
-    cam->mouse_dx = 0;
-    cam->mouse_dy = 0;
-}
-
-static int play(Film *film, const int *capture_frame, const char *const *capture_path,
-                int capture_n)
-{
-    int capturing = capture_n > 0;
+    memset(gl, 0, sizeof *gl);
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "%s\n", SDL_GetError());
         return 3;
@@ -2713,8 +2750,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL;
     if (!capturing)
         flags |= SDL_WINDOW_RESIZABLE;
-    SDL_Window *window = SDL_CreateWindow(film->title[0] ? film->title : "stunt-film",
-                                          window_w, window_h, flags);
+    SDL_Window *window = SDL_CreateWindow(title, window_w, window_h, flags);
     if (!window) {
         fprintf(stderr, "%s\n", SDL_GetError());
         SDL_Quit();
@@ -2748,12 +2784,108 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         fprintf(stderr, "%s\n", log);
         return 1;
     }
-    GLint mvp_loc = glGetUniformLocation(program, "u_mvp");
-    GLint eye_loc = glGetUniformLocation(program, "u_eye");
-    GLint bias_loc = glGetUniformLocation(program, "u_depth_bias");
-    GLint sat_loc = glGetUniformLocation(program, "u_sat");
-    GLint bri_loc = glGetUniformLocation(program, "u_bri");
-    GLint textured_loc = glGetUniformLocation(program, "u_textured");
+    gl->window = window;
+    gl->context = context;
+    gl->program = program;
+    gl->mvp = glGetUniformLocation(program, "u_mvp");
+    gl->eye = glGetUniformLocation(program, "u_eye");
+    gl->bias = glGetUniformLocation(program, "u_depth_bias");
+    gl->sat = glGetUniformLocation(program, "u_sat");
+    gl->bri = glGetUniformLocation(program, "u_bri");
+    gl->textured = glGetUniformLocation(program, "u_textured");
+    return 0;
+}
+
+static void gl_close(Gl *gl)
+{
+    SDL_GL_DestroyContext(gl->context);
+    SDL_DestroyWindow(gl->window);
+    SDL_Quit();
+}
+
+/* Terrain first, then scenery, so a model wins a tie with the ground.
+ * 7986 draws a patch only on the front of its plane, and that depends
+ * on the camera. The eye is absolute feet; this leaves u_eye there. */
+static void draw_island(const Gl *gl, const float *view, float eye_x, float eye_y,
+                        float eye_z, int wire, GLuint textures[256],
+                        const float *shadow, int shadow_count)
+{
+    const int model_steps = island_terrain_ranks();
+    island_select(eye_x, eye_y, eye_z);
+    glUniform3f(gl->eye, eye_x, eye_y, eye_z);
+    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+        int ground_n = 0;
+        const float *ground = island_terrain(eye_x, eye_y, eye_z, rank, &ground_n);
+        if (ground && ground_n > 0)
+            draw_layered(ground, ground_n, rank, wire, eye_x, eye_y, eye_z);
+    }
+    /* The game paints the shadows after the ground, including the
+     * fields and pads lying on it, and before everything else. A
+     * shadow lies flat at the ground height under the object, which
+     * can be below a sloped patch, so it skips the depth test, and the
+     * other scenery and the models still cover it. */
+    for (int decals = 1; decals >= 0; decals--) {
+        for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+            int scenery_n = 0;
+            const float *scenery = island_scenery(decals, rank, &scenery_n);
+            if (!scenery || scenery_n <= 0)
+                continue;
+            draw_layered(scenery, scenery_n, model_steps + rank, wire, eye_x, eye_y, eye_z);
+        }
+        if (decals && !wire && shadow_count > 0) {
+            glDisable(GL_POLYGON_OFFSET_FILL);
+            glDisable(GL_DEPTH_TEST);
+            draw_colored(shadow, shadow_count, 0);
+            glEnable(GL_DEPTH_TEST);
+        }
+    }
+    int sprite_count;
+    const MeshBillboard *sprites = island_billboards(&sprite_count);
+    if (!wire)
+        painter_offset(model_steps);
+    glUniform1i(gl->textured, wire ? 0 : 1);
+    draw_billboards(sprites, sprite_count, view, textures, wire);
+    glUniform1i(gl->textured, 0);
+    int island_circles_n = 0;
+    const MeshCircle *island_circ = island_circles(&island_circles_n);
+    draw_circles(island_circ, island_circles_n, view, wire);
+}
+
+/* The free camera holds the mouse. The menu lends it back. */
+static void menu_open(Menu *menu, SDL_Window *window)
+{
+    menu->open = 1;
+    menu->stick_x = 0;
+    menu->stick_y = 0;
+    SDL_SetWindowRelativeMouseMode(window, false);
+}
+
+static void menu_close(SDL_Window *window, FreeCam *cam)
+{
+    if (!cam->on)
+        return;
+    SDL_SetWindowRelativeMouseMode(window, true);
+    cam->eat_mouse = 2;
+    cam->mouse_dx = 0;
+    cam->mouse_dy = 0;
+}
+
+static int play(Film *film, const int *capture_frame, const char *const *capture_path,
+                int capture_n)
+{
+    int capturing = capture_n > 0;
+    Gl gl;
+    int opened = gl_open(&gl, film->title[0] ? film->title : "stunt-film", capturing);
+    if (opened)
+        return opened;
+    SDL_Window *window = gl.window;
+    GLuint program = gl.program;
+    GLint mvp_loc = gl.mvp;
+    GLint eye_loc = gl.eye;
+    GLint bias_loc = gl.bias;
+    GLint sat_loc = gl.sat;
+    GLint bri_loc = gl.bri;
+    GLint textured_loc = gl.textured;
     GLuint textures[256] = {0};
     MeshBillboard *billboards = NULL;
     int billboard_cap = 0;
@@ -3178,53 +3310,11 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         if (wire)
             glDisable(GL_POLYGON_OFFSET_FILL);
         if (hero.has_pos || cam.on) {
-            /* Terrain first, then scenery, so a model wins a tie with
-             * the ground. 7986 draws a patch only on the front of its
-             * plane, and that depends on the camera. */
             float eye_wx = cam.on ? cam.x : hero.x;
             float eye_wy = cam.on ? cam.y : hero.y;
             float eye_wz = cam.on ? cam.z : hero.z;
-            island_select(eye_wx, eye_wy, eye_wz);
-            glUniform3f(eye_loc, eye_wx, eye_wy, eye_wz);
-            for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
-                int ground_n = 0;
-                const float *ground = island_terrain(eye_wx, eye_wy, eye_wz, rank,
-                                                     &ground_n);
-                if (ground && ground_n > 0)
-                    draw_layered(ground, ground_n, rank, wire, eye_wx, eye_wy, eye_wz);
-            }
-            /* The game paints the shadows after the ground, including
-             * the fields and pads lying on it, and before everything
-             * else. A shadow lies flat at the ground height under the
-             * object, which can be below a sloped patch, so it skips
-             * the depth test, and the other scenery and the models
-             * still cover it. */
-            for (int decals = 1; decals >= 0; decals--) {
-                for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
-                    int scenery_n = 0;
-                    const float *scenery = island_scenery(decals, rank, &scenery_n);
-                    if (!scenery || scenery_n <= 0)
-                        continue;
-                    draw_layered(scenery, scenery_n, model_steps + rank, wire,
-                                 eye_wx, eye_wy, eye_wz);
-                }
-                if (decals && !wire && shadow_count > 0) {
-                    glDisable(GL_POLYGON_OFFSET_FILL);
-                    glDisable(GL_DEPTH_TEST);
-                    draw_colored(shadow_verts, shadow_count, 0);
-                    glEnable(GL_DEPTH_TEST);
-                }
-            }
-            int sprite_count;
-            const MeshBillboard *sprites = island_billboards(&sprite_count);
-            if (!wire)
-                painter_offset(model_steps);
-            glUniform1i(textured_loc, wire ? 0 : 1);
-            draw_billboards(sprites, sprite_count, view, textures, wire);
-            glUniform1i(textured_loc, 0);
-            int island_circles_n = 0;
-            const MeshCircle *island_circ = island_circles(&island_circles_n);
-            draw_circles(island_circ, island_circles_n, view, wire);
+            draw_island(&gl, view, eye_wx, eye_wy, eye_wz, wire, textures,
+                        shadow_verts, shadow_count);
             glUniform3f(eye_loc, 0.f, 0.f, 0.f);
         }
         for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
@@ -3272,9 +3362,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             if (save_bmp(capture_path[capture_i], w, h)) {
                 free(billboards);
                 free(circles);
-                SDL_GL_DestroyContext(context);
-                SDL_DestroyWindow(window);
-                SDL_Quit();
+                gl_close(&gl);
                 return 1;
             }
             fprintf(stderr, "frame %d camera %d zoom %d -> %s\n",
@@ -3354,9 +3442,618 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     free(billboards);
     free(circles);
     glDeleteTextures(256, textures);
-    SDL_GL_DestroyContext(context);
-    SDL_DestroyWindow(window);
-    SDL_Quit();
+    gl_close(&gl);
+    return 0;
+}
+
+/* The model viewer shows one RES shape at a time, either alone on an
+ * orbit around its bounds or at one of its island placements with the
+ * island around it. Both use the film's draw path. */
+typedef struct {
+    float cx, cy, cz, radius;
+    float lo[3], hi[3];
+} Bounds;
+
+static void bounds_grow(Bounds *b, float x, float y, float z, float r)
+{
+    float p[3] = {x, y, z};
+    for (int k = 0; k < 3; k++) {
+        if (p[k] - r < b->lo[k])
+            b->lo[k] = p[k] - r;
+        if (p[k] + r > b->hi[k])
+            b->hi[k] = p[k] + r;
+    }
+}
+
+static void mesh_bounds(const Mesh *mesh, Bounds *b)
+{
+    for (int k = 0; k < 3; k++) {
+        b->lo[k] = 1e30f;
+        b->hi[k] = -1e30f;
+    }
+    for (int i = 0; mesh && i < mesh->verts; i++)
+        bounds_grow(b, mesh->xyzrgb[i * 6], mesh->xyzrgb[i * 6 + 1], mesh->xyzrgb[i * 6 + 2], 0);
+    for (int i = 0; mesh && i < mesh->line_verts; i++)
+        bounds_grow(b, mesh->line_xyzrgb[i * 6], mesh->line_xyzrgb[i * 6 + 1],
+                    mesh->line_xyzrgb[i * 6 + 2], 0);
+    for (int i = 0; mesh && i < mesh->circle_count; i++)
+        bounds_grow(b, mesh->circles[i].x, mesh->circles[i].y, mesh->circles[i].z,
+                    mesh->circles[i].radius);
+    for (int i = 0; mesh && i < mesh->billboard_count; i++)
+        bounds_grow(b, mesh->billboards[i].x, mesh->billboards[i].y, mesh->billboards[i].z,
+                    mesh->billboards[i].side * 0.5f);
+    if (b->lo[0] > b->hi[0]) {
+        for (int k = 0; k < 3; k++)
+            b->lo[k] = b->hi[k] = 0;
+    }
+    b->cx = (b->lo[0] + b->hi[0]) * 0.5f;
+    b->cy = (b->lo[1] + b->hi[1]) * 0.5f;
+    b->cz = (b->lo[2] + b->hi[2]) * 0.5f;
+    float dx = b->hi[0] - b->lo[0], dy = b->hi[1] - b->lo[1], dz = b->hi[2] - b->lo[2];
+    b->radius = 0.5f * sqrtf(dx * dx + dy * dy + dz * dz);
+    if (b->radius < 1.f)
+        b->radius = 1.f;
+}
+
+static int push_line(float **buffer, int n, int *cap, const float a[3], const float b[3],
+                     float r, float g, float bl)
+{
+    if (n + 2 > *cap) {
+        int next = *cap ? *cap * 2 : 1024;
+        float *grown = realloc(*buffer, (size_t)next * 6 * sizeof(float));
+        if (!grown)
+            return n;
+        *buffer = grown;
+        *cap = next;
+    }
+    const float *end[2] = {a, b};
+    for (int e = 0; e < 2; e++) {
+        float *v = *buffer + (n + e) * 6;
+        v[0] = end[e][0];
+        v[1] = end[e][1];
+        v[2] = end[e][2];
+        v[3] = r;
+        v[4] = g;
+        v[5] = bl;
+    }
+    return n + 2;
+}
+
+/* The twelve edges of lo..hi, moved by -eye. */
+static int push_box(float **buffer, int n, int *cap, const float lo[3], const float hi[3],
+                    const float eye[3])
+{
+    for (int edge = 0; edge < 12; edge++) {
+        int axis = edge / 4, other = edge % 4;
+        float a[3], b[3];
+        for (int k = 0, bit = 0; k < 3; k++) {
+            if (k == axis) {
+                a[k] = lo[k];
+                b[k] = hi[k];
+            } else {
+                a[k] = b[k] = (other >> bit++) & 1 ? hi[k] : lo[k];
+            }
+            a[k] -= eye[k];
+            b[k] -= eye[k];
+        }
+        n = push_line(buffer, n, cap, a, b, 1.f, 0.9f, 0.2f);
+    }
+    return n;
+}
+
+typedef struct {
+    unsigned *ids;
+    int count;
+    int current;
+    int *places;
+    int place_count;
+    int place_cap;
+    int place;
+} ModelList;
+
+static void model_places(ModelList *list)
+{
+    list->place_count = 0;
+    unsigned want = list->ids[list->current];
+    int total = island_instance_count();
+    for (int i = 0; i < total; i++) {
+        unsigned shape;
+        if (!island_instance(i, &shape, NULL, NULL, NULL) || shape != want)
+            continue;
+        if (list->place_count >= list->place_cap) {
+            int next = list->place_cap ? list->place_cap * 2 : 64;
+            int *grown = realloc(list->places, (size_t)next * sizeof *grown);
+            if (!grown)
+                return;
+            list->places = grown;
+            list->place_cap = next;
+        }
+        list->places[list->place_count++] = i;
+    }
+    if (list->place >= list->place_count)
+        list->place = list->place_count ? list->place_count - 1 : -1;
+}
+
+static int model_find(const ModelList *list, unsigned shape)
+{
+    for (int i = 0; i < list->count; i++)
+        if (list->ids[i] == shape)
+            return i;
+    return -1;
+}
+
+static int model_list(ModelList *list)
+{
+    memset(list, 0, sizeof *list);
+    list->place = -1;
+    int total = mesh_shape_ids(NULL, 0);
+    if (total <= 0)
+        return 0;
+    list->ids = malloc((size_t)total * sizeof *list->ids);
+    if (!list->ids)
+        return 0;
+    mesh_shape_ids(list->ids, total);
+    for (int i = 0; i < total; i++)
+        if (mesh_shape(list->ids[i]))
+            list->ids[list->count++] = list->ids[i];
+    return list->count;
+}
+
+/* --list-models prints one row per drawable shape. */
+static int list_models(void)
+{
+    ModelList list;
+    if (!model_list(&list)) {
+        fprintf(stderr, "stunt-film: no models found\n");
+        return 1;
+    }
+    for (list.current = 0; list.current < list.count; list.current++) {
+        unsigned shape = list.ids[list.current];
+        const Mesh *mesh = mesh_shape(shape);
+        Bounds b;
+        mesh_bounds(mesh, &b);
+        model_places(&list);
+        char name[64];
+        mesh_shape_name(shape, name, sizeof name);
+        printf("%04x  %-12s %3u  verts %5d  lines %4d  circles %3d  sprites %3d  "
+               "size %6.0f  places %4d  %s\n",
+               shape, mesh_archive_file(shape), shape & 0xff, mesh->verts,
+               mesh->line_verts, mesh->circle_count, mesh->billboard_count,
+               2.f * b.radius, list.place_count, name);
+    }
+    free(list.ids);
+    free(list.places);
+    return 0;
+}
+
+typedef struct {
+    float yaw, pitch, distance;
+} Orbit;
+
+/* Scancodes, so the layout and Shift do not matter. */
+static char hex_digit(SDL_Scancode code)
+{
+    if (code >= SDL_SCANCODE_1 && code <= SDL_SCANCODE_9)
+        return (char)('1' + (code - SDL_SCANCODE_1));
+    if (code == SDL_SCANCODE_0)
+        return '0';
+    if (code >= SDL_SCANCODE_A && code <= SDL_SCANCODE_F)
+        return (char)('A' + (code - SDL_SCANCODE_A));
+    return 0;
+}
+
+static void orbit_reset(Orbit *orbit, const Bounds *b)
+{
+    orbit->yaw = 0.6f;
+    orbit->pitch = 0.35f;
+    orbit->distance = b->radius * 2.4f;
+    if (orbit->distance < 12.f)
+        orbit->distance = 12.f;
+}
+
+static int view_models(unsigned start_shape, int start_place, const char *shot_path,
+                       const float *start_orbit)
+{
+    ModelList list;
+    if (!model_list(&list)) {
+        fprintf(stderr, "stunt-film: no models found\n");
+        return 1;
+    }
+    if (start_shape) {
+        list.current = model_find(&list, start_shape);
+        if (list.current < 0) {
+            fprintf(stderr, "stunt-film: shape %04x has no mesh\n", start_shape);
+            free(list.ids);
+            return 2;
+        }
+    }
+    model_places(&list);
+    if (start_place >= 0) {
+        if (start_place >= list.place_count) {
+            fprintf(stderr, "stunt-film: shape %04x has %d island placements\n",
+                    list.ids[list.current], list.place_count);
+            free(list.ids);
+            free(list.places);
+            return 2;
+        }
+        list.place = start_place;
+    }
+    int capturing = shot_path != NULL;
+    Gl gl;
+    int opened = gl_open(&gl, "stunt-film models", capturing);
+    if (opened) {
+        free(list.ids);
+        free(list.places);
+        return opened;
+    }
+    GLuint textures[256] = {0};
+    glDisable(GL_CULL_FACE);
+    Orbit orbit;
+    Bounds bounds;
+    mesh_bounds(mesh_shape(list.ids[list.current]), &bounds);
+    orbit_reset(&orbit, &bounds);
+    if (start_orbit) {
+        orbit.yaw = start_orbit[0] * radians_per_turn / 360.f;
+        orbit.pitch = start_orbit[1] * radians_per_turn / 360.f;
+        if (start_orbit[2] > 0)
+            orbit.distance = start_orbit[2];
+    }
+    FreeCam cam = {0};
+    cam.zoom = FLIGHT_DEFAULT_ZOOM;
+    int wire = 0, box = 1, changed = 0;
+    int entering = 0;
+    char entry[8] = {0};
+    char status[64] = {0};
+    float *obj_verts[MESH_PAINTER_RANKS] = {0};
+    int obj_cap[MESH_PAINTER_RANKS] = {0};
+    float *lines = NULL;
+    int line_cap = 0;
+    MeshCircle *circles = NULL;
+    MeshBillboard *sprites = NULL;
+    Uint64 last = SDL_GetTicks();
+    int running = 1;
+    while (running) {
+        SDL_Event event;
+        while (!capturing && SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_QUIT)
+                running = 0;
+            if (event.type == SDL_EVENT_KEY_DOWN && entering) {
+                SDL_Keycode key = event.key.key;
+                size_t used = strlen(entry);
+                if (key == SDLK_ESCAPE) {
+                    entering = 0;
+                } else if (key == SDLK_BACKSPACE && used) {
+                    entry[used - 1] = 0;
+                } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                    entering = 0;
+                    unsigned shape = (unsigned)strtoul(entry, NULL, 16);
+                    int found = model_find(&list, shape);
+                    if (found >= 0) {
+                        list.current = found;
+                        list.place = -1;
+                        changed = 1;
+                        status[0] = 0;
+                    } else {
+                        snprintf(status, sizeof status, "NO MESH %04X", shape);
+                    }
+                } else if (used < 4 && hex_digit(event.key.scancode)) {
+                    entry[used] = hex_digit(event.key.scancode);
+                    entry[used + 1] = 0;
+                }
+                continue;
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN) {
+                SDL_Keycode key = event.key.key;
+                int shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
+                if (key == SDLK_ESCAPE)
+                    running = 0;
+                SDL_Scancode code = event.key.scancode;
+                int next = key == SDLK_PAGEDOWN || code == SDL_SCANCODE_RIGHTBRACKET;
+                int prev = key == SDLK_PAGEUP || code == SDL_SCANCODE_LEFTBRACKET;
+                if (next || prev) {
+                    int at = list.current;
+                    unsigned archive = list.ids[at] >> 8;
+                    if (!shift) {
+                        at = (at + (next ? 1 : -1) + list.count) % list.count;
+                    } else if (next) {
+                        /* The first model of the next archive. */
+                        while (at < list.count && list.ids[at] >> 8 == archive)
+                            at++;
+                        if (at >= list.count)
+                            at = 0;
+                    } else {
+                        /* The first model of the previous archive. */
+                        while (at > 0 && list.ids[at - 1] >> 8 == archive)
+                            at--;
+                        at = (at - 1 + list.count) % list.count;
+                        archive = list.ids[at] >> 8;
+                        while (at > 0 && list.ids[at - 1] >> 8 == archive)
+                            at--;
+                    }
+                    list.current = at;
+                    list.place = -1;
+                    changed = 1;
+                }
+                if (key == SDLK_HOME) {
+                    list.current = 0;
+                    list.place = -1;
+                    changed = 1;
+                }
+                if (key == SDLK_G && !event.key.repeat) {
+                    entering = 1;
+                    entry[0] = 0;
+                }
+                if (key == SDLK_P && !event.key.repeat) {
+                    list.place = list.place >= 0 || !list.place_count ? -1 : 0;
+                    changed = 2;
+                }
+                if (key == SDLK_TAB && list.place_count) {
+                    int dir = shift ? -1 : 1;
+                    list.place = list.place < 0 ? 0
+                                 : (list.place + dir + list.place_count) % list.place_count;
+                    changed = 2;
+                }
+                if (key == SDLK_F && !event.key.repeat)
+                    free_set(gl.window, &cam, !cam.on);
+                if (key == SDLK_L && !event.key.repeat)
+                    wire = !wire;
+                if (key == SDLK_K && !event.key.repeat)
+                    tint_steps = !tint_steps;
+                if (key == SDLK_H && !event.key.repeat)
+                    box = !box;
+                if (key == SDLK_R && !event.key.repeat) {
+                    orbit_reset(&orbit, &bounds);
+                    cam.ready = 0;
+                }
+                if (!cam.on) {
+                    if (key == SDLK_LEFT)
+                        orbit.yaw -= 0.1f;
+                    if (key == SDLK_RIGHT)
+                        orbit.yaw += 0.1f;
+                    if (key == SDLK_UP)
+                        orbit.pitch += 0.1f;
+                    if (key == SDLK_DOWN)
+                        orbit.pitch -= 0.1f;
+                }
+                if (key == SDLK_EQUALS || key == SDLK_PLUS || key == SDLK_KP_PLUS)
+                    orbit.distance *= 0.85f;
+                if (key == SDLK_MINUS || key == SDLK_KP_MINUS)
+                    orbit.distance /= 0.85f;
+            }
+            if (event.type == SDL_EVENT_MOUSE_WHEEL && !cam.on)
+                orbit.distance *= powf(0.88f, event.wheel.y);
+            if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                if (cam.on && cam.ready && !cam.eat_mouse) {
+                    cam.mouse_dx += event.motion.xrel;
+                    cam.mouse_dy += event.motion.yrel;
+                } else if (!cam.on && (event.motion.state & SDL_BUTTON_LMASK)) {
+                    orbit.yaw -= event.motion.xrel * 0.008f;
+                    orbit.pitch += event.motion.yrel * 0.008f;
+                }
+            }
+            if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED && cam.on) {
+                SDL_SetWindowRelativeMouseMode(gl.window, true);
+                cam.eat_mouse = 2;
+            }
+        }
+        if (cam.eat_mouse)
+            cam.eat_mouse--;
+        if (orbit.pitch > FREE_PITCH_MAX)
+            orbit.pitch = FREE_PITCH_MAX;
+        if (orbit.pitch < -FREE_PITCH_MAX)
+            orbit.pitch = -FREE_PITCH_MAX;
+        if (orbit.distance < 1.f)
+            orbit.distance = 1.f;
+        unsigned shape = list.ids[list.current];
+        const Mesh *mesh = mesh_shape(shape);
+        if (changed) {
+            if (changed == 1)
+                model_places(&list);
+            mesh_bounds(mesh, &bounds);
+            orbit_reset(&orbit, &bounds);
+            cam.ready = 0;
+            changed = 0;
+        }
+        /* The model origin in world feet when placed, else 0. */
+        float origin[3] = {0, 0, 0};
+        if (list.place >= 0)
+            island_instance(list.places[list.place], NULL, &origin[0], &origin[1], &origin[2]);
+        float target[3] = {origin[0] + bounds.cx, origin[1] + bounds.cy, origin[2] + bounds.cz};
+        int w = 1, h = 1;
+        SDL_GetWindowSizeInPixels(gl.window, &w, &h);
+        glViewport(0, 0, w, h);
+        float aspect = (float)w / (float)(h > 0 ? h : 1);
+        float view[16], fovy = flight_fovy(FLIGHT_DEFAULT_ZOOM, aspect);
+        float eye[3] = {
+            target[0] + orbit.distance * sinf(orbit.yaw) * cosf(orbit.pitch),
+            target[1] + orbit.distance * sinf(orbit.pitch),
+            target[2] + orbit.distance * cosf(orbit.yaw) * cosf(orbit.pitch),
+        };
+        look(view, 0, 0, 0, target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]);
+        if (cam.on) {
+            if (!cam.ready)
+                free_seed(&cam, view, eye[0], eye[1], eye[2], 1, 0, 0, 0, FLIGHT_DEFAULT_ZOOM);
+            Uint64 now = SDL_GetTicks();
+            float dt = (float)(now - last) / 1000.f;
+            if (!entering)
+                free_move(&cam, NULL, dt > 0.1f ? 0.1f : dt);
+            free_view(&cam, aspect, view, &fovy);
+            eye[0] = cam.x;
+            eye[1] = cam.y;
+            eye[2] = cam.z;
+        }
+        last = SDL_GetTicks();
+
+        glUseProgram(gl.program);
+        glUniform1f(gl.sat, 1.f);
+        glUniform1f(gl.bri, 1.f);
+        glUniform1f(gl.bias, 0.f);
+        glUniform1i(gl.textured, 0);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        float bg[3];
+        index_rgb(OCEAN_COLOR, bg);
+        glClearColor(bg[0], bg[1], bg[2], 1.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glDepthMask(GL_FALSE);
+        float ident[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        glUniformMatrix4fv(gl.mvp, 1, GL_FALSE, ident);
+        glUniform3f(gl.eye, 0.f, 0.f, 0.f);
+        draw_sky(view, fovy, aspect);
+        glDepthMask(GL_TRUE);
+        glEnable(GL_DEPTH_TEST);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glDepthFunc(GL_LEQUAL);
+        float proj[16], mvp[16];
+        float near = orbit.distance > 2000.f && !cam.on ? 4.f : 0.5f;
+        perspective(proj, fovy, aspect, near, 800000.f);
+        multiply(mvp, proj, view);
+        glUniformMatrix4fv(gl.mvp, 1, GL_FALSE, mvp);
+        const int model_steps = island_terrain_ranks();
+        int nlines = 0;
+        float rel[3] = {-eye[0], -eye[1], -eye[2]};
+        if (list.place >= 0) {
+            draw_island(&gl, view, eye[0], eye[1], eye[2], wire, textures, NULL, 0);
+            glUniform3f(gl.eye, 0.f, 0.f, 0.f);
+            if (box) {
+                float lo[3], hi[3];
+                for (int k = 0; k < 3; k++) {
+                    lo[k] = bounds.lo[k] + origin[k];
+                    hi[k] = bounds.hi[k] + origin[k];
+                }
+                nlines = push_box(&lines, nlines, &line_cap, lo, hi, eye);
+            }
+        } else {
+            /* A grid on the model's y = 0 plane, ten lines each way. */
+            float step = powf(10.f, floorf(log10f(bounds.radius * 0.5f)));
+            if (step < 1.f)
+                step = 1.f;
+            int half = (int)ceilf(bounds.radius * 1.5f / step);
+            if (half > 40)
+                half = 40;
+            for (int i = -half; i <= half; i++) {
+                float c = i ? 0.35f : 0.7f;
+                float a[3] = {i * step + rel[0], rel[1], -half * step + rel[2]};
+                float b[3] = {i * step + rel[0], rel[1], half * step + rel[2]};
+                nlines = push_line(&lines, nlines, &line_cap, a, b, c, c, c);
+                float d[3] = {-half * step + rel[0], rel[1], i * step + rel[2]};
+                float e[3] = {half * step + rel[0], rel[1], i * step + rel[2]};
+                nlines = push_line(&lines, nlines, &line_cap, d, e, c, c, c);
+            }
+            int obj_count[MESH_PAINTER_RANKS] = {0};
+            const uint8_t *facing = facing_tests(mesh, 0, 0, 0, rel[0], rel[1], rel[2]);
+            int begin = 0;
+            for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+                int n = mesh->rank_verts[rank];
+                if (n)
+                    append_object_vertices(&obj_verts[rank], &obj_count[rank], &obj_cap[rank],
+                                           mesh->xyzrgb + begin * 6, n,
+                                           mesh->light ? mesh->light + begin : NULL, facing,
+                                           0, 0, 0, rel[0], rel[1], rel[2]);
+                begin += n;
+            }
+            for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
+                draw_layered(obj_verts[rank], obj_count[rank], model_steps + rank, wire,
+                             0.f, 0.f, 0.f);
+            int model_lines = 0;
+            static float *model_line_buf;
+            static int model_line_cap;
+            append_object_vertices(&model_line_buf, &model_lines, &model_line_cap,
+                                   mesh->line_xyzrgb, mesh->line_verts, NULL, NULL,
+                                   0, 0, 0, rel[0], rel[1], rel[2]);
+            if (model_lines) {
+                glUniform1f(gl.bias, (float)(model_steps + 1) * DEPTH_STEP);
+                bind_colored(model_line_buf);
+                glDrawArrays(GL_LINES, 0, model_lines);
+                glUniform1f(gl.bias, 0.f);
+            }
+            free(circles);
+            free(sprites);
+            circles = malloc((size_t)(mesh->circle_count + 1) * sizeof *circles);
+            sprites = malloc((size_t)(mesh->billboard_count + 1) * sizeof *sprites);
+            if (circles && sprites) {
+                for (int i = 0; i < mesh->circle_count; i++) {
+                    circles[i] = mesh->circles[i];
+                    circles[i].x += rel[0];
+                    circles[i].y += rel[1];
+                    circles[i].z += rel[2];
+                }
+                for (int i = 0; i < mesh->billboard_count; i++) {
+                    sprites[i] = mesh->billboards[i];
+                    sprites[i].x += rel[0];
+                    sprites[i].y += rel[1];
+                    sprites[i].z += rel[2];
+                }
+                if (!wire)
+                    painter_offset(model_steps);
+                draw_circles(circles, mesh->circle_count, view, wire);
+                glUniform1i(gl.textured, wire ? 0 : 1);
+                draw_billboards(sprites, mesh->billboard_count, view, textures, wire);
+                glUniform1i(gl.textured, 0);
+            }
+        }
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        if (nlines) {
+            bind_colored(lines);
+            glDrawArrays(GL_LINES, 0, nlines);
+        }
+        glDisable(GL_DEPTH_TEST);
+
+        char name[64];
+        mesh_shape_name(shape, name, sizeof name);
+        char text[4][160];
+        snprintf(text[0], sizeof text[0], "SHAPE %04X  %s %u  %d/%d  %s", shape,
+                 mesh_archive_file(shape), shape & 0xff, list.current + 1, list.count, name);
+        snprintf(text[1], sizeof text[1],
+                 "VERTS %d  RANKS %d %d %d %d  LINES %d  CIRCLES %d  SPRITES %d  FACING %d",
+                 mesh->verts, mesh->rank_verts[0], mesh->rank_verts[1], mesh->rank_verts[2],
+                 mesh->rank_verts[3], mesh->line_verts, mesh->circle_count,
+                 mesh->billboard_count, mesh->facing_count);
+        if (list.place >= 0)
+            snprintf(text[2], sizeof text[2], "PLACE %d/%d  #%d  X %.0f Y %.0f Z %.0f",
+                     list.place + 1, list.place_count, list.places[list.place],
+                     origin[0], origin[1], origin[2]);
+        else
+            snprintf(text[2], sizeof text[2], "ALONE  SIZE %.0f  PLACES %d",
+                     2.f * bounds.radius, list.place_count);
+        snprintf(text[3], sizeof text[3], "%s%s%s%s%s%s", cam.on ? "FREE  " : "",
+                 wire ? "WIRE  " : "", tint_steps ? "STEPS  " : "",
+                 entering ? "GOTO " : "", entering ? entry : "", status);
+        if (capturing) {
+            glFinish();
+            int failed = save_bmp(shot_path, w, h);
+            if (!failed)
+                fprintf(stderr, "%s\n%s\n%s -> %s\n", text[0], text[1], text[2], shot_path);
+            gl_close(&gl);
+            free(list.ids);
+            free(list.places);
+            return failed ? 1 : 0;
+        }
+        float hud_m[16];
+        ortho(hud_m, (float)w, (float)h);
+        glUniformMatrix4fv(gl.mvp, 1, GL_FALSE, hud_m);
+        enum { HUD_CAP = 60000 };
+        static float hud[HUD_CAP * 6];
+        int nhud = 0;
+        for (int row = 0; row < 4; row++)
+            nhud = push_text(hud, nhud, HUD_CAP, 12, (float)h - 26.f - 20.f * row, text[row]);
+        if (nhud) {
+            bind_colored(hud);
+            glDrawArrays(GL_TRIANGLES, 0, nhud);
+        }
+        SDL_GL_SwapWindow(gl.window);
+    }
+    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
+        free(obj_verts[rank]);
+    free(lines);
+    free(circles);
+    free(sprites);
+    free(list.ids);
+    free(list.places);
+    glDeleteTextures(256, textures);
+    gl_close(&gl);
     return 0;
 }
 
@@ -3365,6 +4062,8 @@ static void print_help(void)
     puts("Play a Stunt Island .FLM or .TKE with SDL3 and OpenGL ES 2.\n"
          "\n"
          "Usage: stunt-film [OPTIONS] FILM [GAME]\n"
+         "       stunt-film --model ID [MODEL OPTIONS] [GAME]\n"
+         "       stunt-film --list-models [GAME]\n"
          "\n"
          "  FILM          A .FLM film or a .TKE take.\n"
          "  GAME          Game directory, or the GOG setup_stunt_island_*.exe\n"
@@ -3384,6 +4083,16 @@ static void print_help(void)
          "                   With no display, this uses SDL's offscreen driver\n"
          "                   and Mesa llvmpipe, then Xvfb if that has no context.\n"
          "  --game GAME      Same as the GAME argument.\n"
+         "  --list-models    Print every shape: id, archive, model index,\n"
+         "                   vertices, lines, circles, sprites, size, number\n"
+         "                   of island placements, and name. Then exit.\n"
+         "  --model ID       Open the model viewer at the hex shape ID, such\n"
+         "                   as 064a. 0 starts at the first shape.\n"
+         "  --place N        Show the model at its Nth island placement.\n"
+         "  --orbit Y,P,D    Orbit yaw and pitch in degrees, and distance.\n"
+         "  --steps          Tint each painter step in its own hue.\n"
+         "  --shot FILE      Draw the viewer into a 640x480 BMP, print the\n"
+         "                   HUD lines on stderr, and exit.\n"
          "  --               Treat all remaining arguments as paths.\n"
          "\n"
          "Space, or A, pauses. Left and Right seek two seconds. Comma and\n"
@@ -3407,7 +4116,17 @@ static void print_help(void)
          "Right pick a choice, and Enter, Space, A, or a click steps it.\n"
          "Escape, M, B, Start, or OK closes the menu. Aspect ratio Full\n"
          "fills the window. 4:3 keeps the game's screen shape with black\n"
-         "bars. Wireframe matches L.");
+         "bars. Wireframe matches L.\n"
+         "\n"
+         "In the model viewer, PageDown and PageUp, or ] and [, step through\n"
+         "the shapes. With Shift they go to the next or previous archive.\n"
+         "Home goes to the first shape. G, hex digits, and Enter jump to a\n"
+         "shape. P switches between the model alone on a grid and the model\n"
+         "in place on the island. Tab and Shift+Tab pick a placement. The\n"
+         "arrows, a left drag, and the wheel orbit and zoom. + and - zoom.\n"
+         "F toggles the free camera. L toggles a wireframe, K tints the\n"
+         "painter steps, H toggles the bounding box, and R resets the view.\n"
+         "Escape quits.");
 }
 
 static void use_software_mesa(void)
@@ -3450,6 +4169,13 @@ int main(int argc, char **argv)
     const char *path = NULL;
     const char *game = NULL;
     int dump = 0;
+    int models = 0;
+    int list = 0;
+    unsigned model_shape = 0;
+    long model_place = -1;
+    const char *shot = NULL;
+    float orbit[3];
+    int has_orbit = 0;
     int capture_n = 0;
     int capture_frame[MAX_CAPTURES];
     const char *capture_path[MAX_CAPTURES];
@@ -3463,6 +4189,45 @@ int main(int argc, char **argv)
             return 0;
         } else if (options && strcmp(argument, "--dump") == 0) {
             dump = 1;
+        } else if (options && strcmp(argument, "--list-models") == 0) {
+            list = 1;
+        } else if (options && strcmp(argument, "--model") == 0) {
+            char *end = NULL;
+            unsigned long shape = i + 1 < argc ? strtoul(argv[i + 1], &end, 16) : 0;
+            if (i + 1 >= argc || !argv[i + 1][0] || !end || *end || shape > 0xffff) {
+                fprintf(stderr, "stunt-film: --model needs a hex shape id such as 064a, "
+                                "or 0. See --help.\n");
+                return 2;
+            }
+            i++;
+            models = 1;
+            model_shape = (unsigned)shape;
+        } else if (options && strcmp(argument, "--place") == 0) {
+            char *end = NULL;
+            model_place = i + 1 < argc ? strtol(argv[i + 1], &end, 10) : -1;
+            if (i + 1 >= argc || !argv[i + 1][0] || !end || *end || model_place < 1) {
+                fprintf(stderr, "stunt-film: --place needs a placement number from 1. "
+                                "See --help.\n");
+                return 2;
+            }
+            i++;
+            model_place--;
+        } else if (options && strcmp(argument, "--steps") == 0) {
+            tint_steps = 1;
+        } else if (options && strcmp(argument, "--orbit") == 0) {
+            if (i + 1 >= argc ||
+                sscanf(argv[i + 1], "%f,%f,%f", &orbit[0], &orbit[1], &orbit[2]) != 3) {
+                fprintf(stderr, "stunt-film: --orbit needs YAW,PITCH,DISTANCE. See --help.\n");
+                return 2;
+            }
+            i++;
+            has_orbit = 1;
+        } else if (options && strcmp(argument, "--shot") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "stunt-film: --shot needs a BMP path. See --help.\n");
+                return 2;
+            }
+            shot = argv[++i];
         } else if (options && strcmp(argument, "--frame") == 0) {
             if (i + 2 >= argc) {
                 fprintf(stderr, "stunt-film: --frame needs a frame number and a BMP path. See --help.\n");
@@ -3516,6 +4281,50 @@ int main(int argc, char **argv)
     if (dump && capture_n) {
         fprintf(stderr, "stunt-film: --dump and --frame cannot be combined. See --help.\n");
         return 2;
+    }
+    if ((model_place >= 0 || shot || has_orbit) && !models) {
+        fprintf(stderr, "stunt-film: --place, --orbit, and --shot need --model. "
+                        "See --help.\n");
+        return 2;
+    }
+    if (models || list) {
+        if (dump || capture_n) {
+            fprintf(stderr, "stunt-film: --model and --list-models take no film options. "
+                            "See --help.\n");
+            return 2;
+        }
+        if (path && game) {
+            fprintf(stderr, "stunt-film: --model takes only GAME. See --help.\n");
+            return 2;
+        }
+        if (!game)
+            game = path;
+        if (!game) {
+            fprintf(stderr, "stunt-film: --model and --list-models need GAME. See --help.\n");
+            return 2;
+        }
+        char *res_dir = NULL;
+        if (resolve_game(game, &res_dir))
+            return 1;
+        load_world(res_dir);
+        free(res_dir);
+        if (list)
+            return list_models();
+        int fallback = 0;
+        if (shot && !getenv("STUNT_FILM_UNDER_XVFB")) {
+            const char *display = getenv("DISPLAY");
+            const char *driver = getenv("SDL_VIDEO_DRIVER");
+            if ((!display || !display[0]) && (!driver || !driver[0])) {
+                use_software_mesa();
+                setenv("SDL_VIDEO_DRIVER", "offscreen", 1);
+                fallback = 1;
+            }
+        }
+        int status = view_models(model_shape, (int)model_place, shot,
+                                 has_orbit ? orbit : NULL);
+        if (status == 3 && fallback)
+            return relaunch_xvfb(argc, argv);
+        return status;
     }
     if (!path) {
         fprintf(stderr, "stunt-film: expected a .FLM or .TKE. See --help.\n");

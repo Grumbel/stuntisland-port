@@ -641,6 +641,27 @@ const float *island_terrain(float eye_x, float eye_y, float eye_z, int rank, int
     return visible;
 }
 
+int island_instance_count(void)
+{
+    return instance_count;
+}
+
+int island_instance(int index, unsigned *shape, float *x, float *y, float *z)
+{
+    if (index < 0 || index >= instance_count)
+        return 0;
+    const Instance *item = &instances[index];
+    if (shape)
+        *shape = item->shape;
+    if (x)
+        *x = item->x;
+    if (y)
+        *y = item->y;
+    if (z)
+        *z = item->z;
+    return 1;
+}
+
 int island_terrain_ranks(void)
 {
     int ranks = 1;

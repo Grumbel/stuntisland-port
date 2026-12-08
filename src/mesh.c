@@ -20,7 +20,7 @@
 #define SEEN_MAX 80000
 /* The island hangs several hundred scenery models, and a film adds its
  * own shapes. The cache used to stop at 128 and then return nothing. */
-#define MESH_CACHE 2048
+#define MESH_CACHE 4096
 
 typedef struct {
     unsigned id;
@@ -1840,6 +1840,73 @@ const Mesh *mesh_shape_at(unsigned shape, MeshRuntime runtime)
         slot->animated_valid = 1;
     }
     return mesh_has_geometry(&slot->animated) ? &slot->animated : NULL;
+}
+
+int mesh_shape_ids(unsigned *ids, int cap)
+{
+    int n = 0;
+    for (int a = 0; a < archive_count; a++)
+        for (int index = 2; index <= archives[a].count + 1; index++) {
+            if (n < cap)
+                ids[n] = (archives[a].id << 8) | (unsigned)index;
+            n++;
+        }
+    return n;
+}
+
+const char *mesh_archive_file(unsigned shape)
+{
+    for (int a = 0; a < archive_count; a++)
+        if (archives[a].id == shape >> 8)
+            return archive_name(shape >> 8);
+    return NULL;
+}
+
+/* The library archives store a title, then one name per member. The
+ * scenery archives store other data there, so the count disagrees. */
+int mesh_shape_name(unsigned shape, char *out, size_t size)
+{
+    if (!out || !size)
+        return 0;
+    out[0] = 0;
+    unsigned index = shape & 0xff;
+    for (int a = 0; a < archive_count; a++) {
+        const Archive *arc = &archives[a];
+        if (arc->id != shape >> 8 || index < 2 || index > (unsigned)arc->count + 1)
+            continue;
+        const uint8_t *p = arc->data + arc->first_index_offset;
+        const uint8_t *end = arc->data + arc->offs[0];
+        if (arc->offs[0] < arc->first_index_offset || arc->offs[0] > arc->size)
+            return 0;
+        int names = 0;
+        const uint8_t *want = NULL;
+        size_t want_len = 0;
+        for (const uint8_t *q = p; q < end;) {
+            const uint8_t *z = memchr(q, 0, (size_t)(end - q));
+            size_t len = z ? (size_t)(z - q) : (size_t)(end - q);
+            if (!len && z && z + 1 == end)
+                break;
+            for (size_t i = 0; i < len; i++)
+                if (q[i] < 32 || q[i] > 126)
+                    return 0;
+            if (!len)
+                return 0;
+            if (names == (int)index - 1) {
+                want = q;
+                want_len = len;
+            }
+            names++;
+            q += len + 1;
+        }
+        if (names != arc->count + 1 || !want)
+            return 0;
+        if (want_len >= size)
+            want_len = size - 1;
+        memcpy(out, want, want_len);
+        out[want_len] = 0;
+        return 1;
+    }
+    return 0;
 }
 
 int mesh_color(int index, float rgb[3])

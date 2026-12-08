@@ -3,6 +3,7 @@
 #ifndef STUNT_MESH_H
 #define STUNT_MESH_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Shape meshes from the game's RES archives. A shape id is the archive
@@ -15,10 +16,10 @@ typedef struct {
     uint16_t sprite;
 } MeshBillboard;
 
-/* Opcode 28, and an opcode 30 whose axis length is zero. The center
- * is in the same Y-up feet as a mesh vertex. radius is that length.
- * The draw rebuilds the circle in the view plane, so a tree crown
- * stays round. An opcode 30 with an axis is a mesh polygon instead. */
+/* Opcode 28. The center is in the same Y-up feet as a mesh vertex.
+ * radius is that length. The draw rebuilds the circle in the view
+ * plane, so a tree crown stays round. Opcode 30 is a mesh polygon
+ * instead, and nothing when its axis is zero, as in the game. */
 typedef struct {
     float x, y, z, radius;
     float r, g, b;
@@ -118,6 +119,15 @@ int mesh_bitmap(uint16_t sprite, MeshBitmap *bitmap);
 /* Palette index from SPRITES.RES. Returns 0 when that table is absent
  * or the index is outside it, and leaves rgb unchanged. */
 int mesh_color(int index, float rgb[3]);
+
+/* Every model id in the loaded archives, by archive and then index.
+ * Returns the total, which may exceed cap; only cap ids are stored. */
+int mesh_shape_ids(unsigned *ids, int cap);
+/* The archive file a shape comes from, or NULL. */
+const char *mesh_archive_file(unsigned shape);
+/* The library archives' member name, such as "Warehouse #1". Returns
+ * 0 and stores an empty string when the archive has no name table. */
+int mesh_shape_name(unsigned shape, char *out, size_t size);
 
 /* World-down Y added to a scenery model's origin. The model header
  * stores the word at file offset 4 and the shift at file byte 6.
