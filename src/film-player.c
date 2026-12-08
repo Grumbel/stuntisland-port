@@ -1876,15 +1876,21 @@ static GLuint billboard_texture(GLuint textures[256], unsigned sprite)
     return *texture;
 }
 
+/* Strip corners are (0,0), (0,1), (1,0), (1,1). The border walks the
+ * silhouette, which is not the strip order. */
 static void draw_billboards(const MeshBillboard *sprites, int count,
-                            const float view[16], GLuint textures[256])
+                            const float view[16], GLuint textures[256], int wire)
 {
     static const float uv[4][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
+    static const int border[4][2] = {{0, 2}, {2, 3}, {3, 1}, {1, 0}};
     for (int i = 0; i < count; i++) {
         const MeshBillboard *sprite = &sprites[i];
-        GLuint texture = billboard_texture(textures, sprite->sprite);
-        if (!texture)
-            continue;
+        GLuint texture = 0;
+        if (!wire) {
+            texture = billboard_texture(textures, sprite->sprite);
+            if (!texture)
+                continue;
+        }
         float center[3] = {sprite->x, sprite->y, sprite->z};
         float quad[4][5];
         for (int corner = 0; corner < 4; corner++) {
@@ -1895,6 +1901,23 @@ static void draw_billboards(const MeshBillboard *sprites, int count,
                                      up * view[axis * 4 + 1];
             quad[corner][3] = uv[corner][0];
             quad[corner][4] = uv[corner][1];
+        }
+        if (wire) {
+            float edge[8][6];
+            for (int e = 0; e < 4; e++) {
+                for (int end = 0; end < 2; end++) {
+                    float *v = edge[e * 2 + end];
+                    const float *c = quad[border[e][end]];
+                    v[0] = c[0];
+                    v[1] = c[1];
+                    v[2] = c[2];
+                    v[3] = v[4] = v[5] = 1.f;
+                }
+            }
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof edge[0], edge[0]);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof edge[0], edge[0] + 3);
+            glDrawArrays(GL_LINES, 0, 8);
+            continue;
         }
         glBindTexture(GL_TEXTURE_2D, texture);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof quad[0], quad[0]);
@@ -1911,6 +1934,46 @@ static void bind_colored(const float *xyzrgb)
 {
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), xyzrgb);
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), xyzrgb + 3);
+}
+
+/* GLES 2 has no polygon mode. Each triangle becomes its three edges.
+ * The buffer is reused after the draw copies it. */
+static void draw_colored(const float *xyzrgb, int count, int wire)
+{
+    if (count <= 0 || !xyzrgb)
+        return;
+    if (!wire) {
+        bind_colored(xyzrgb);
+        glDrawArrays(GL_TRIANGLES, 0, count);
+        return;
+    }
+    static float *edges;
+    static int cap;
+    int tris = count / 3;
+    int need = tris * 6;
+    if (need > cap) {
+        int next = cap ? cap : 4096;
+        while (need > next)
+            next *= 2;
+        float *grown = realloc(edges, (size_t)next * 6 * sizeof(float));
+        if (!grown)
+            return;
+        edges = grown;
+        cap = next;
+    }
+    int out = 0;
+    for (int t = 0; t < tris; t++) {
+        const float *tri = xyzrgb + t * 18;
+        for (int e = 0; e < 3; e++) {
+            const float *a = tri + e * 6;
+            const float *b = tri + ((e + 1) % 3) * 6;
+            memcpy(edges + out * 6, a, 6 * sizeof(float));
+            memcpy(edges + (out + 1) * 6, b, 6 * sizeof(float));
+            out += 2;
+        }
+    }
+    bind_colored(edges);
+    glDrawArrays(GL_LINES, 0, out);
 }
 
 /* Negative polygon offset pulls toward the camera. Terrain stays at
@@ -2042,6 +2105,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     int pad_step = 0;
     double pad_step_until = 0;
     int film_cam = 1;
+    int wire = 0;
     int capture_i = 0;
     FreeCam cam = {0};
     cam.zoom = FLIGHT_DEFAULT_ZOOM;
@@ -2077,6 +2141,10 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                     free_set(window, &cam, !cam.on);
                 if (event.key.key == SDLK_C)
                     film_cam = !film_cam;
+                /* W flies the free camera, so the toggle waits until that
+                 * camera is off. Repeat would flip it on every key repeat. */
+                if (event.key.key == SDLK_W && !event.key.repeat && !cam.on)
+                    wire = !wire;
                 if (event.key.key == SDLK_TAB) {
                     for (int n = 1; n <= MAX_SLOTS; n++) {
                         int i = (chase + n) % MAX_SLOTS;
@@ -2341,6 +2409,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         glDepthFunc(GL_LEQUAL);
         glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, mvp);
         glUniform3f(eye_loc, 0.f, 0.f, 0.f);
+        if (wire)
+            glDisable(GL_POLYGON_OFFSET_FILL);
         if (hero.has_pos || cam.on) {
             /* Terrain first, then scenery, so a model wins a tie with
              * the ground. 7986 draws a patch only on the front of its
@@ -2352,33 +2422,34 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             int ground_n = 0;
             const float *ground = island_terrain(eye_wx, eye_wy, eye_wz, &ground_n);
             if (ground && ground_n > 0) {
-                painter_offset(0, 0);
-                bind_colored(ground);
-                glDrawArrays(GL_TRIANGLES, 0, ground_n);
+                if (!wire)
+                    painter_offset(0, 0);
+                draw_colored(ground, ground_n, wire);
             }
             for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
                 int scenery_n = 0;
                 const float *scenery = island_scenery(rank, &scenery_n);
                 if (!scenery || scenery_n <= 0)
                     continue;
-                painter_offset(1, rank);
-                bind_colored(scenery);
-                glDrawArrays(GL_TRIANGLES, 0, scenery_n);
+                if (!wire)
+                    painter_offset(1, rank);
+                draw_colored(scenery, scenery_n, wire);
             }
             int sprite_count;
             const MeshBillboard *sprites = island_billboards(&sprite_count);
-            painter_offset(1, 0);
-            glUniform1i(textured_loc, 1);
-            draw_billboards(sprites, sprite_count, view, textures);
+            if (!wire)
+                painter_offset(1, 0);
+            glUniform1i(textured_loc, wire ? 0 : 1);
+            draw_billboards(sprites, sprite_count, view, textures, wire);
             glUniform1i(textured_loc, 0);
             glUniform3f(eye_loc, 0.f, 0.f, 0.f);
         }
         for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
             if (!obj_count[rank])
                 continue;
-            painter_offset(1, rank);
-            bind_colored(obj_verts[rank]);
-            glDrawArrays(GL_TRIANGLES, 0, obj_count[rank]);
+            if (!wire)
+                painter_offset(1, rank);
+            draw_colored(obj_verts[rank], obj_count[rank], wire);
         }
         if (nlines) {
             glUniform1f(bias_loc, LINE_DEPTH_BIAS);
@@ -2387,9 +2458,10 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             glUniform1f(bias_loc, 0.f);
         }
 
-        painter_offset(1, 0);
-        glUniform1i(textured_loc, 1);
-        draw_billboards(billboards, billboard_count, view, textures);
+        if (!wire)
+            painter_offset(1, 0);
+        glUniform1i(textured_loc, wire ? 0 : 1);
+        draw_billboards(billboards, billboard_count, view, textures, wire);
         glUniform1i(textured_loc, 0);
         glDisable(GL_POLYGON_OFFSET_FILL);
         glDisable(GL_DEPTH_TEST);
@@ -2467,6 +2539,10 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         else
             snprintf(label, sizeof label, "FRAME %d / %d  CHASE %d",
                      frame, film->frames, chase);
+        if (wire) {
+            size_t used = strlen(label);
+            snprintf(label + used, sizeof label - used, "  WIRE");
+        }
         nhud = push_text(hud, nhud, 4096, 12, 26, label);
         if (nhud) {
             glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), hud);
@@ -2514,9 +2590,12 @@ static void print_help(void)
          "Space, or A, pauses. Left and Right seek two seconds. Comma and\n"
          "period, or LB and RB, step one frame and pause. C toggles the\n"
          "film camera. Tab follows the next object. Click the timeline\n"
-         "to seek.\n"
+         "to seek. W toggles a wireframe of the terrain, scenery, and\n"
+         "models. The sky, titles, and the HUD stay filled.\n"
          "F, or the gamepad Back button, toggles a free camera. The mouse\n"
          "and the right stick look around. WASD and the left stick move.\n"
+         "While that camera is on, W moves forward and does not toggle\n"
+         "the wireframe.\n"
          "Shift, or X, moves faster. The d-pad seeks the same two seconds as\n"
          "Left and Right, including while that camera is on. A click on\n"
          "the timeline does not seek while it is on.");
