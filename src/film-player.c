@@ -2016,8 +2016,9 @@ static void draw_circles(const MeshCircle *circles, int count, const float view[
 }
 
 /* One 24-bit window step, as a subtraction from NDC z. Lines are not
- * filled, so polygon offset does not move them. */
-#define LINE_DEPTH_BIAS (2.f / 8388608.f)
+ * filled, so polygon offset does not move them. They take one step
+ * more than the models they belong to. */
+#define DEPTH_STEP (1.f / 8388608.f)
 
 static void bind_colored(const float *xyzrgb)
 {
@@ -2065,21 +2066,22 @@ static void draw_colored(const float *xyzrgb, int count, int wire)
     glDrawArrays(GL_LINES, 0, out);
 }
 
-/* Negative polygon offset pulls toward the camera. Terrain stays at
- * zero. A model is one step closer, and a polygon that lies on an
- * earlier one takes another step. The factor follows that rank, so a
+/* Negative polygon offset pulls toward the camera. One scale of steps
+ * covers the terrain and the models. Base terrain stays at zero, and a
+ * patch or polygon that lies on an earlier one takes one more step.
+ * Models start one step past the highest terrain rank, since the game
+ * paints them after the ground. The factor follows the steps, so a
  * grazing decal still wins, and it stays small enough that a wing does
- * not step through a pylon. Models share the step. The aircraft is
+ * not step through a pylon. Models share the steps. The aircraft is
  * drawn after the island, so an equal depth still prefers it. */
-static void painter_offset(int model, int rank)
+static void painter_offset(int steps)
 {
-    int steps = (model ? 1 : 0) + rank;
     if (steps <= 0) {
         glDisable(GL_POLYGON_OFFSET_FILL);
         return;
     }
     glEnable(GL_POLYGON_OFFSET_FILL);
-    glPolygonOffset(-(float)(1 + rank), -(float)steps);
+    glPolygonOffset(-(float)steps, -(float)steps);
 }
 
 /* A wing is two polygons on one plane, with opposite windings. The
@@ -2087,7 +2089,7 @@ static void painter_offset(int model, int rank)
  * other sits two depth units farther, so it does not show through.
  * Winding, not a cull mode: both orders occur on the Pitts. ex, ey,
  * ez are the eye subtracted in the vertex shader. */
-static void draw_layered(const float *xyzrgb, int count, int model, int rank,
+static void draw_layered(const float *xyzrgb, int count, int steps,
                          int wire, float ex, float ey, float ez)
 {
     if (count <= 0 || !xyzrgb)
@@ -2127,20 +2129,14 @@ static void draw_layered(const float *xyzrgb, int count, int model, int rank,
         memcpy(dst, tri, 18 * sizeof(float));
         n[away] += 3;
     }
-    int steps = (model ? 1 : 0) + rank;
     if (n[1]) {
         glEnable(GL_POLYGON_OFFSET_FILL);
-        glPolygonOffset(-(float)rank, -(float)steps + 2.f);
+        glPolygonOffset(steps > 0 ? -(float)(steps - 1) : 0.f, -(float)steps + 2.f);
         bind_colored(facing[1]);
         glDrawArrays(GL_TRIANGLES, 0, n[1]);
     }
     if (n[0]) {
-        if (steps <= 0)
-            glDisable(GL_POLYGON_OFFSET_FILL);
-        else {
-            glEnable(GL_POLYGON_OFFSET_FILL);
-            glPolygonOffset(-(float)(1 + rank), -(float)steps);
-        }
+        painter_offset(steps);
         bind_colored(facing[0]);
         glDrawArrays(GL_TRIANGLES, 0, n[0]);
     }
@@ -2712,6 +2708,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
          * does the same for a near tie, which is where the runway and
          * a coplanar marking flicker. */
         glDepthFunc(GL_LEQUAL);
+        const int model_steps = island_terrain_ranks();
         glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, mvp);
         glUniform3f(eye_loc, 0.f, 0.f, 0.f);
         if (wire)
@@ -2725,26 +2722,36 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             float eye_wz = cam.on ? cam.z : hero.z;
             island_select(eye_wx, eye_wy, eye_wz);
             glUniform3f(eye_loc, eye_wx, eye_wy, eye_wz);
-            int ground_n = 0;
-            const float *ground = island_terrain(eye_wx, eye_wy, eye_wz, &ground_n);
-            if (ground && ground_n > 0)
-                draw_layered(ground, ground_n, 0, 0, wire, eye_wx, eye_wy, eye_wz);
+            for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+                int ground_n = 0;
+                const float *ground = island_terrain(eye_wx, eye_wy, eye_wz, rank,
+                                                     &ground_n);
+                if (ground && ground_n > 0)
+                    draw_layered(ground, ground_n, rank, wire, eye_wx, eye_wy, eye_wz);
+            }
+            /* The game paints the shadows after the ground and before
+             * everything else. A shadow lies flat at the ground height
+             * under the object, which can be below a sloped patch, so it
+             * skips the depth test, and the scenery and models still
+             * cover it. */
             if (!wire && shadow_count > 0) {
-                glEnable(GL_POLYGON_OFFSET_FILL);
-                glPolygonOffset(0.f, -1.f);
+                glDisable(GL_POLYGON_OFFSET_FILL);
+                glDisable(GL_DEPTH_TEST);
                 draw_colored(shadow_verts, shadow_count, 0);
+                glEnable(GL_DEPTH_TEST);
             }
             for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
                 int scenery_n = 0;
                 const float *scenery = island_scenery(rank, &scenery_n);
                 if (!scenery || scenery_n <= 0)
                     continue;
-                draw_layered(scenery, scenery_n, 1, rank, wire, eye_wx, eye_wy, eye_wz);
+                draw_layered(scenery, scenery_n, model_steps + rank, wire,
+                             eye_wx, eye_wy, eye_wz);
             }
             int sprite_count;
             const MeshBillboard *sprites = island_billboards(&sprite_count);
             if (!wire)
-                painter_offset(1, 0);
+                painter_offset(model_steps);
             glUniform1i(textured_loc, wire ? 0 : 1);
             draw_billboards(sprites, sprite_count, view, textures, wire);
             glUniform1i(textured_loc, 0);
@@ -2756,17 +2763,18 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
             if (!obj_count[rank])
                 continue;
-            draw_layered(obj_verts[rank], obj_count[rank], 1, rank, wire, 0.f, 0.f, 0.f);
+            draw_layered(obj_verts[rank], obj_count[rank], model_steps + rank, wire,
+                         0.f, 0.f, 0.f);
         }
         if (nlines) {
-            glUniform1f(bias_loc, LINE_DEPTH_BIAS);
+            glUniform1f(bias_loc, (float)(model_steps + 1) * DEPTH_STEP);
             bind_colored(lines);
             glDrawArrays(GL_LINES, 0, nlines);
             glUniform1f(bias_loc, 0.f);
         }
 
         if (!wire)
-            painter_offset(1, 0);
+            painter_offset(model_steps);
         draw_circles(circles, circle_count, view, wire);
         glUniform1i(textured_loc, wire ? 0 : 1);
         draw_billboards(billboards, billboard_count, view, textures, wire);

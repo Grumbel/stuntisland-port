@@ -24,10 +24,14 @@ const float *island_scenery(int rank, int *count);
 const MeshBillboard *island_billboards(int *count);
 const MeshCircle *island_circles(int *count);
 
-/* Terrain on the camera's side of each patch plane. eye is absolute
- * Y-up feet, the same space as a film pose. The pointer is valid
- * until the next call. */
-const float *island_terrain(float eye_x, float eye_y, float eye_z, int *count);
+/* Terrain of one painter rank on the camera's side of each patch
+ * plane. A patch of a later rank lies on an earlier one. eye is
+ * absolute Y-up feet, the same space as a film pose. The pointer is
+ * valid until the next call. */
+const float *island_terrain(float eye_x, float eye_y, float eye_z, int rank, int *count);
+
+/* One more than the highest terrain rank, and at least 1. */
+int island_terrain_ranks(void);
 
 /* Highest terrain triangle at (x, z) that is not above y. Returns 0
  * when no triangle covers that column. */

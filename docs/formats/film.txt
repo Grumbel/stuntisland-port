@@ -213,6 +213,13 @@ pointers into the renderer's data segment. The int16 at each record's
 +4, +6, and +8, and the tree's translation words, are 10-foot units,
 the high half of a world coordinate. A patch is drawn only when the
 camera is on the front of its plane (`normal · eye_high − d < 0`).
+The game paints the patches in tree order without a depth buffer,
+so a road or an airfield on the plane of an earlier patch covers
+it. The player gives such a patch a higher painter rank, which
+draws it a depth step closer, and the models start past the highest
+terrain rank. Object shadows lie flat at the ground height under
+the object. They are painted after the ground with no depth test,
+since that height can lie under a sloped patch.
 The picture is graded with channels 14 and 15 before the title.
 Between packets the grade walks from the previous snapshot to the
 next. The intro countdown and the copyright card are therefore

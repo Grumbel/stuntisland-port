@@ -50,11 +50,15 @@ typedef struct {
     uint32_t d;
     int begin;
     int count;
+    int rank;
 } Patch;
 
 static Patch *patches;
 static int patch_count;
 static int patch_cap;
+/* The game paints the patches in tree order, so an airfield or a
+ * field drawn on the plane of an earlier patch covers it. */
+static MeshPainter terrain_painter;
 
 static int ensure_buf(float **buf, int *count, int *cap, int extra)
 {
@@ -130,6 +134,7 @@ static void emit_terrain(Walk *w, unsigned off)
     if (off + 0x12 + (unsigned)count * 2 > w->size)
         return;
     float xyz[12][3];
+    int raw[12 * 3];
     for (int i = 0; i < count; i++) {
         /* 3ce3 loads the pointer from SS, then reads the record with
          * DS = the renderer segment. Offset 0 is the first vertex. */
@@ -140,6 +145,9 @@ static void emit_terrain(Walk *w, unsigned off)
         int vx = s16_at(w->image + at + 4);
         int vy = s16_at(w->image + at + 6);
         int vz = s16_at(w->image + at + 8);
+        raw[i * 3] = vx;
+        raw[i * 3 + 1] = vy;
+        raw[i * 3 + 2] = vz;
         xyz[i][0] = (float)vx * 10.f + 100000.f;
         xyz[i][1] = (float)-vy * 10.f;
         xyz[i][2] = (float)vz * 10.f + 100000.f;
@@ -173,6 +181,7 @@ static void emit_terrain(Walk *w, unsigned off)
                ((uint32_t)u16_at(w->base + off + 0x0c) << 16);
     patch->begin = begin;
     patch->count = terrain_count - begin;
+    patch->rank = mesh_painter_rank(&terrain_painter, raw, count);
 }
 
 static MeshBillboard *scenery_billboards;
@@ -402,6 +411,7 @@ int island_load_exe(const char *exe_path)
         .seen = seen,
     };
     walk(&walk_state, 0);
+    mesh_painter_clear(&terrain_painter);
     free(seen);
     free(image);
     return (instance_count || terrain_count) ? 0 : 1;
@@ -566,7 +576,7 @@ static int high_alt(float feet)
     return floor_int(-(double)feet / 10.0);
 }
 
-const float *island_terrain(float eye_x, float eye_y, float eye_z, int *count)
+const float *island_terrain(float eye_x, float eye_y, float eye_z, int rank, int *count)
 {
     int ex = high_horiz(eye_x);
     int ey = high_alt(eye_y);
@@ -574,6 +584,8 @@ const float *island_terrain(float eye_x, float eye_y, float eye_z, int *count)
     int n = 0;
     for (int i = 0; i < patch_count; i++) {
         Patch *p = &patches[i];
+        if (p->rank != rank)
+            continue;
         uint32_t acc = (uint32_t)(int32_t)(p->nx * (int16_t)ex);
         acc += (uint32_t)(int32_t)(p->ny * (int16_t)ey);
         acc += (uint32_t)(int32_t)(p->nz * (int16_t)ez);
@@ -589,6 +601,15 @@ const float *island_terrain(float eye_x, float eye_y, float eye_z, int *count)
     if (count)
         *count = n;
     return visible;
+}
+
+int island_terrain_ranks(void)
+{
+    int ranks = 1;
+    for (int i = 0; i < patch_count; i++)
+        if (patches[i].rank + 1 > ranks)
+            ranks = patches[i].rank + 1;
+    return ranks;
 }
 
 int island_ground(float x, float y, float z, float *ground)
