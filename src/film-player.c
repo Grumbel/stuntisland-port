@@ -21,6 +21,7 @@
 #include <GLES2/gl2.h>
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <spawn.h>
 #include <stdbool.h>
@@ -2407,45 +2408,126 @@ static void draw_billboards(const MeshBillboard *sprites, int count,
     }
 }
 
+static void bind_colored(const float *xyzrgb)
+{
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), xyzrgb);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), xyzrgb + 3);
+}
+
 /* Opcode 28. The ring lies in the view plane through the center, which
  * is how the game projects that one radius. Row 0 of view is right and
  * row 1 is up, in the same space as the center. */
 static void draw_circles(const MeshCircle *circles, int count, const float view[16],
-                         int wire)
+                         const float mvp[16], const float eye[3], int viewport_h, int wire)
 {
-    enum { STEPS = 16 };
-    for (int i = 0; i < count; i++) {
-        const MeshCircle *circle = &circles[i];
-        float center[3] = {circle->x, circle->y, circle->z};
-        float ring[STEPS][6];
+    /* All of them in one draw: the island alone keeps tens of
+     * thousands of circles around the eye, and a draw call each costs
+     * many milliseconds. Those outside the frustum are left out, and a
+     * small one is drawn with fewer sides. A filled ring is a fan of
+     * sides - 2 triangles, a wire ring a line segment per side. */
+    enum { STEPS = 16, FILLED = (STEPS - 2) * 3, WIRED = STEPS * 2 };
+    static float unit[STEPS][2];
+    static int unit_ready;
+    static float *buf;
+    static int cap;
+    if (count <= 0)
+        return;
+    if (!unit_ready) {
         for (int step = 0; step < STEPS; step++) {
             float angle = 6.2831853f * (float)step / (float)STEPS;
-            float c = cosf(angle), s = sinf(angle);
-            float *v = ring[step];
-            for (int axis = 0; axis < 3; axis++)
-                v[axis] = center[axis] + circle->radius *
-                          (c * view[axis * 4] + s * view[axis * 4 + 1]);
+            unit[step][0] = cosf(angle);
+            unit[step][1] = sinf(angle);
+        }
+        unit_ready = 1;
+    }
+    int per = wire ? WIRED : FILLED;
+    if (count > INT_MAX / per)
+        return;
+    int need = count * per;
+    if (need > cap) {
+        int next = cap ? cap : 4096;
+        while (next < need)
+            next = next > INT_MAX / 2 ? need : next * 2;
+        float *grown = realloc(buf, (size_t)next * 6 * sizeof(float));
+        if (!grown)
+            return;
+        buf = grown;
+        cap = next;
+    }
+    /* The side planes and the near plane of the frustum, each
+     * normalized so that it gives the distance in feet. Row r of the
+     * column-major mvp is mvp[r], mvp[4 + r], mvp[8 + r], mvp[12 + r]. */
+    float plane[5][4];
+    static const int rows[5][2] = {{0, 1}, {0, -1}, {1, 1}, {1, -1}, {2, 1}};
+    for (int p = 0; p < 5; p++) {
+        int r = rows[p][0];
+        float sign = (float)rows[p][1];
+        float len = 0.f;
+        for (int k = 0; k < 4; k++) {
+            plane[p][k] = mvp[k * 4 + 3] + sign * mvp[k * 4 + r];
+            if (k < 3)
+                len += plane[p][k] * plane[p][k];
+        }
+        len = sqrtf(len);
+        for (int k = 0; k < 4; k++)
+            plane[p][k] = len > 0.f ? plane[p][k] / len : 0.f;
+    }
+    /* Pixels per foot at unit depth, from row 1. */
+    float row1 = sqrtf(mvp[1] * mvp[1] + mvp[5] * mvp[5] + mvp[9] * mvp[9]);
+    float px_scale = row1 * 0.5f * (float)viewport_h;
+    const float rx = view[0], ry = view[4], rz = view[8];
+    const float ux = view[1], uy = view[5], uz = view[9];
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        const MeshCircle *circle = &circles[i];
+        float cx = circle->x - eye[0], cy = circle->y - eye[1], cz = circle->z - eye[2];
+        int outside = 0;
+        for (int p = 0; p < 5 && !outside; p++)
+            outside = plane[p][0] * cx + plane[p][1] * cy + plane[p][2] * cz + plane[p][3] <
+                      -circle->radius;
+        if (outside)
+            continue;
+        float w = mvp[3] * cx + mvp[7] * cy + mvp[11] * cz + mvp[15];
+        int stride = 1;
+        if (w > circle->radius) {
+            float px = circle->radius * px_scale / w;
+            stride = px < 2.f ? 4 : px < 6.f ? 2 : 1;
+        }
+        int sides = STEPS / stride;
+        float ring[STEPS][6];
+        for (int k = 0; k < sides; k++) {
+            float c = unit[k * stride][0] * circle->radius;
+            float s = unit[k * stride][1] * circle->radius;
+            float *v = ring[k];
+            v[0] = circle->x + c * rx + s * ux;
+            v[1] = circle->y + c * ry + s * uy;
+            v[2] = circle->z + c * rz + s * uz;
             v[3] = circle->r;
             v[4] = circle->g;
             v[5] = circle->b;
         }
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof ring[0], ring[0]);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof ring[0], ring[0] + 3);
+        float *out = buf + (size_t)n * 6;
         if (wire) {
-            glDrawArrays(GL_LINE_LOOP, 0, STEPS);
-            continue;
+            for (int k = 0; k < sides; k++) {
+                memcpy(out, ring[k], sizeof ring[0]);
+                memcpy(out + 6, ring[(k + 1) % sides], sizeof ring[0]);
+                out += 12;
+            }
+            n += sides * 2;
+        } else {
+            for (int k = 1; k < sides - 1; k++) {
+                memcpy(out, ring[0], sizeof ring[0]);
+                memcpy(out + 6, ring[k], sizeof ring[0]);
+                memcpy(out + 12, ring[k + 1], sizeof ring[0]);
+                out += 18;
+            }
+            n += (sides - 2) * 3;
         }
-        float fan[(STEPS - 2) * 3][6];
-        int n = 0;
-        for (int step = 1; step < STEPS - 1; step++) {
-            memcpy(fan[n++], ring[0], sizeof ring[0]);
-            memcpy(fan[n++], ring[step], sizeof ring[0]);
-            memcpy(fan[n++], ring[step + 1], sizeof ring[0]);
-        }
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof fan[0], fan[0]);
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof fan[0], fan[0] + 3);
-        glDrawArrays(GL_TRIANGLES, 0, n);
     }
+    if (!n)
+        return;
+    bind_colored(buf);
+    glDrawArrays(wire ? GL_LINES : GL_TRIANGLES, 0, n);
 }
 
 /* One 24-bit window step, as a subtraction from NDC z. Lines are not
@@ -2465,12 +2547,6 @@ static void draw_circles(const MeshCircle *circles, int count, const float view[
 static float line_half_width(const Mesh *mesh)
 {
     return mesh->radius * 2.4f / 256.f * 0.5f;
-}
-
-static void bind_colored(const float *xyzrgb)
-{
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), xyzrgb);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), xyzrgb + 3);
 }
 
 /* GLES 2 has no polygon mode. Each triangle becomes its three edges.
@@ -3048,9 +3124,9 @@ static void gl_close(Gl *gl)
  * on the camera. The eye is absolute feet; this leaves u_eye there.
  * The caller picks the scenery around the eye with island_select
  * first, once for all the eyes of a frame. */
-static void draw_island(const Gl *gl, const float *view, float eye_x, float eye_y,
-                        float eye_z, int wire, GLuint textures[256],
-                        const float *shadow, int shadow_count)
+static void draw_island(const Gl *gl, const float *view, const float *mvp, int viewport_h,
+                        float eye_x, float eye_y, float eye_z, int wire,
+                        GLuint textures[256], const float *shadow, int shadow_count)
 {
     const int model_steps = island_terrain_ranks();
     glUniform3f(gl->eye, eye_x, eye_y, eye_z);
@@ -3096,7 +3172,8 @@ static void draw_island(const Gl *gl, const float *view, float eye_x, float eye_
     glUniform1i(gl->textured, 0);
     int island_circles_n = 0;
     const MeshCircle *island_circ = island_circles(&island_circles_n);
-    draw_circles(island_circ, island_circles_n, view, wire);
+    const float eye[3] = {eye_x, eye_y, eye_z};
+    draw_circles(island_circ, island_circles_n, view, mvp, eye, viewport_h, wire);
 }
 
 /* The free camera holds the mouse. The menu lends it back. */
@@ -3271,7 +3348,7 @@ static void draw_scene(const Gl *gl, const Scene *sc, const float *view, Fov fov
     if (sc->wire)
         glDisable(GL_POLYGON_OFFSET_FILL);
     if (sc->island) {
-        draw_island(gl, view, sc->eye_w[0], sc->eye_w[1], sc->eye_w[2], sc->wire,
+        draw_island(gl, view, mvp, h, sc->eye_w[0], sc->eye_w[1], sc->eye_w[2], sc->wire,
                     sc->textures, sc->shadow, sc->shadow_count);
         glUniform3f(gl->eye, 0.f, 0.f, 0.f);
     }
@@ -3288,7 +3365,8 @@ static void draw_scene(const Gl *gl, const Scene *sc, const float *view, Fov fov
     }
     if (!sc->wire)
         painter_offset(model_steps);
-    draw_circles(sc->circles, sc->circle_count, view, sc->wire);
+    const float origin[3] = {0.f, 0.f, 0.f};
+    draw_circles(sc->circles, sc->circle_count, view, mvp, origin, h, sc->wire);
     glUniform1i(gl->textured, sc->wire ? 0 : 1);
     draw_billboards(sc->billboards, sc->billboard_count, view, sc->textures, sc->wire);
     glUniform1i(gl->textured, 0);
@@ -4523,7 +4601,7 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
         float rel[3] = {-eye[0], -eye[1], -eye[2]};
         if (list.place >= 0) {
             island_select(eye[0], eye[1], eye[2]);
-            draw_island(&gl, view, eye[0], eye[1], eye[2], wire, textures, NULL, 0);
+            draw_island(&gl, view, mvp, h, eye[0], eye[1], eye[2], wire, textures, NULL, 0);
             glUniform3f(gl.eye, 0.f, 0.f, 0.f);
             if (box) {
                 float lo[3], hi[3];
@@ -4603,7 +4681,8 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
                 }
                 if (!wire)
                     painter_offset(model_steps);
-                draw_circles(circles, mesh->circle_count, view, wire);
+                const float origin[3] = {0.f, 0.f, 0.f};
+                draw_circles(circles, mesh->circle_count, view, mvp, origin, h, wire);
                 glUniform1i(gl.textured, wire ? 0 : 1);
                 draw_billboards(sprites, mesh->billboard_count, view, textures, wire);
                 glUniform1i(gl.textured, 0);

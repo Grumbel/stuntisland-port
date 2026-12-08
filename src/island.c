@@ -26,9 +26,17 @@
 /* Past this distance a model is a speck even at the flight zoom.
  * Nearer models fill the vertex budget first. */
 #define VIEW_RADIUS 40000.f
+/* The selection holds while the eye stays this close to where it was
+ * made. A model at the edge of VIEW_RADIUS comes and goes a few
+ * frames late, which a speck that far away does not show. */
+#define RESELECT_DISTANCE 200.f
+static int select_valid;
 
 typedef struct {
     float x, y, z;
+    /* mesh_shape(shape), which mesh.c keeps for good. A lookup for
+     * each nearby instance on every selection costs milliseconds. */
+    const Mesh *mesh;
     uint16_t shape;
     /* 1 for a flat model on the terrain, such as a field, 0 for any
      * other, -1 until island_select first needs it. */
@@ -199,7 +207,8 @@ static int scenery_circle_cap;
 
 static void emit_model(Walk *w, unsigned shape)
 {
-    if (!mesh_shape(shape))
+    const Mesh *mesh = mesh_shape(shape);
+    if (!mesh)
         return;
     if (instance_count >= instance_cap) {
         int next = instance_cap ? instance_cap * 2 : 4096;
@@ -214,6 +223,7 @@ static void emit_model(Walk *w, unsigned shape)
     item->x = (float)w->tx * 10.f + 100000.f;
     item->y = -(float)world_y / 6553.6f;
     item->z = (float)w->tz * 10.f + 100000.f;
+    item->mesh = mesh;
     item->shape = (uint16_t)shape;
     item->decal = -1;
 }
@@ -395,6 +405,7 @@ int island_load_exe(const char *exe_path)
     scenery_circles = NULL;
     scenery_circle_count = scenery_circle_cap = 0;
     instance_count = 0;
+    select_valid = 0;
     for (int layer = 0; layer < 2; layer++)
         for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
             free(scenery_rank[layer][rank]);
@@ -427,23 +438,17 @@ int island_load_exe(const char *exe_path)
 
 static float select_eye[3];
 
+typedef struct {
+    float distance; /* Squared, from the eye. */
+    int index;
+} Candidate;
+
 static int nearer(const void *a, const void *b)
 {
-    const Instance *ia = &instances[*(const int *)a];
-    const Instance *ib = &instances[*(const int *)b];
-    float adx = ia->x - select_eye[0];
-    float ady = ia->y - select_eye[1];
-    float adz = ia->z - select_eye[2];
-    float bdx = ib->x - select_eye[0];
-    float bdy = ib->y - select_eye[1];
-    float bdz = ib->z - select_eye[2];
-    float da = adx * adx + ady * ady + adz * adz;
-    float db = bdx * bdx + bdy * bdy + bdz * bdz;
-    if (da < db)
-        return -1;
-    if (da > db)
-        return 1;
-    return 0;
+    const Candidate *ca = a, *cb = b;
+    if (ca->distance != cb->distance)
+        return ca->distance < cb->distance ? -1 : 1;
+    return (ca->index > cb->index) - (ca->index < cb->index);
 }
 
 static int tree_order(const void *a, const void *b)
@@ -480,7 +485,7 @@ static int is_decal(const Instance *item, const Mesh *mesh)
 
 static void expand_model(Instance *item)
 {
-    const Mesh *mesh = mesh_shape(item->shape);
+    const Mesh *mesh = item->mesh;
     if (!mesh)
         return;
     if (item->decal < 0)
@@ -538,6 +543,14 @@ static void expand_model(Instance *item)
 
 void island_select(float eye_x, float eye_y, float eye_z)
 {
+    if (select_valid) {
+        float dx = eye_x - select_eye[0];
+        float dy = eye_y - select_eye[1];
+        float dz = eye_z - select_eye[2];
+        if (dx * dx + dy * dy + dz * dz < RESELECT_DISTANCE * RESELECT_DISTANCE)
+            return;
+    }
+    select_valid = 1;
     select_eye[0] = eye_x;
     select_eye[1] = eye_y;
     select_eye[2] = eye_z;
@@ -548,31 +561,39 @@ void island_select(float eye_x, float eye_y, float eye_z)
     scenery_circle_count = 0;
     if (instance_count <= 0)
         return;
+    Candidate *near = malloc((size_t)instance_count * sizeof *near);
     int *order = malloc((size_t)instance_count * sizeof *order);
-    if (!order)
+    if (!near || !order) {
+        free(near);
+        free(order);
         return;
+    }
     int n = 0;
     float limit = VIEW_RADIUS * VIEW_RADIUS;
     for (int i = 0; i < instance_count; i++) {
         float dx = instances[i].x - eye_x;
         float dy = instances[i].y - eye_y;
         float dz = instances[i].z - eye_z;
-        if (dx * dx + dy * dy + dz * dz > limit)
+        float d = dx * dx + dy * dy + dz * dz;
+        if (d > limit)
             continue;
-        order[n++] = i;
+        near[n].distance = d;
+        near[n].index = i;
+        n++;
     }
-    qsort(order, (size_t)n, sizeof *order, nearer);
+    qsort(near, (size_t)n, sizeof *near, nearer);
     int budget = VERT_MAX;
     int keep = 0;
     for (int i = 0; i < n; i++) {
-        const Mesh *mesh = mesh_shape(instances[order[i]].shape);
+        const Mesh *mesh = instances[near[i].index].mesh;
         /* A view-plane circle becomes about this many triangle vertices. */
         int verts = mesh ? mesh->verts + mesh->circle_count * 48 : 0;
         if (verts > budget)
             continue;
         budget -= verts;
-        order[keep++] = order[i];
+        order[keep++] = near[i].index;
     }
+    free(near);
     /* Nearness picks the models; the tree orders them. */
     qsort(order, (size_t)keep, sizeof *order, tree_order);
     for (int i = 0; i < keep; i++)

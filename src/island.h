@@ -14,7 +14,8 @@
 int island_load_exe(const char *exe_path);
 
 /* Choose the scenery instances around this eye. The buffers below
- * stay valid until the next call. Nearer models are kept first. */
+ * stay valid until the next call. Nearer models are kept first. A
+ * call near the eye of the last selection keeps that selection. */
 void island_select(float eye_x, float eye_y, float eye_z);
 
 /* Scenery models for one painter rank. Rank 0 is the model surface.
