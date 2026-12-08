@@ -301,6 +301,8 @@ static bool read_pose(const uint8_t *data, size_t size, size_t *pos,
     return true;
 }
 
+static void hold_omitted_pose(Film *film);
+
 static bool load_film(const uint8_t *data, size_t size, Film *film)
 {
     memset(film, 0, sizeof *film);
@@ -324,6 +326,7 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
         unsigned dt = data[pos++];
         if (dt & FILM_END_TIME_BIT) {
             film->frames = clock;
+            hold_omitted_pose(film);
             return true;
         }
         clock += (int)dt;
@@ -464,6 +467,7 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
         }
     }
     film->frames = clock;
+    hold_omitted_pose(film);
     return true;
 }
 
@@ -696,6 +700,43 @@ static float turn_delta(float from, float to)
     return d;
 }
 
+/* A keyframe writes only the parts its flags select. The game keeps
+ * the rest from the previous packet. A tracking camera and a spinning
+ * radar key angles every packet and position only when the object is
+ * defined, so the held position has to stay on the later samples. */
+static void hold_omitted_pose(Film *film)
+{
+    for (int s = 0; s < MAX_SLOTS; s++) {
+        Slot *slot = &film->slots[s];
+        Sample held = {0};
+        for (int i = 0; i < slot->count; i++) {
+            Sample *sample = &slot->samples[i];
+            if (sample->has_pos) {
+                held.x = sample->x;
+                held.y = sample->y;
+                held.z = sample->z;
+                held.has_pos = 1;
+            } else if (held.has_pos) {
+                sample->x = held.x;
+                sample->y = held.y;
+                sample->z = held.z;
+                sample->has_pos = 1;
+            }
+            if (sample->has_ang) {
+                held.roll = sample->roll;
+                held.pitch = sample->pitch;
+                held.yaw = sample->yaw;
+                held.has_ang = 1;
+            } else if (held.has_ang) {
+                sample->roll = held.roll;
+                sample->pitch = held.pitch;
+                sample->yaw = held.yaw;
+                sample->has_ang = 1;
+            }
+        }
+    }
+}
+
 static Sample pose_at(const Slot *slot, double time)
 {
     Sample pose = {0};
@@ -707,11 +748,14 @@ static Sample pose_at(const Slot *slot, double time)
     int last = slot->count - 1;
     if (time >= samples[last].time)
         return samples[last];
-    int hi = 1;
-    while (hi < slot->count && samples[hi].time < time)
+    /* Several packets can share a time (a cut with dt 0). The later
+     * one is the pose at that tick, and the blend runs from there to
+     * the next later tick. */
+    int hi = 0;
+    while (hi < last && samples[hi + 1].time <= time)
         hi++;
-    const Sample *a = &samples[hi - 1];
-    const Sample *b = &samples[hi];
+    const Sample *a = &samples[hi];
+    const Sample *b = &samples[hi + 1];
     float span = (float)(b->time - a->time);
     float t = span > 0 ? (float)((time - a->time) / span) : 0;
     pose = *a;

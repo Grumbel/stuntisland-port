@@ -73,7 +73,11 @@ The step routine reads command bytes until 0xFF.
             Bit 5 (0x20): one u16 model parameter (selector 0x16 in
             res.txt). The game interpolates it into object word +0x16.
             The game keeps two copies and interpolates between them for
-            the ticks inside dt.
+            the ticks inside dt. A part this packet omits stays at the
+            previous packet's value, and the next packet that includes
+            it interpolates from that held value. A tracking camera and
+            a spinning prop key angles every packet and position only
+            in the definition.
 
 0x80–0x8F   One u16 written into channel (byte & 15) of the pose
             snapshot (the same double buffer as a keyframe).
