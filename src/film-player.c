@@ -2276,6 +2276,10 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         glViewport(0, 0, w, h);
         float sat = 1.f, bri = 1.f;
         grade_at(film, film_time, &sat, &bri);
+        /* The card's black plate is brightness 0. Free movement drops
+         * that fade with the text and leaves later fades alone. */
+        if (cam.on && card_at(film, film_time))
+            bri = 1.f;
         float bg[3];
         index_rgb(OCEAN_COLOR, bg);
         grade_rgb(bg, sat, bri);
@@ -2641,7 +2645,8 @@ static void print_help(void)
          "F, or the gamepad Back button, toggles a free camera. The mouse\n"
          "and the right stick look around. WASD and the left stick move.\n"
          "While that camera is on, W moves forward and does not toggle\n"
-         "the wireframe, and title cards stay off.\n"
+         "the wireframe. Title cards stay off, and the fade behind\n"
+         "them is drawn at full brightness.\n"
          "Shift, or X, moves faster. The d-pad seeks the same two seconds as\n"
          "Left and Right, including while that camera is on. A click on\n"
          "the timeline does not seek while it is on.");
