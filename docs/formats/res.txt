@@ -143,8 +143,12 @@ line into a stroke when both ends lie on a recent polygon (within
 the polygon's normal and the rank above every polygon under it.
 stunt-film draws a stroke as a strip in the polygon's plane, at that
 painter rank, and drops it when the polygon faces away. Other lines
-become ribbons that face the eye. Both are one pixel of the game's
-200-row screen wide, so lines keep their weight at high resolutions.
+become ribbons that face the eye. The game draws every line one pixel
+wide at any distance. stunt-film instead gives a model's lines a width
+in the world, 1/107 of the model's radius. That is one 320x200 pixel at
+the default zoom when the model is 2.4 radii away, where the model
+viewer starts. Lines then grow and shrink with the model, but never
+get thinner than one screen pixel.
 
 Opcode 81 reads a slot and a radius and draws a square in the view
 plane, centered on the slot. A zero radius is a point.

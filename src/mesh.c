@@ -1643,6 +1643,31 @@ static Xform walk_body(Walk *w, int ip, int bx, int dx, int bp, Xform xf,
     return xf;
 }
 
+static void grow_box(float lo[3], float hi[3], const float p[3])
+{
+    for (int k = 0; k < 3; k++) {
+        lo[k] = fminf(lo[k], p[k]);
+        hi[k] = fmaxf(hi[k], p[k]);
+    }
+}
+
+static float mesh_radius(const Mesh *mesh, const float *xyzrgb, int verts)
+{
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    for (int i = 0; i < verts; i++)
+        grow_box(lo, hi, xyzrgb + i * 6);
+    for (int i = 0; i < mesh->line_verts; i++)
+        grow_box(lo, hi, mesh->line_xyzrgb + i * 6);
+    for (int i = 0; i < mesh->stroke_count; i++) {
+        grow_box(lo, hi, mesh->strokes[i].a);
+        grow_box(lo, hi, mesh->strokes[i].b);
+    }
+    if (lo[0] > hi[0])
+        return 1.f;
+    float dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
+    return fmaxf(1.f, 0.5f * sqrtf(dx * dx + dy * dy + dz * dz));
+}
+
 static int decode(const uint8_t *data, size_t size, const MeshRuntime *runtime,
                   unsigned *dependencies, Mesh *mesh)
 {
@@ -1691,6 +1716,7 @@ static int decode(const uint8_t *data, size_t size, const MeshRuntime *runtime,
     free(w.normal_set);
     *dependencies = w.runtime_dependencies;
     *mesh = w.effects;
+    mesh->radius = mesh_radius(mesh, w.out, w.verts);
     if (!w.verts) {
         free(w.out);
         free(w.light);

@@ -103,6 +103,9 @@ typedef struct {
     int line_verts;
     MeshStroke *strokes;
     int stroke_count;
+    /* Half the diagonal of the box around the polygons, lines and
+     * strokes, at least 1. */
+    float radius;
     MeshBillboard *billboards;
     int billboard_count;
     MeshCircle *circles;

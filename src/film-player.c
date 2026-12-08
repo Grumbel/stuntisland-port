@@ -2392,13 +2392,18 @@ static void draw_circles(const MeshCircle *circles, int count, const float view[
  * more than the models they belong to. */
 #define DEPTH_STEP (1.f / 8388608.f)
 
-/* The width in screen pixels of one row of the game's 200-row screen
- * on a viewport vh pixels high. Model lines and strokes take this
- * width so they keep the weight of the 320x200 lines. */
-static float game_pixel_width(int vh)
+/* Half the width of a model's lines and strokes in world feet. The
+ * game draws every line one pixel wide at any distance, which at high
+ * resolutions makes the wires of a far plane fat and those of a near
+ * one hairlines. A width in the world grows and shrinks with the model
+ * instead. It is one 320x200 pixel at the default camera zoom (a
+ * 256-pixel focal length) when the model is at the viewer's starting
+ * distance, 2.4 times its radius: about 0.12 feet for a plane and half
+ * a foot for a bridge's road stripes. Lines never get thinner than a
+ * screen pixel, so far ones stay visible. */
+static float line_half_width(const Mesh *mesh)
 {
-    float width = (float)vh / 200.f;
-    return width < 1.f ? 1.f : width;
+    return mesh->radius * 2.4f / 256.f * 0.5f;
 }
 
 static void bind_colored(const float *xyzrgb)
@@ -2447,26 +2452,30 @@ static void draw_colored(const float *xyzrgb, int count, int wire)
     glDrawArrays(GL_LINES, 0, out);
 }
 
-/* Draws GL_LINES pairs of xyzrgb vertices as ribbons of triangles
- * that face the eye at the origin. Wide GL lines are optional in
- * GLES2, and many drivers clamp them to one pixel. half is half the
- * ribbon width at unit distance; each end is pushed out by the same
- * amount so the lines of a polyline meet at the corners. The polygon
- * offset is turned off: the caller's u_depth_bias places the lines. */
-static void draw_wide_lines(const float *lines, int count, float half)
+/* Appends GL_LINES pairs of xyzrgb vertices to a triangle buffer as
+ * ribbons that face the eye at the origin. Wide GL lines are optional
+ * in GLES2, and many drivers clamp them to one pixel. A ribbon is half
+ * wide on each side, or half a screen pixel when that is wider; pixel
+ * is the height of one screen pixel at unit distance. Each end is
+ * pushed out by half a screen pixel so the lines of a polyline meet at
+ * the corners. */
+static void append_wide_lines(float **buffer, int *count, int *capacity,
+                              const float *lines, int nverts, float pixel, float half)
 {
-    static float *tris;
-    static int cap;
-    int need = count / 2 * 6;
-    if (need > cap) {
-        float *grown = realloc(tris, (size_t)need * 6 * sizeof(float));
+    int need = *count + nverts / 2 * 6;
+    if (need > *capacity) {
+        int next = *capacity ? *capacity * 2 : 4096;
+        if (next < need)
+            next = need;
+        float *grown = realloc(*buffer, (size_t)next * 6 * sizeof(float));
         if (!grown)
             return;
-        tris = grown;
-        cap = need;
+        *buffer = grown;
+        *capacity = next;
     }
-    int out = 0;
-    for (int i = 0; i + 1 < count; i += 2) {
+    float *tris = *buffer;
+    int out = *count;
+    for (int i = 0; i + 1 < nverts; i += 2) {
         const float *a = lines + i * 6, *b = lines + (i + 1) * 6;
         float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
         float length = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
@@ -2485,16 +2494,16 @@ static void draw_wide_lines(const float *lines, int count, float half)
             continue; /* Seen end on. */
         for (int k = 0; k < 3; k++)
             side[k] /= side_len;
-        /* Scale by each end's distance so the width is constant on
-         * the screen. */
-        float ha = half * sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-        float hb = half * sqrtf(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+        float ea = 0.5f * pixel * sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        float eb = 0.5f * pixel * sqrtf(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+        float ha = fmaxf(half, ea);
+        float hb = fmaxf(half, eb);
         float p[4][6];
         for (int k = 0; k < 3; k++) {
-            p[0][k] = a[k] - d[k] * ha + side[k] * ha;
-            p[1][k] = a[k] - d[k] * ha - side[k] * ha;
-            p[2][k] = b[k] + d[k] * hb - side[k] * hb;
-            p[3][k] = b[k] + d[k] * hb + side[k] * hb;
+            p[0][k] = a[k] - d[k] * ea + side[k] * ha;
+            p[1][k] = a[k] - d[k] * ea - side[k] * ha;
+            p[2][k] = b[k] + d[k] * eb - side[k] * hb;
+            p[3][k] = b[k] + d[k] * eb + side[k] * hb;
             p[0][k + 3] = p[1][k + 3] = a[k + 3];
             p[2][k + 3] = p[3][k + 3] = b[k + 3];
         }
@@ -2502,12 +2511,19 @@ static void draw_wide_lines(const float *lines, int count, float half)
         for (int v = 0; v < 6; v++)
             memcpy(tris + (out++) * 6, p[order[v]], 6 * sizeof(float));
     }
-    if (!out)
+    *count = out;
+}
+
+/* Draws ribbons from append_wide_lines. The polygon offset is turned
+ * off: the caller's u_depth_bias places the lines. */
+static void draw_wide_lines(const float *tris, int count)
+{
+    if (!count)
         return;
     GLboolean offset = glIsEnabled(GL_POLYGON_OFFSET_FILL);
     glDisable(GL_POLYGON_OFFSET_FILL);
     bind_colored(tris);
-    glDrawArrays(GL_TRIANGLES, 0, out);
+    glDrawArrays(GL_TRIANGLES, 0, count);
     if (offset)
         glEnable(GL_POLYGON_OFFSET_FILL);
 }
@@ -2762,8 +2778,8 @@ static const uint8_t *facing_tests(const Mesh *mesh, float yaw, float pitch, flo
     return result;
 }
 
-/* Widens each stroke of a placed mesh into a strip about one pixel
- * wide in the plane of the polygon under it, and appends its two
+/* Widens each stroke of a placed mesh into a strip as wide as a model
+ * line (see line_half_width) in the plane of the polygon under it, and appends its two
  * triangles to the buffer of the stroke's rank. The strip then gets
  * the same polygon offset as a decal on that rank and is drawn over
  * the decals it outlines. pixel is the height of one pixel at unit
@@ -2805,10 +2821,12 @@ static void append_strokes(float **buffers, int *counts, int *capacities,
         if (distance <= 0.f)
             continue;
         /* A strip seen at a slant is foreshortened across its width.
-         * Widen it back to a pixel, up to four times. */
+         * Keep it at least a screen pixel wide on the screen, widening
+         * it up to four times. */
         float across = (side[0] * mid[0] + side[1] * mid[1] + side[2] * mid[2]) / distance;
         float shown = sqrtf(fmaxf(0.f, 1.f - across * across));
-        float half = 0.5f * pixel * distance / fmaxf(shown, 0.25f);
+        float half = fmaxf(line_half_width(mesh),
+                           0.5f * pixel * distance / fmaxf(shown, 0.25f));
         /* Extend the ends so the strips of an outline meet at corners. */
         float p[4][3];
         for (int k = 0; k < 3; k++) {
@@ -3301,7 +3319,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         float proj[16], mvp[16];
         perspective(proj, fovy, aspect, 1.f, 800000.f);
         multiply(mvp, proj, view);
-        const float pixel = 2.f * tanf(fovy * 0.5f) / (float)vh * game_pixel_width(vh);
+        const float pixel = 2.f * tanf(fovy * 0.5f) / (float)vh;
 
         static float *obj_verts[MESH_PAINTER_RANKS];
         static int obj_count[MESH_PAINTER_RANKS];
@@ -3309,6 +3327,9 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         static float *lines;
         static int line_cap;
         int nlines = 0;
+        static float *line_tris;
+        static int line_tri_cap;
+        int nline_tris = 0;
         static float *shadow_verts;
         static int shadow_cap;
         int shadow_count = 0;
@@ -3371,9 +3392,14 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 }
                 append_strokes(obj_verts, obj_count, obj_cap, mesh, facing, pixel,
                                yaw, pitch, roll, ox, oy, oz);
-                append_object_vertices(&lines, &nlines, &line_cap, mesh->line_xyzrgb,
-                                       mesh->line_verts, NULL, NULL, yaw, pitch, roll,
-                                       ox, oy, oz);
+                static float *mesh_lines;
+                static int mesh_line_cap;
+                int mesh_line_count = 0;
+                append_object_vertices(&mesh_lines, &mesh_line_count, &mesh_line_cap,
+                                       mesh->line_xyzrgb, mesh->line_verts, NULL, NULL,
+                                       yaw, pitch, roll, ox, oy, oz);
+                append_wide_lines(&line_tris, &nline_tris, &line_tri_cap, mesh_lines,
+                                  mesh_line_count, pixel, line_half_width(mesh));
                 if (billboard_count + mesh->billboard_count > billboard_cap) {
                     int next = billboard_cap * 2 + mesh->billboard_count;
                     MeshBillboard *grown = realloc(billboards, (size_t)next * sizeof *grown);
@@ -3488,9 +3514,10 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             draw_layered(obj_verts[rank], obj_count[rank], model_steps + rank, wire,
                          0.f, 0.f, 0.f);
         }
-        if (nlines) {
+        append_wide_lines(&line_tris, &nline_tris, &line_tri_cap, lines, nlines, pixel, 0.f);
+        if (nline_tris) {
             glUniform1f(bias_loc, (float)(model_steps + 1) * DEPTH_STEP);
-            draw_wide_lines(lines, nlines, 0.5f * pixel);
+            draw_wide_lines(line_tris, nline_tris);
             glUniform1f(bias_loc, 0.f);
         }
 
@@ -4118,9 +4145,8 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
                                            0, 0, 0, rel[0], rel[1], rel[2]);
                 begin += n;
             }
-            const float stroke_pixel =
-                2.f * tanf(fovy * 0.5f) / (float)(h > 0 ? h : 1) * game_pixel_width(h);
-            append_strokes(obj_verts, obj_count, obj_cap, mesh, facing, stroke_pixel,
+            const float pixel = 2.f * tanf(fovy * 0.5f) / (float)(h > 0 ? h : 1);
+            append_strokes(obj_verts, obj_count, obj_cap, mesh, facing, pixel,
                            0, 0, 0, rel[0], rel[1], rel[2]);
             for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
                 draw_layered(obj_verts[rank], obj_count[rank], model_steps + rank, wire,
@@ -4131,10 +4157,14 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
             append_object_vertices(&model_line_buf, &model_lines, &model_line_cap,
                                    mesh->line_xyzrgb, mesh->line_verts, NULL, NULL,
                                    0, 0, 0, rel[0], rel[1], rel[2]);
-            if (model_lines) {
+            static float *model_line_tris;
+            static int model_line_tri_cap;
+            int model_tris = 0;
+            append_wide_lines(&model_line_tris, &model_tris, &model_line_tri_cap, model_line_buf,
+                              model_lines, pixel, line_half_width(mesh));
+            if (model_tris) {
                 glUniform1f(gl.bias, (float)(model_steps + 1) * DEPTH_STEP);
-                draw_wide_lines(model_line_buf, model_lines,
-                                0.5f * stroke_pixel);
+                draw_wide_lines(model_line_tris, model_tris);
                 glUniform1f(gl.bias, 0.f);
             }
             free(circles);
