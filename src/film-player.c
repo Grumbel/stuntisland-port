@@ -1974,6 +1974,46 @@ static void draw_billboards(const MeshBillboard *sprites, int count,
     }
 }
 
+/* Opcode 28. The ring lies in the view plane through the center, which
+ * is how the game projects that one radius. Column 0 of view is right
+ * and column 1 is up, in the same space as the center. */
+static void draw_circles(const MeshCircle *circles, int count, const float view[16],
+                         int wire)
+{
+    enum { STEPS = 16 };
+    for (int i = 0; i < count; i++) {
+        const MeshCircle *circle = &circles[i];
+        float ring[STEPS][6];
+        for (int step = 0; step < STEPS; step++) {
+            float angle = 6.2831853f * (float)step / (float)STEPS;
+            float c = cosf(angle), s = sinf(angle);
+            float *v = ring[step];
+            for (int axis = 0; axis < 3; axis++)
+                v[axis] = circle->x + circle->radius *
+                          (c * view[axis * 4] + s * view[axis * 4 + 1]);
+            v[3] = circle->r;
+            v[4] = circle->g;
+            v[5] = circle->b;
+        }
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof ring[0], ring[0]);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof ring[0], ring[0] + 3);
+        if (wire) {
+            glDrawArrays(GL_LINE_LOOP, 0, STEPS);
+            continue;
+        }
+        float fan[(STEPS - 2) * 3][6];
+        int n = 0;
+        for (int step = 1; step < STEPS - 1; step++) {
+            memcpy(fan[n++], ring[0], sizeof ring[0]);
+            memcpy(fan[n++], ring[step], sizeof ring[0]);
+            memcpy(fan[n++], ring[step + 1], sizeof ring[0]);
+        }
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof fan[0], fan[0]);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof fan[0], fan[0] + 3);
+        glDrawArrays(GL_TRIANGLES, 0, n);
+    }
+}
+
 /* One 24-bit window step, as a subtraction from NDC z. Lines are not
  * filled, so polygon offset does not move them. */
 #define LINE_DEPTH_BIAS (2.f / 8388608.f)
@@ -2183,6 +2223,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     GLuint textures[256] = {0};
     MeshBillboard *billboards = NULL;
     int billboard_cap = 0;
+    MeshCircle *circles = NULL;
+    int circle_cap = 0;
     glDisable(GL_CULL_FACE);
     SDL_Gamepad *pad = NULL;
     if (!capturing) {
@@ -2391,6 +2433,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
             obj_count[rank] = 0;
         int billboard_count = 0;
+        int circle_count = 0;
         float world_x = hero.x;
         float world_y = hero.has_pos ? hero.y : 0;
         float world_z = hero.z;
@@ -2452,6 +2495,23 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                     sprite.y = y + oy;
                     sprite.z = z + oz;
                     billboards[billboard_count++] = sprite;
+                }
+                if (circle_count + mesh->circle_count > circle_cap) {
+                    int next = circle_cap * 2 + mesh->circle_count;
+                    MeshCircle *grown = realloc(circles, (size_t)next * sizeof *grown);
+                    if (!grown)
+                        continue;
+                    circles = grown;
+                    circle_cap = next;
+                }
+                for (int p = 0; p < mesh->circle_count; p++) {
+                    MeshCircle circle = mesh->circles[p];
+                    float x, y, z;
+                    rotate_point(yaw, pitch, roll, circle.x, circle.y, circle.z, &x, &y, &z);
+                    circle.x = x + ox;
+                    circle.y = y + oy;
+                    circle.z = z + oz;
+                    circles[circle_count++] = circle;
                 }
                 continue;
             }
@@ -2550,6 +2610,9 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             glUniform1i(textured_loc, wire ? 0 : 1);
             draw_billboards(sprites, sprite_count, view, textures, wire);
             glUniform1i(textured_loc, 0);
+            int island_circles_n = 0;
+            const MeshCircle *island_circ = island_circles(&island_circles_n);
+            draw_circles(island_circ, island_circles_n, view, wire);
             glUniform3f(eye_loc, 0.f, 0.f, 0.f);
         }
         for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
@@ -2568,6 +2631,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
 
         if (!wire)
             painter_offset(1, 0);
+        draw_circles(circles, circle_count, view, wire);
         glUniform1i(textured_loc, wire ? 0 : 1);
         draw_billboards(billboards, billboard_count, view, textures, wire);
         glUniform1i(textured_loc, 0);
@@ -2594,6 +2658,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             int frame = (int)film_time;
             if (save_bmp(capture_path[capture_i], w, h)) {
                 free(billboards);
+                free(circles);
                 SDL_GL_DestroyContext(context);
                 SDL_DestroyWindow(window);
                 SDL_Quit();
@@ -2668,6 +2733,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     if (pad)
         SDL_CloseGamepad(pad);
     free(billboards);
+    free(circles);
     glDeleteTextures(256, textures);
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);

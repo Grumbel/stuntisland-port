@@ -87,13 +87,20 @@ backwards. Face colors
 come from the 240-color table in SPRITES.RES.
 
 Opcode 28 draws a disc in the view plane: a slot and a radius. With
-the camera looking along +Z that plane is x/y. Opcode 30 draws a flat
-disc. The words are a center slot, a radius, and an axis slot. The
-disc is perpendicular to the vector between those slots. A zero axis
-uses the same view plane as opcode 28, and a zero radius is a point.
-At the default flight zoom the radius word becomes an object-space
-radius of radius × 0x7FFF / 65536. stunt-extract fills a disc with a
-32-sided polygon. Opcode 20 sets the line and point color from the low byte of a
+the camera looking along +Z that plane is x/y. The game projects one
+radius as radius × zoom / depth and fills a screen circle, so the
+shape stays round as the camera moves. Tree crowns are this opcode.
+Opcode 30 draws a flat disc. The words are a center slot, a radius,
+and an axis slot. The disc is perpendicular to the vector between
+those slots, so a wheel foreshortens into an ellipse and goes edge-on.
+A zero axis uses the same view plane as opcode 28, and a zero radius
+is a point. At the default flight zoom the radius word becomes an
+object-space radius of radius × 0x7FFF / 65536. stunt-extract fills
+either disc with a 32-sided polygon in the object's plane, using +Z
+when the disc faces the view. stunt-film keeps opcode 28, and an
+opcode 30 whose axis is zero, as a circle and rebuilds that circle
+in the view plane when it draws. An opcode 30 with an axis stays a
+polygon in the object's plane. Opcode 20 sets the line and point color from the low byte of a
 word. Opcode 18 takes a slot word and sets the start of a line.
 Opcodes 19 and 21 take an end slot, draw the line, and advance the
 start slot to that end. Opcode 19 uses the unclipped line helper;
@@ -176,9 +183,11 @@ Scenery and the glTF exporter use static meshes. Other selectors,
 live points from opcode 62, and drawing live objects via opcode 11
 kind 4 are still unsupported by the mesh walk.
 
-The C mesh walk uses the same default view plane for discs and
-squares as the exporter. Both walks currently stop at unhandled
-opcodes and can leave a model partially decoded.
+The C mesh walk bakes an opcode 30 disc that has an axis into the
+object's plane, and keeps a view-plane circle separate so the film
+player can face it at the camera. Squares still use the exporter's
+fixed view plane. Both walks currently stop at unhandled opcodes
+and can leave a model partially decoded.
 
 The walker follows these opcodes: 0–10 (vector math), 11 (kinds 0, 2,
 4, and 8), 12–21, 23–28, 30, 33, 34, 36–40, 42–50, 53–56, 62, 77, 78,

@@ -15,6 +15,15 @@ typedef struct {
     uint16_t sprite;
 } MeshBillboard;
 
+/* Opcode 28, and an opcode 30 whose axis length is zero. The center
+ * is in the same Y-up feet as a mesh vertex. radius is that length.
+ * The draw rebuilds the circle in the view plane, so a tree crown
+ * stays round. An opcode 30 with an axis is a mesh polygon instead. */
+typedef struct {
+    float x, y, z, radius;
+    float r, g, b;
+} MeshCircle;
+
 /* A polygon that lies on an earlier one is the next rank, so the
  * draw can pull it toward the camera. xyzrgb is grouped by rank and
  * the counts sum to verts. */
@@ -40,6 +49,8 @@ typedef struct {
     int line_verts;
     MeshBillboard *billboards;
     int billboard_count;
+    MeshCircle *circles;
+    int circle_count;
     MeshLight *light;
 } Mesh;
 

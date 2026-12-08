@@ -178,6 +178,9 @@ static void emit_terrain(Walk *w, unsigned off)
 static MeshBillboard *scenery_billboards;
 static int scenery_billboard_count;
 static int scenery_billboard_cap;
+static MeshCircle *scenery_circles;
+static int scenery_circle_count;
+static int scenery_circle_cap;
 
 static void emit_model(Walk *w, unsigned shape)
 {
@@ -372,6 +375,9 @@ int island_load_exe(const char *exe_path)
     free(scenery_billboards);
     scenery_billboards = NULL;
     scenery_billboard_count = scenery_billboard_cap = 0;
+    free(scenery_circles);
+    scenery_circles = NULL;
+    scenery_circle_count = scenery_circle_cap = 0;
     instance_count = 0;
     for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
         free(scenery_rank[rank]);
@@ -458,6 +464,21 @@ static void expand_model(const Instance *item)
         sprite.z += item->z;
         scenery_billboards[scenery_billboard_count++] = sprite;
     }
+    if (scenery_circle_count + mesh->circle_count > scenery_circle_cap) {
+        int next = scenery_circle_cap * 2 + mesh->circle_count;
+        MeshCircle *grown = realloc(scenery_circles, (size_t)next * sizeof *grown);
+        if (!grown)
+            return;
+        scenery_circles = grown;
+        scenery_circle_cap = next;
+    }
+    for (int i = 0; i < mesh->circle_count; i++) {
+        MeshCircle circle = mesh->circles[i];
+        circle.x += item->x;
+        circle.y += item->y;
+        circle.z += item->z;
+        scenery_circles[scenery_circle_count++] = circle;
+    }
 }
 
 void island_select(float eye_x, float eye_y, float eye_z)
@@ -468,6 +489,7 @@ void island_select(float eye_x, float eye_y, float eye_z)
     for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
         scenery_rank_count[rank] = 0;
     scenery_billboard_count = 0;
+    scenery_circle_count = 0;
     if (instance_count <= 0)
         return;
     int *order = malloc((size_t)instance_count * sizeof *order);
@@ -488,7 +510,8 @@ void island_select(float eye_x, float eye_y, float eye_z)
     int keep = 0;
     for (int i = 0; i < n; i++) {
         const Mesh *mesh = mesh_shape(instances[order[i]].shape);
-        int verts = mesh ? mesh->verts : 0;
+        /* A view-plane circle becomes about this many triangle vertices. */
+        int verts = mesh ? mesh->verts + mesh->circle_count * 48 : 0;
         if (verts > budget)
             continue;
         budget -= verts;
@@ -515,6 +538,12 @@ const MeshBillboard *island_billboards(int *count)
 {
     *count = scenery_billboard_count;
     return scenery_billboards;
+}
+
+const MeshCircle *island_circles(int *count)
+{
+    *count = scenery_circle_count;
+    return scenery_circles;
 }
 
 /* floor(v) without libm, for a value that fits in an int. */

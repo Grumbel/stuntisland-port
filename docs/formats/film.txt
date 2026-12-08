@@ -186,6 +186,10 @@ either bit 0 or bit 1 clear hides the effect. Each tracer uses the
 position and orientation of its own film slot. Explosions draw
 camera-facing FASTSPR bitmaps selected by the extra keyframe word.
 The sprites are depth tested and receive the scene palette grade.
+Opcode 28 circles, such as a tree crown, are also depth tested.
+Each one is a ring in the view plane at its center, so it stays
+round as the camera moves. Opcode 30 discs that have an axis stay
+in the object's plane, so a wheel becomes an ellipse.
 The eye is the camera slot from 0x90–0x97. The horizontal field of
 view is the game's: focal pixels are 256 times that camera's channel
 over 0x2000, across the 320-wide view, shown at 4:3.

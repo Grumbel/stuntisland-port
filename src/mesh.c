@@ -174,6 +174,7 @@ typedef struct {
     Mesh effects;
     int line_cap;
     int billboard_cap;
+    int circle_cap;
     struct PainterPoly *polys;
     int poly_n;
     int poly_cap;
@@ -749,6 +750,36 @@ static void emit_billboard(Walk *w, const Xform *xf, int slot, int scale, int sp
     };
 }
 
+static void emit_circle(Walk *w, int cx, int cy, int cz, int radius, int color)
+{
+    if (radius < 1)
+        return;
+    Mesh *mesh = &w->effects;
+    if (mesh->circle_count == w->circle_cap) {
+        int next = w->circle_cap ? w->circle_cap * 2 : 8;
+        MeshCircle *grown = realloc(mesh->circles, (size_t)next * sizeof *grown);
+        if (!grown)
+            return;
+        mesh->circles = grown;
+        w->circle_cap = next;
+    }
+    float r = 0.65f, g = 0.65f, b = 0.62f;
+    if (have_palette && color >= 0 && color < 256) {
+        r = palette[color][0];
+        g = palette[color][1];
+        b = palette[color][2];
+    }
+    mesh->circles[mesh->circle_count++] = (MeshCircle){
+        .x = (float)cx * w->unit,
+        .y = (float)-cy * w->unit,
+        .z = (float)cz * w->unit,
+        .radius = (float)radius * w->unit,
+        .r = r,
+        .g = g,
+        .b = b,
+    };
+}
+
 static int radius_of(int raw)
 {
     raw = i16(raw);
@@ -1032,8 +1063,10 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             y = i16(y + xf.ty);
             z = i16(z + xf.tz);
             int rr = radius_of(rad);
+            /* Opcode 28 is a screen circle. Baking it on +Z makes a
+             * tree crown a coin that vanishes edge-on. */
             if (opcode == 28) {
-                disc(w, x, y, z, 0, 0, 1, rr, w->color);
+                emit_circle(w, x, y, z, rr, w->color);
             } else if (rr < 1) {
                 int p[3] = {x, y, z};
                 emit(w, w->color, p, 1, NULL, 0, NULL);
@@ -1056,8 +1089,13 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             int x, y, z, ax, ay, az;
             slot_get(w, cs, &x, &y, &z);
             slot_get(w, as, &ax, &ay, &az);
-            disc(w, i16(x + xf.tx), i16(y + xf.ty), i16(z + xf.tz),
-                 i16(ax - x), i16(ay - y), i16(az - z), radius_of(rad), w->color);
+            int dx = i16(ax - x), dy = i16(ay - y), dz = i16(az - z);
+            int cx = i16(x + xf.tx), cy = i16(y + xf.ty), cz = i16(z + xf.tz);
+            /* A zero axis is the same view plane as opcode 28. */
+            if (dx == 0 && dy == 0 && dz == 0)
+                emit_circle(w, cx, cy, cz, radius_of(rad), w->color);
+            else
+                disc(w, cx, cy, cz, dx, dy, dz, radius_of(rad), w->color);
             continue;
         }
         if (opcode == 33 || opcode == MODEL_LINE_COLOR) {
@@ -1516,7 +1554,8 @@ int mesh_bitmap(uint16_t sprite, MeshBitmap *bitmap)
 
 static int mesh_has_geometry(const Mesh *mesh)
 {
-    return mesh->verts || mesh->line_verts || mesh->billboard_count;
+    return mesh->verts || mesh->line_verts || mesh->billboard_count ||
+           mesh->circle_count;
 }
 
 static Cache *mesh_cache(unsigned shape)
@@ -1563,6 +1602,7 @@ const Mesh *mesh_shape_at(unsigned shape, MeshRuntime runtime)
         free(slot->animated.xyzrgb);
         free(slot->animated.line_xyzrgb);
         free(slot->animated.billboards);
+        free(slot->animated.circles);
         free(slot->animated.light);
         slot->animated = mesh;
         slot->animated_dependencies = dependencies;

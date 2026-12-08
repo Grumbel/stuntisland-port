@@ -22,6 +22,7 @@ void island_select(float eye_x, float eye_y, float eye_z);
  * of vertices. The pointer is valid until the next island_select. */
 const float *island_scenery(int rank, int *count);
 const MeshBillboard *island_billboards(int *count);
+const MeshCircle *island_circles(int *count);
 
 /* Terrain on the camera's side of each patch plane. eye is absolute
  * Y-up feet, the same space as a film pose. The pointer is valid
