@@ -109,7 +109,12 @@ either disc with a 32-sided polygon in the object's plane, using +Z
 when the disc faces the view. stunt-film keeps opcode 28, and an
 opcode 30 whose axis is zero, as a circle and rebuilds that circle
 in the view plane when it draws. An opcode 30 with an axis stays a
-polygon in the object's plane. Opcode 20 sets the line and point color from the low byte of a
+polygon in the object's plane. The game paints a disc after the
+polygons before it, so a roundel whose axis is a few degrees off
+the wing skin still shows whole. The C mesh walk therefore moves a
+disc onto the most recent polygon under its center when the two
+planes nearly agree (within 8 units and cos ≥ 0.95), and the
+painter rank then draws it over that polygon. Opcode 20 sets the line and point color from the low byte of a
 word. Opcode 18 takes a slot word and sets the start of a line.
 Opcodes 19 and 21 take an end slot, draw the line, and advance the
 start slot to that end. Opcode 19 uses the unclipped line helper;

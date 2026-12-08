@@ -29,6 +29,20 @@ typedef struct {
  * the counts sum to verts. */
 enum { MESH_PAINTER_RANKS = 4 };
 
+/* Polygons fed in paint order. A zeroed struct is empty. */
+typedef struct PainterPoly PainterPoly;
+typedef struct {
+    PainterPoly *polys;
+    int count;
+    int cap;
+} MeshPainter;
+
+/* xyz holds n integer points, at most 32, in one plane. Returns the
+ * rank, from 0 to MESH_PAINTER_RANKS - 1, and remembers the polygon.
+ * The overlap test allows one unit of distance from the plane. */
+int mesh_painter_rank(MeshPainter *painter, const int *xyz, int n);
+void mesh_painter_clear(MeshPainter *painter);
+
 /* One entry per vertex, parallel to xyzrgb. shift 0 keeps the color
  * already stored there. Otherwise nx, ny, nz are the object-space
  * normal in the same Y-up space as the position, at 1.15 scale, and

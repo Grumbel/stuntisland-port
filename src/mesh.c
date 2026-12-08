@@ -183,10 +183,7 @@ typedef struct {
     int line_cap;
     int billboard_cap;
     int circle_cap;
-    struct PainterPoly *polys;
-    int poly_n;
-    int poly_cap;
-    int *hash_head;
+    MeshPainter painter;
     /* Opcode 38 normals, addressed by the byte offset a shaded
      * polygon stores. The entries are file space, Y down. */
     int16_t *normal_x, *normal_y, *normal_z;
@@ -198,19 +195,19 @@ typedef struct {
  * plane used to overwrite each other. A depth buffer flickers unless
  * the later one is pulled forward. Rank is how many earlier polygons
  * this one lies on, capped so the pull stays a few depth steps. */
-enum { PAINTER_VERTS = 32, PAINTER_HASH = 1024, NORMAL_SLOTS = 32768 };
+enum { PAINTER_VERTS = 32, NORMAL_SLOTS = 32768 };
 
 typedef struct {
     int16_t x, y, z;
 } PainterPoint;
 
-typedef struct PainterPoly {
+struct PainterPoly {
     int64_t nx, ny, nz, d;
     int n;
     int rank;
-    int next;
+    PainterPoint lo, hi;
     PainterPoint p[PAINTER_VERTS];
-} PainterPoly;
+};
 
 static int drop_axis(int64_t nx, int64_t ny, int64_t nz)
 {
@@ -341,132 +338,110 @@ static int polys_overlap(const PainterPoly *a, const PainterPoly *b)
     return 0;
 }
 
+/* Newell's normal over every vertex. Three neighbors on a 32-sided
+ * disc are nearly collinear, and their rounded cross product tilts the
+ * plane enough to miss the bucket of the polygon the disc lies on. */
 static int plane_of(const int *xyz, int n, int64_t *nx, int64_t *ny, int64_t *nz, int64_t *d)
 {
+    int64_t sx = 0, sy = 0, sz = 0;
     for (int i = 0; i < n; i++) {
-        for (int j = i + 1; j < n; j++) {
-            int ex = xyz[j * 3] - xyz[i * 3];
-            int ey = xyz[j * 3 + 1] - xyz[i * 3 + 1];
-            int ez = xyz[j * 3 + 2] - xyz[i * 3 + 2];
-            if (!ex && !ey && !ez)
-                continue;
-            for (int k = j + 1; k < n; k++) {
-                int fx = xyz[k * 3] - xyz[i * 3];
-                int fy = xyz[k * 3 + 1] - xyz[i * 3 + 1];
-                int fz = xyz[k * 3 + 2] - xyz[i * 3 + 2];
-                int64_t cx = (int64_t)ey * fz - (int64_t)ez * fy;
-                int64_t cy = (int64_t)ez * fx - (int64_t)ex * fz;
-                int64_t cz = (int64_t)ex * fy - (int64_t)ey * fx;
-                if (!cx && !cy && !cz)
-                    continue;
-                *nx = cx;
-                *ny = cy;
-                *nz = cz;
-                *d = cx * xyz[i * 3] + cy * xyz[i * 3 + 1] + cz * xyz[i * 3 + 2];
-                return 1;
-            }
-        }
+        const int *a = xyz + i * 3;
+        const int *b = xyz + (i + 1 == n ? 0 : i + 1) * 3;
+        sx += (int64_t)(a[1] - b[1]) * (a[2] + b[2]);
+        sy += (int64_t)(a[2] - b[2]) * (a[0] + b[0]);
+        sz += (int64_t)(a[0] - b[0]) * (a[1] + b[1]);
     }
-    return 0;
+    if (!sx && !sy && !sz)
+        return 0;
+    int64_t sum = 0;
+    for (int i = 0; i < n; i++)
+        sum += sx * xyz[i * 3] + sy * xyz[i * 3 + 1] + sz * xyz[i * 3 + 2];
+    *nx = sx;
+    *ny = sy;
+    *nz = sz;
+    *d = sum / n;
+    return 1;
 }
 
-/* Opposite windings share a bucket. delta steps the plane offset by
- * one model unit so a point that rounds to the next bucket is found. */
-static unsigned plane_hash(int64_t nx, int64_t ny, int64_t nz, int64_t d, int delta)
+/* One model unit of slack, the same as points_near_plane. */
+static int boxes_touch(const PainterPoly *a, const PainterPoly *b)
 {
-    double len = sqrt((double)nx * nx + (double)ny * ny + (double)nz * nz);
-    if (len < 1.0)
-        return 0;
-    double ux = (double)nx / len;
-    double uy = (double)ny / len;
-    double uz = (double)nz / len;
-    double dd = (double)d / len;
-    if (ux < -1e-8 || (fabs(ux) < 1e-8 && uy < -1e-8) ||
-        (fabs(ux) < 1e-8 && fabs(uy) < 1e-8 && uz < 0)) {
-        ux = -ux;
-        uy = -uy;
-        uz = -uz;
-        dd = -dd;
-    }
-    unsigned qx = (unsigned)(int)lround(ux * 64.0);
-    unsigned qy = (unsigned)(int)lround(uy * 64.0);
-    unsigned qz = (unsigned)(int)lround(uz * 64.0);
-    unsigned qd = (unsigned)((int)lround(dd) + delta);
-    unsigned h = qx * 73856093u ^ qy * 19349663u ^ qz * 83492791u ^ qd * 15485863u;
-    return h % PAINTER_HASH;
+    return a->lo.x <= b->hi.x + 1 && b->lo.x <= a->hi.x + 1 &&
+           a->lo.y <= b->hi.y + 1 && b->lo.y <= a->hi.y + 1 &&
+           a->lo.z <= b->hi.z + 1 && b->lo.z <= a->hi.z + 1;
 }
 
 static void painter_prepare(Walk *w)
 {
-    w->hash_head = malloc(PAINTER_HASH * sizeof *w->hash_head);
     w->ranks = calloc((size_t)w->cap, 1);
-    if (!w->hash_head || !w->ranks) {
-        free(w->hash_head);
-        free(w->ranks);
-        w->hash_head = NULL;
-        w->ranks = NULL;
-        return;
-    }
-    for (int i = 0; i < PAINTER_HASH; i++)
-        w->hash_head[i] = -1;
 }
 
 static void painter_free(Walk *w)
 {
-    free(w->polys);
-    free(w->hash_head);
+    mesh_painter_clear(&w->painter);
     free(w->ranks);
-    w->polys = NULL;
-    w->hash_head = NULL;
     w->ranks = NULL;
 }
 
-static int painter_rank(Walk *w, const int *xyz, int n)
+void mesh_painter_clear(MeshPainter *painter)
+{
+    free(painter->polys);
+    *painter = (MeshPainter){0};
+}
+
+int mesh_painter_rank(MeshPainter *painter, const int *xyz, int n)
 {
     PainterPoly neu;
-    if (!w->hash_head || n < 3 || n > PAINTER_VERTS)
+    if (n < 3 || n > PAINTER_VERTS)
         return 0;
     if (!plane_of(xyz, n, &neu.nx, &neu.ny, &neu.nz, &neu.d))
         return 0;
     neu.n = n;
     for (int i = 0; i < n; i++) {
-        neu.p[i].x = (int16_t)xyz[i * 3];
-        neu.p[i].y = (int16_t)xyz[i * 3 + 1];
-        neu.p[i].z = (int16_t)xyz[i * 3 + 2];
-    }
-    int rank = 0;
-    for (int delta = -1; delta <= 1; delta++) {
-        unsigned h = plane_hash(neu.nx, neu.ny, neu.nz, neu.d, delta);
-        for (int i = w->hash_head[h]; i >= 0; i = w->polys[i].next) {
-            int next;
-            if (!polys_overlap(&w->polys[i], &neu))
-                continue;
-            /* Opposite faces of a thin wing share a plane. Pulling the
-             * later one forward would hide the side that faces the camera.
-             * A decal points the same way as the surface it lies on. */
-            if (w->polys[i].nx * neu.nx + w->polys[i].ny * neu.ny +
-                    w->polys[i].nz * neu.nz <= 0)
-                continue;
-            next = w->polys[i].rank + 1;
-            if (next > rank)
-                rank = next;
+        PainterPoint q = {(int16_t)xyz[i * 3], (int16_t)xyz[i * 3 + 1],
+                          (int16_t)xyz[i * 3 + 2]};
+        neu.p[i] = q;
+        if (!i) {
+            neu.lo = q;
+            neu.hi = q;
+            continue;
         }
+        if (q.x < neu.lo.x) neu.lo.x = q.x;
+        if (q.y < neu.lo.y) neu.lo.y = q.y;
+        if (q.z < neu.lo.z) neu.lo.z = q.z;
+        if (q.x > neu.hi.x) neu.hi.x = q.x;
+        if (q.y > neu.hi.y) neu.hi.y = q.y;
+        if (q.z > neu.hi.z) neu.hi.z = q.z;
+    }
+    /* Every earlier polygon whose box touches this one. A plane hash
+     * missed decals: a normal off by a thousandth moves the plane
+     * offset at the origin by several units on a wing far from it. */
+    int rank = 0;
+    for (int i = 0; i < painter->count; i++) {
+        const PainterPoly *old = &painter->polys[i];
+        if (old->rank + 1 <= rank || !boxes_touch(old, &neu))
+            continue;
+        /* Opposite faces of a thin wing share a plane. Pulling the
+         * later one forward would hide the side that faces the camera.
+         * A decal points the same way as the surface it lies on. */
+        if ((double)old->nx * neu.nx + (double)old->ny * neu.ny +
+                (double)old->nz * neu.nz <= 0)
+            continue;
+        if (polys_overlap(old, &neu))
+            rank = old->rank + 1;
     }
     if (rank >= MESH_PAINTER_RANKS)
         rank = MESH_PAINTER_RANKS - 1;
-    if (w->poly_n == w->poly_cap) {
-        int next = w->poly_cap ? w->poly_cap * 2 : 256;
-        PainterPoly *grown = realloc(w->polys, (size_t)next * sizeof *grown);
+    if (painter->count == painter->cap) {
+        int next = painter->cap ? painter->cap * 2 : 256;
+        PainterPoly *grown = realloc(painter->polys, (size_t)next * sizeof *grown);
         if (!grown)
             return rank;
-        w->polys = grown;
-        w->poly_cap = next;
+        painter->polys = grown;
+        painter->cap = next;
     }
     neu.rank = rank;
-    unsigned bucket = plane_hash(neu.nx, neu.ny, neu.nz, neu.d, 0);
-    neu.next = w->hash_head[bucket];
-    w->hash_head[bucket] = w->poly_n;
-    w->polys[w->poly_n++] = neu;
+    painter->polys[painter->count++] = neu;
     return rank;
 }
 
@@ -613,7 +588,7 @@ static void emit(Walk *w, int color, const int *xyz, int n,
     }
     if (unique < 3 || w->verts + (n - 2) * 3 > w->cap)
         return;
-    int rank = painter_rank(w, xyz, n);
+    int rank = w->ranks ? mesh_painter_rank(&w->painter, xyz, n) : 0;
     float r = 0.65f, g = 0.65f, b = 0.62f;
     if (have_palette && color >= 0 && color < 256) {
         r = palette[color][0];
@@ -812,6 +787,53 @@ static int radius_of(int raw)
     return raw * 0x7fff / 65536;
 }
 
+/* A wing roundel sits on the lower skin, but its axis can follow the
+ * upper skin a few degrees away, so half of the disc ends up inside
+ * the wing. The game paints the disc after the wing and never shows
+ * that. Move a disc onto the most recent polygon under its center
+ * when the two planes nearly agree, so the painter rank lifts it. */
+enum { DISC_SNAP_LOOKBACK = 64, DISC_SNAP_DISTANCE = 8 };
+#define DISC_SNAP_COS 0.95
+
+static void disc_snap(const Walk *w, float *cx, float *cy, float *cz,
+                      float *fx, float *fy, float *fz)
+{
+    if (!w->ranks)
+        return;
+    const MeshPainter *painter = &w->painter;
+    int stop = painter->count > DISC_SNAP_LOOKBACK ? painter->count - DISC_SNAP_LOOKBACK : 0;
+    for (int i = painter->count - 1; i >= stop; i--) {
+        const PainterPoly *poly = &painter->polys[i];
+        double len = sqrt((double)poly->nx * poly->nx + (double)poly->ny * poly->ny +
+                          (double)poly->nz * poly->nz);
+        if (len < 1.0)
+            continue;
+        double ux = (double)poly->nx / len;
+        double uy = (double)poly->ny / len;
+        double uz = (double)poly->nz / len;
+        double dist = ux * *cx + uy * *cy + uz * *cz - (double)poly->d / len;
+        double cosine = ux * *fx + uy * *fy + uz * *fz;
+        if (fabs(dist) > DISC_SNAP_DISTANCE || fabs(cosine) < DISC_SNAP_COS)
+            continue;
+        int axis = drop_axis(poly->nx, poly->ny, poly->nz);
+        int u[PAINTER_VERTS], v[PAINTER_VERTS], pu, pv;
+        for (int k = 0; k < poly->n; k++)
+            project_point(axis, poly->p[k].x, poly->p[k].y, poly->p[k].z, &u[k], &v[k]);
+        project_point(axis, (int)lroundf(*cx), (int)lroundf(*cy), (int)lroundf(*cz),
+                      &pu, &pv);
+        if (!halfplane_class(u, v, poly->n, pu, pv))
+            continue;
+        double sign = cosine < 0 ? -1.0 : 1.0;
+        *cx -= (float)(dist * ux);
+        *cy -= (float)(dist * uy);
+        *cz -= (float)(dist * uz);
+        *fx = (float)(sign * ux);
+        *fy = (float)(sign * uy);
+        *fz = (float)(sign * uz);
+        return;
+    }
+}
+
 static void disc(Walk *w, int cx, int cy, int cz, int ax, int ay, int az,
                  int radius, int color)
 {
@@ -831,6 +853,8 @@ static void disc(Walk *w, int cx, int cy, int cz, int ax, int ay, int az,
     fx /= len;
     fy /= len;
     fz /= len;
+    float px = (float)cx, py = (float)cy, pz = (float)cz;
+    disc_snap(w, &px, &py, &pz, &fx, &fy, &fz);
     float hx = fabsf(fx) < 0.9f ? 1.f : 0.f;
     float hy = fabsf(fx) < 0.9f ? 0.f : 1.f;
     float hz = 0;
@@ -848,9 +872,9 @@ static void disc(Walk *w, int cx, int cy, int cz, int ax, int ay, int az,
     for (int i = 0; i < 32; i++) {
         float a = 6.2831853f * (float)i / 32.f;
         float c = cosf(a), s = sinf(a);
-        pts[i * 3] = (int)lroundf((float)cx + (float)radius * (c * ux + s * vx));
-        pts[i * 3 + 1] = (int)lroundf((float)cy + (float)radius * (c * uy + s * vy));
-        pts[i * 3 + 2] = (int)lroundf((float)cz + (float)radius * (c * uz + s * vz));
+        pts[i * 3] = (int)lroundf(px + (float)radius * (c * ux + s * vx));
+        pts[i * 3 + 1] = (int)lroundf(py + (float)radius * (c * uy + s * vy));
+        pts[i * 3 + 2] = (int)lroundf(pz + (float)radius * (c * uz + s * vz));
     }
     emit(w, color, pts, 32, NULL, 0, 0, 0, NULL);
 }
