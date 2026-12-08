@@ -1128,6 +1128,35 @@ static int title_quad(int n, float x, float y, float w, float h,
     return push_quad(title_verts, n, title_cap, x, y, w, h, r, g, b);
 }
 
+/* The largest 4:3 frame that fits the window, centered, in GL window
+ * pixels. One unit is one pixel of the game's 320x200 screen. */
+typedef struct {
+    float ox, oy, sx, sy;
+    int win_h;
+} Frame43;
+
+static Frame43 frame43(int win_w, int win_h)
+{
+    float unit = fminf(win_w / 4.f, win_h / 3.f);
+    Frame43 f = {
+        .ox = (win_w - unit * 4.f) * 0.5f,
+        .oy = (win_h - unit * 3.f) * 0.5f,
+        .sx = unit * 4.f / VGA_WIDTH,
+        .sy = unit * 3.f / VGA_HEIGHT,
+        .win_h = win_h,
+    };
+    return f;
+}
+
+/* (gx, gy) is the top left in game pixels, rows counted downward. */
+static int vga_rect(int n, const Frame43 *f, float gx, float gy, float gw, float gh,
+                    const float rgb[3])
+{
+    float y = (float)f->win_h - f->oy - (gy + gh) * f->sy;
+    return title_quad(n, f->ox + gx * f->sx, y, gw * f->sx, gh * f->sy,
+                      rgb[0], rgb[1], rgb[2]);
+}
+
 /* 6511 centers each line in the clip rectangle. The intro sets that
  * rectangle to the full frame (0,0)–(319,199) on every view, which
  * puts the first line on row 85 and the second 20 rows lower. The
@@ -1138,13 +1167,9 @@ static int blit_line(int n, int win_w, int win_h, int gx, int gy,
 {
     /* The game drew on a 4:3 screen, so a 320x200 pixel is 1.2 times
      * taller than wide. Lay the text out on the largest 4:3 frame that
-     * fits the window, centered, instead of stretching it to the
-     * window's aspect. */
-    float unit = fminf(win_w / 4.f, win_h / 3.f);
-    float sx = unit * 4.f / VGA_WIDTH;
-    float sy = unit * 3.f / VGA_HEIGHT;
-    float ox = (win_w - unit * 4.f) * 0.5f;
-    float oy = (win_h - unit * 3.f) * 0.5f;
+     * fits the window instead of stretching it to the window's aspect. */
+    Frame43 f = frame43(win_w, win_h);
+    const float rgb[3] = {r, g, b};
     int pen = gx;
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
         if (*p >= 128)
@@ -1155,9 +1180,7 @@ static int blit_line(int n, int win_w, int win_h, int gx, int gy,
             for (int col = 0; col < width && col < 8; col++) {
                 if (!(bits & (0x80 >> col)))
                     continue;
-                float x = ox + (pen + col) * sx;
-                float y = (float)win_h - oy - (gy + row + 1) * sy;
-                n = title_quad(n, x, y, sx, sy, r, g, b);
+                n = vga_rect(n, &f, (float)(pen + col), (float)(gy + row), 1, 1, rgb);
             }
         }
         pen += width;
@@ -1202,6 +1225,323 @@ static int push_text(float *verts, int n, int cap, float x, float y, const char 
         x += 12.f;
     }
     return n;
+}
+
+static int glyph_bit(unsigned char c, int col, int row)
+{
+    if (c >= 128 || row < 0 || row > 7 || col < 0 || col > 7)
+        return 0;
+    return (font.row[c][row] & (0x80 >> col)) != 0;
+}
+
+/* The game's dialogs draw lettering in three shades. A pixel with no
+ * ink above it is dark, the rest of the stroke is mid, and the pixel
+ * under a stroke is light, so text looks pressed into the panel.
+ * Without light, the text is flat in dark. */
+static int vga_text(int n, const Frame43 *f, int gx, int gy, const char *text,
+                    const float dark[3], const float mid[3], const float light[3])
+{
+    int pen = gx;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (*p >= 128)
+            continue;
+        int width = font.width[*p];
+        if (width > 8)
+            width = 8;
+        for (int row = 0; row <= 8; row++) {
+            for (int col = 0; col < width; col++) {
+                int ink = glyph_bit(*p, col, row);
+                int above = glyph_bit(*p, col, row - 1);
+                const float *rgb = NULL;
+                if (ink)
+                    rgb = light && above ? mid : dark;
+                else if (above && light)
+                    rgb = light;
+                if (rgb)
+                    n = vga_rect(n, f, (float)(pen + col), (float)(gy + row), 1, 1, rgb);
+            }
+        }
+        pen += width;
+    }
+    return n;
+}
+
+/* Colors from the game's PREFERENCES dialog. */
+static const float ui_black[3] = {0.f, 0.f, 0.f};
+static const float ui_white[3] = {243 / 255.f, 243 / 255.f, 243 / 255.f};
+static const float ui_panel[3] = {130 / 255.f, 113 / 255.f, 113 / 255.f};
+static const float ui_panel_light[3] = {162 / 255.f, 113 / 255.f, 130 / 255.f};
+static const float ui_panel_dark[3] = {113 / 255.f, 81 / 255.f, 97 / 255.f};
+static const float ui_title_ink[3] = {48 / 255.f, 32 / 255.f, 48 / 255.f};
+static const float ui_face[3] = {97 / 255.f, 113 / 255.f, 162 / 255.f};
+static const float ui_face_light[3] = {130 / 255.f, 162 / 255.f, 195 / 255.f};
+static const float ui_face_dark[3] = {65 / 255.f, 97 / 255.f, 146 / 255.f};
+static const float ui_face_ink[3] = {32 / 255.f, 32 / 255.f, 81 / 255.f};
+
+enum {
+    MENU_ASPECT,
+    MENU_WIRE,
+    MENU_OPTIONS,
+    MENU_OK = MENU_OPTIONS,
+    MENU_ROWS,
+    MENU_CHOICES = 2,
+    MENU_X = 64,
+    MENU_W = 192,
+    MENU_H = 88,
+    MENU_Y = (VGA_HEIGHT - MENU_H) / 2,
+    MENU_ROW_Y = MENU_Y + 22,
+    MENU_ROW_STEP = 18,
+    MENU_BUTTON_W = 35,
+    MENU_BUTTON_H = 14,
+    MENU_BUTTONS_X = MENU_X + MENU_W - 8 - 2 * (MENU_BUTTON_W + 1),
+    MENU_OK_W = 56,
+    MENU_OK_X = MENU_X + (MENU_W - MENU_OK_W) / 2,
+    MENU_OK_Y = MENU_Y + MENU_H - 24,
+    MENU_STICK_PRESS = 20000,
+    MENU_STICK_RELEASE = 12000,
+};
+
+static const char *const menu_label[MENU_OPTIONS] = {"Aspect ratio", "Wireframe"};
+static const char *const menu_choice[MENU_OPTIONS][MENU_CHOICES] = {
+    {"Full", "4:3"},
+    {"Off", "On"},
+};
+
+typedef struct {
+    int open;
+    int focus;
+    int stick_x, stick_y;
+    int *value[MENU_OPTIONS];
+} Menu;
+
+static void menu_set(Menu *menu, int row, int choice)
+{
+    if (row < 0 || row >= MENU_OPTIONS)
+        return;
+    if (choice < 0)
+        choice = 0;
+    if (choice >= MENU_CHOICES)
+        choice = MENU_CHOICES - 1;
+    *menu->value[row] = choice;
+}
+
+/* A raised button has a light top and left edge and a dark bottom and
+ * right edge. A pressed one is flat and sits a pixel lower and to the
+ * right, which leaves the black backing showing above and left of it. */
+static int vga_button(int n, const Frame43 *f, int x, int y, int w, int h,
+                      const char *text, int pressed)
+{
+    if (pressed) {
+        n = vga_rect(n, f, (float)x + 1, (float)y + 1, (float)w - 1, (float)h - 1, ui_face);
+    } else {
+        n = vga_rect(n, f, (float)x, (float)y, (float)w, (float)h, ui_face_dark);
+        n = vga_rect(n, f, (float)x, (float)y, (float)w - 1, (float)h - 1, ui_face_light);
+        n = vga_rect(n, f, (float)x + 1, (float)y + 1, (float)w - 2, (float)h - 2, ui_face);
+    }
+    int tx = x + (w - string_px(text)) / 2 + pressed;
+    int ty = y + (h - 9) / 2 + 1 + pressed;
+    return vga_text(n, f, tx, ty, text, ui_face_ink, ui_face_dark, ui_face_light);
+}
+
+static int build_menu(const Menu *menu, int win_w, int win_h)
+{
+    if (!menu->open)
+        return 0;
+    Frame43 f = frame43(win_w, win_h);
+    int n = 0;
+    n = vga_rect(n, &f, MENU_X - 1, MENU_Y - 1, MENU_W + 2, MENU_H + 2, ui_black);
+    n = vga_rect(n, &f, MENU_X, MENU_Y, MENU_W, MENU_H, ui_panel_dark);
+    n = vga_rect(n, &f, MENU_X, MENU_Y, MENU_W - 1, MENU_H - 1, ui_panel_light);
+    n = vga_rect(n, &f, MENU_X + 1, MENU_Y + 1, MENU_W - 2, MENU_H - 2, ui_panel);
+    const char *title = "DEBUG";
+    n = vga_text(n, &f, MENU_X + (MENU_W - string_px(title)) / 2, MENU_Y + 5, title,
+                 ui_title_ink, ui_panel_dark, ui_panel_light);
+    for (int row = 0; row < MENU_OPTIONS; row++) {
+        int y = MENU_ROW_Y + row * MENU_ROW_STEP;
+        int focus = menu->focus == row;
+        if (focus)
+            n = vga_text(n, &f, MENU_X + 9, y + 4, menu_label[row],
+                         ui_black, ui_black, NULL);
+        n = vga_text(n, &f, MENU_X + 8, y + 3, menu_label[row],
+                     focus ? ui_white : ui_black, focus ? ui_white : ui_black, NULL);
+        n = vga_rect(n, &f, MENU_BUTTONS_X - 2, y - 2,
+                     MENU_CHOICES * (MENU_BUTTON_W + 1) + 3, MENU_BUTTON_H + 4,
+                     focus ? ui_white : ui_black);
+        n = vga_rect(n, &f, MENU_BUTTONS_X - 1, y - 1,
+                     MENU_CHOICES * (MENU_BUTTON_W + 1) + 1, MENU_BUTTON_H + 2, ui_black);
+        for (int c = 0; c < MENU_CHOICES; c++)
+            n = vga_button(n, &f, MENU_BUTTONS_X + c * (MENU_BUTTON_W + 1), y,
+                           MENU_BUTTON_W, MENU_BUTTON_H, menu_choice[row][c],
+                           *menu->value[row] == c);
+    }
+    int focus = menu->focus == MENU_OK;
+    n = vga_rect(n, &f, MENU_OK_X - 2, MENU_OK_Y - 2, MENU_OK_W + 4, MENU_BUTTON_H + 4,
+                 focus ? ui_white : ui_black);
+    n = vga_rect(n, &f, MENU_OK_X - 1, MENU_OK_Y - 1, MENU_OK_W + 2, MENU_BUTTON_H + 2,
+                 ui_black);
+    return vga_button(n, &f, MENU_OK_X, MENU_OK_Y, MENU_OK_W, MENU_BUTTON_H, "OK", 0);
+}
+
+/* The row and choice under a point in game pixels: choice -1 is the
+ * row's label, and row MENU_OK is the OK button. Returns 0 off any. */
+static int menu_hit(float gx, float gy, int *row, int *choice)
+{
+    for (int r = 0; r < MENU_OPTIONS; r++) {
+        float y = (float)(MENU_ROW_Y + r * MENU_ROW_STEP);
+        if (gy < y - 1 || gy >= y + MENU_BUTTON_H + 1 || gx < MENU_X || gx >= MENU_X + MENU_W)
+            continue;
+        *row = r;
+        *choice = -1;
+        for (int c = 0; c < MENU_CHOICES; c++) {
+            float x = (float)(MENU_BUTTONS_X + c * (MENU_BUTTON_W + 1));
+            if (gx >= x && gx < x + MENU_BUTTON_W + 1)
+                *choice = c;
+        }
+        return 1;
+    }
+    if (gx >= MENU_OK_X && gx < MENU_OK_X + MENU_OK_W &&
+        gy >= MENU_OK_Y && gy < MENU_OK_Y + MENU_BUTTON_H) {
+        *row = MENU_OK;
+        *choice = -1;
+        return 1;
+    }
+    return 0;
+}
+
+static void menu_mouse(SDL_Window *window, float x, float y, float *gx, float *gy)
+{
+    int ww = 1, wh = 1, pw = 1, ph = 1;
+    SDL_GetWindowSize(window, &ww, &wh);
+    SDL_GetWindowSizeInPixels(window, &pw, &ph);
+    Frame43 f = frame43(pw, ph);
+    float px = ww ? x * (float)pw / (float)ww : 0;
+    float py = wh ? y * (float)ph / (float)wh : 0;
+    *gx = (px - f.ox) / f.sx;
+    *gy = (py - f.oy) / f.sy;
+}
+
+static void menu_move(Menu *menu, int dx, int dy)
+{
+    if (dy)
+        menu->focus = (menu->focus + dy + MENU_ROWS) % MENU_ROWS;
+    if (dx && menu->focus < MENU_OPTIONS)
+        menu_set(menu, menu->focus, *menu->value[menu->focus] + dx);
+}
+
+/* Enter, Space, A, and a click on OK close the menu. On an option
+ * row they step to the next choice. */
+static void menu_activate(Menu *menu)
+{
+    if (menu->focus == MENU_OK) {
+        menu->open = 0;
+        return;
+    }
+    int *value = menu->value[menu->focus];
+    *value = (*value + 1) % MENU_CHOICES;
+}
+
+/* A stick tilt moves once and again only after it returns near center. */
+static int stick_step(int *latched, int value)
+{
+    int dir = value > MENU_STICK_PRESS ? 1 : value < -MENU_STICK_PRESS ? -1 : 0;
+    if (abs(value) < MENU_STICK_RELEASE) {
+        *latched = 0;
+        return 0;
+    }
+    if (!dir || dir == *latched)
+        return 0;
+    *latched = dir;
+    return dir;
+}
+
+/* Handles an event while the menu is open. */
+static void menu_event(Menu *menu, SDL_Window *window, const SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_KEY_DOWN) {
+        switch (event->key.key) {
+        case SDLK_ESCAPE:
+        case SDLK_M:
+            if (!event->key.repeat)
+                menu->open = 0;
+            break;
+        case SDLK_UP:
+        case SDLK_W:
+            menu_move(menu, 0, -1);
+            break;
+        case SDLK_DOWN:
+        case SDLK_S:
+            menu_move(menu, 0, 1);
+            break;
+        case SDLK_LEFT:
+        case SDLK_A:
+            menu_move(menu, -1, 0);
+            break;
+        case SDLK_RIGHT:
+        case SDLK_D:
+            menu_move(menu, 1, 0);
+            break;
+        case SDLK_RETURN:
+        case SDLK_KP_ENTER:
+        case SDLK_SPACE:
+            if (!event->key.repeat)
+                menu_activate(menu);
+            break;
+        default:
+            break;
+        }
+    } else if (event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        switch (event->gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_START:
+        case SDL_GAMEPAD_BUTTON_EAST:
+            menu->open = 0;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP:
+            menu_move(menu, 0, -1);
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+            menu_move(menu, 0, 1);
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+            menu_move(menu, -1, 0);
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+            menu_move(menu, 1, 0);
+            break;
+        case SDL_GAMEPAD_BUTTON_SOUTH:
+            menu_activate(menu);
+            break;
+        default:
+            break;
+        }
+    } else if (event->type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+        if (event->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX)
+            menu_move(menu, stick_step(&menu->stick_x, event->gaxis.value), 0);
+        if (event->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)
+            menu_move(menu, 0, stick_step(&menu->stick_y, event->gaxis.value));
+    } else if (event->type == SDL_EVENT_MOUSE_MOTION) {
+        float gx, gy;
+        int row, choice;
+        menu_mouse(window, event->motion.x, event->motion.y, &gx, &gy);
+        if (menu_hit(gx, gy, &row, &choice))
+            menu->focus = row;
+    } else if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        if (event->button.button == SDL_BUTTON_RIGHT) {
+            menu->open = 0;
+            return;
+        }
+        if (event->button.button != SDL_BUTTON_LEFT)
+            return;
+        float gx, gy;
+        int row, choice;
+        menu_mouse(window, event->button.x, event->button.y, &gx, &gy);
+        if (!menu_hit(gx, gy, &row, &choice))
+            return;
+        menu->focus = row;
+        if (row == MENU_OK)
+            menu->open = 0;
+        else if (choice >= 0)
+            menu_set(menu, row, choice);
+    }
 }
 
 static int mkdir_parents(char *path)
@@ -2293,6 +2633,25 @@ static void append_shadow(float **buffer, int *count, int *capacity,
 }
 
 /* 3 means the GL context could not be created, so the caller may retry under Xvfb. */
+/* The free camera holds the mouse. The menu lends it back. */
+static void menu_open(Menu *menu, SDL_Window *window)
+{
+    menu->open = 1;
+    menu->stick_x = 0;
+    menu->stick_y = 0;
+    SDL_SetWindowRelativeMouseMode(window, false);
+}
+
+static void menu_close(SDL_Window *window, FreeCam *cam)
+{
+    if (!cam->on)
+        return;
+    SDL_SetWindowRelativeMouseMode(window, true);
+    cam->eat_mouse = 2;
+    cam->mouse_dx = 0;
+    cam->mouse_dy = 0;
+}
+
 static int play(Film *film, const int *capture_frame, const char *const *capture_path,
                 int capture_n)
 {
@@ -2378,7 +2737,9 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     double pad_step_until = 0;
     int film_cam = 1;
     int wire = 0;
+    int aspect43 = 0;
     int full_bright = 0;
+    Menu menu = {.value = {[MENU_ASPECT] = &aspect43, [MENU_WIRE] = &wire}};
     int capture_i = 0;
     FreeCam cam = {0};
     cam.zoom = FLIGHT_DEFAULT_ZOOM;
@@ -2397,6 +2758,32 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         while (!capturing && SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT)
                 running = 0;
+            if (menu.open) {
+                if (event.type == SDL_EVENT_GAMEPAD_REMOVED ||
+                    event.type == SDL_EVENT_GAMEPAD_ADDED) {
+                    /* Handled below. */
+                } else if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+                    continue;
+                } else {
+                    if (!(event.type >= SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+                          event.type <= SDL_EVENT_GAMEPAD_BUTTON_UP) ||
+                        (pad && event.gbutton.which == SDL_GetGamepadID(pad)))
+                        menu_event(&menu, window, &event);
+                    if (!menu.open)
+                        menu_close(window, &cam);
+                    continue;
+                }
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_M &&
+                !event.key.repeat) {
+                menu_open(&menu, window);
+                continue;
+            }
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+                event.button.button == SDL_BUTTON_RIGHT) {
+                menu_open(&menu, window);
+                continue;
+            }
             if (event.type == SDL_EVENT_KEY_DOWN) {
                 if (event.key.key == SDLK_ESCAPE)
                     running = 0;
@@ -2447,6 +2834,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 open_gamepad(&pad);
             } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && pad &&
                        event.gbutton.which == SDL_GetGamepadID(pad)) {
+                if (event.gbutton.button == SDL_GAMEPAD_BUTTON_START)
+                    menu_open(&menu, window);
                 if (event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK)
                     free_set(window, &cam, !cam.on);
                 if (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH)
@@ -2477,8 +2866,10 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             dt = (double)(now - last) / 1000.0;
             last = now;
             double pad_dt = dt > 0.1 ? 0.1 : dt;
-            seek_pad(pad, &film_time, pad_dt, &pad_seek, &pad_seek_until);
-            step_pad(pad, &film_time, pad_dt, &pad_step, &pad_step_until, &paused);
+            /* The menu owns the gamepad while it is open. */
+            SDL_Gamepad *play_pad = menu.open ? NULL : pad;
+            seek_pad(play_pad, &film_time, pad_dt, &pad_seek, &pad_seek_until);
+            step_pad(play_pad, &film_time, pad_dt, &pad_step, &pad_step_until, &paused);
             if (!paused)
                 film_time += dt * TICK_HZ;
             if (film_time < 0)
@@ -2502,7 +2893,26 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             use_film = 0;
         int w = 1, h = 1;
         SDL_GetWindowSizeInPixels(window, &w, &h);
-        glViewport(0, 0, w, h);
+        /* 4:3 draws the scene on the largest 4:3 frame in the window,
+         * the shape of the game's screen, with black bars beside it. */
+        int vx = 0, vy = 0, vw = w, vh = h;
+        if (aspect43) {
+            Frame43 f43 = frame43(w, h);
+            vx = (int)lroundf(f43.ox);
+            vy = (int)lroundf(f43.oy);
+            vw = w - 2 * vx;
+            vh = h - 2 * vy;
+            if (vw < 1)
+                vw = 1;
+            if (vh < 1)
+                vh = 1;
+            glViewport(0, 0, w, h);
+            glClearColor(0.f, 0.f, 0.f, 1.f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glScissor(vx, vy, vw, vh);
+            glEnable(GL_SCISSOR_TEST);
+        }
+        glViewport(vx, vy, vw, vh);
         float sat = 1.f, bri = 1.f;
         grade_at(film, film_time, &sat, &bri);
         /* B holds channel 14 at full. That covers the title plate and
@@ -2518,7 +2928,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         float eye_x = -80, eye_y = 40, eye_z = -120;
         float at_x = 0, at_y = 0, at_z = 0;
         float fovy = 0.9f;
-        float aspect = h ? (float)w / (float)h : 1.f;
+        float aspect = (float)vw / (float)vh;
         int film_view = 0;
         float view[16];
         if (use_film) {
@@ -2546,7 +2956,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 free_seed(&cam, view, hx, hy, hz, film_view, eye_x, eye_y, eye_z, shot.zoom);
             }
             float step_dt = dt > 0.1 ? 0.1f : (float)dt;
-            free_move(&cam, pad, step_dt);
+            if (!menu.open)
+                free_move(&cam, pad, step_dt);
             free_view(&cam, aspect, view, &fovy);
         }
         float proj[16], mvp[16];
@@ -2792,6 +3203,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         /* Index 255 is outside the graded 240-color table. */
         glUniform1f(sat_loc, 1.f);
         glUniform1f(bri_loc, 1.f);
+        glViewport(0, 0, w, h);
+        glDisable(GL_SCISSOR_TEST);
         if (!cam.on) {
             float title_m[16];
             ortho(title_m, (float)w, (float)h);
@@ -2879,6 +3292,12 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), hud + 3);
             glDrawArrays(GL_TRIANGLES, 0, nhud);
         }
+        int nmenu = build_menu(&menu, w, h);
+        if (nmenu) {
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), title_verts);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), title_verts + 3);
+            glDrawArrays(GL_TRIANGLES, 0, nmenu);
+        }
         SDL_GL_SwapWindow(window);
     }
     if (pad)
@@ -2932,7 +3351,14 @@ static void print_help(void)
          "follow the film.\n"
          "Shift, or X, moves faster. The d-pad seeks the same two seconds as\n"
          "Left and Right, including while that camera is on. A click on\n"
-         "the timeline does not seek while it is on.");
+         "the timeline does not seek while it is on.\n"
+         "M, the right mouse button, or the gamepad Start button opens a\n"
+         "debug menu drawn like the game's dialogs. Up and Down, W and S,\n"
+         "the d-pad, the left stick, or the mouse pick a row. Left and\n"
+         "Right pick a choice, and Enter, Space, A, or a click steps it.\n"
+         "Escape, M, B, Start, or OK closes the menu. Aspect ratio Full\n"
+         "fills the window. 4:3 keeps the game's screen shape with black\n"
+         "bars. Wireframe matches L.");
 }
 
 static void use_software_mesa(void)
