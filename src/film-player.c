@@ -1975,21 +1975,22 @@ static void draw_billboards(const MeshBillboard *sprites, int count,
 }
 
 /* Opcode 28. The ring lies in the view plane through the center, which
- * is how the game projects that one radius. Column 0 of view is right
- * and column 1 is up, in the same space as the center. */
+ * is how the game projects that one radius. Row 0 of view is right and
+ * row 1 is up, in the same space as the center. */
 static void draw_circles(const MeshCircle *circles, int count, const float view[16],
                          int wire)
 {
     enum { STEPS = 16 };
     for (int i = 0; i < count; i++) {
         const MeshCircle *circle = &circles[i];
+        float center[3] = {circle->x, circle->y, circle->z};
         float ring[STEPS][6];
         for (int step = 0; step < STEPS; step++) {
             float angle = 6.2831853f * (float)step / (float)STEPS;
             float c = cosf(angle), s = sinf(angle);
             float *v = ring[step];
             for (int axis = 0; axis < 3; axis++)
-                v[axis] = circle->x + circle->radius *
+                v[axis] = center[axis] + circle->radius *
                           (c * view[axis * 4] + s * view[axis * 4 + 1]);
             v[3] = circle->r;
             v[4] = circle->g;
