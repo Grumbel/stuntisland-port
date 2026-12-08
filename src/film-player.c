@@ -614,8 +614,8 @@ static void grade_at(const Film *film, double time, float *sat, float *bri)
             saturation = (int)lround(saturation + (film->shots[next].saturation - saturation) * u);
         }
     }
-    *sat = round_high(saturation) / PALETTE_GRADE_UNITY;
-    *bri = round_high(brightness) / PALETTE_GRADE_UNITY;
+    *sat = round_high(saturation) / (float)PALETTE_GRADE_UNITY;
+    *bri = round_high(brightness) / (float)PALETTE_GRADE_UNITY;
 }
 
 static int runtime_channel_at(const Film *film, int tick, bool gear)
