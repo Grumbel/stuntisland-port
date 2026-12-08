@@ -121,9 +121,12 @@ The step routine reads command bytes until 0xFF.
             frame leave the last one showing. The window title is
             the first card's top line.
 0x9B        One byte, the object count.
-0x9C        Queues a sound for forward playback. The byte's bit 4
-            selects one of two pending slots. The u16 is the sound
-            resource id. A reverse scan skips the three bytes.
+0x9C        Queues a sound for forward playback: a flag byte, then
+            the u16 sound id. Bit 4 of the flag selects one of two
+            pending slots, so the last 0x9C per slot in a packet
+            wins. A reverse scan skips the three bytes. After the
+            frame 64c4 plays each pending id through 9fcb, only
+            while the film rate word is 0x100.
 0x9A        Unused. The player executes int3.
 
 Positions use the same units as a .SET prop. A horizontal dword is
@@ -238,7 +241,44 @@ offset 0x80 + c×8, high bit on the left. The ink is palette index
 255, white in the cockpit scheme, with the same glyph in color 0
 one pixel to the right drawn underneath. The grade does not apply
 to that ink.
-Film audio playback is still unsupported.
+Sound ids work like shape ids. The high byte names the archive (C0
+MUSIC1, C1 MUSIC2, C3 COMMNSND.SMP, C4 SNDFX1.SMP, C5 SNDFX2.SMP),
+and low byte N is resource N − 2. In an .SMP bank, entry 0 of the
+name table is the bank title, so the cue's name is entry N − 1.
+Music banks have no title entry. The first resource byte picks the
+player (smp.txt, ess.txt, xmidi.txt):
+
+0, 1, 2     digitized, through the Sound Blaster driver's voices
+3           XMIDI music, through AIL. The game opens the .XMM banks.
+4           PC speaker
+
+The flag byte:
+
+bit 4       game channel 1 or 2, which is also the driver voice. A
+            cue first stops whatever that channel holds, music too.
+            The 12-byte "Silence" cue C31E is how films end a loop.
+bit 7       loop a digitized cue (driver flag 8)
+bits 0-3    a digitized cue's volume is (flag & 0xF) >> 2, 0 to 3,
+            which picks a driver xlat table. Music volume is
+            ((flag & 0xF) + 1) × 100 / 16 percent of the sequence.
+
+Starting music also stops the previous music. The films only use
+types 0, 2, and 3, for example INTRO's "Quiet on the set." (C311),
+the clapper (C31C), and "Cut." (C30D), the looped "*Prop" engine
+(C302), and CTRY's "country" theme (C010).
+
+The player plays these cues. It loads STUNT.EXE's resident Sound
+Blaster driver into Unicorn and runs its voice start (06AC in the
+driver segment) and its interrupt mixer (0F77) to decode every
+digitized cue to 6944 Hz PCM. Two voices mix as the driver does, a +
+b − 0x80 with saturation. A small XMIDI sequencer at 120 Hz drives
+FluidSynth with the XMM bank, scaling controller 7 by the sequence
+volume and following the FOR and NEXT loop controllers 116 and 117.
+A seek or a resume replays the state of both channels at that time:
+the latest cue on each channel, started partway in, and the music
+fast-forwarded silently. Pausing pauses the sound, and the sound
+stops at the film's end. STUNT_SOUNDFONT names the SoundFont, and an
+empty value mutes music.
 Playback advances the film clock at 50 ticks per second. Left and
 Right seek two seconds, and the d-pad seeks the same way, including
 while the free camera is on. Comma and period, and LB and RB, step

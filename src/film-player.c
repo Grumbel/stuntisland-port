@@ -10,6 +10,7 @@
  * offscreen driver and Mesa llvmpipe, then Xvfb if that driver cannot
  * create a context. */
 
+#include "film-audio.h"
 #include "island.h"
 #include "mesh.h"
 
@@ -166,6 +167,8 @@ typedef struct {
     Shot *shots;
     int card_count;
     Card *cards;
+    int cue_count;
+    FilmCue *cues;
     Slot slots[MAX_SLOTS];
 } Film;
 
@@ -256,6 +259,22 @@ static bool add_card(Film *film, int time, int on, const char *top, const char *
     return true;
 }
 
+/* 0x9C fills one of two pending slots, picked by bit 4 of its flag.
+ * The last write in a packet wins and 64c4 plays both after the frame. */
+static bool add_cues(Film *film, const FilmCue pending[2])
+{
+    for (int i = 0; i < 2; i++) {
+        if (!pending[i].id)
+            continue;
+        FilmCue *grown = realloc(film->cues, (size_t)(film->cue_count + 1) * sizeof *grown);
+        if (!grown)
+            return false;
+        film->cues = grown;
+        film->cues[film->cue_count++] = pending[i];
+    }
+    return true;
+}
+
 static bool add_sample(Slot *slot, Sample sample)
 {
     if (slot->count == slot->capacity) {
@@ -332,6 +351,7 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
         clock += (int)dt;
         Sample pending[MAX_SLOTS];
         memset(pending, 0, sizeof pending);
+        FilmCue cues[2] = {{0}, {0}};
 
         while (pos < size) {
             unsigned op = data[pos++];
@@ -433,6 +453,8 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
             } else if (op == FILM_PLAY_SOUND) {
                 if (!need(pos, 3, size))
                     return false;
+                uint8_t flag = data[pos];
+                cues[(flag >> 4) & 1] = (FilmCue){clock, flag, rd16(data + pos + 1)};
                 pos += 3;
             } else {
                 return false;
@@ -443,6 +465,8 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
         unsigned span = rd16(data + pos);
         pos += 2;
         if (start + span != pos)
+            return false;
+        if (!add_cues(film, cues))
             return false;
         film->packets++;
         Shot *grown = realloc(film->shots, (size_t)film->packets * sizeof *grown);
@@ -475,6 +499,7 @@ static void free_film(Film *film)
 {
     free(film->shots);
     free(film->cards);
+    free(film->cues);
     for (int i = 0; i < MAX_SLOTS; i++) {
         free(film->slots[i].samples);
         free(film->slots[i].shapes.keys);
@@ -1738,8 +1763,13 @@ static void load_font(const char *res_dir)
     load_pfont(path);
 }
 
+/* The RES directory the world came from. Sound reads it too. */
+static char *world_res_dir;
+
 static void load_world(const char *res_dir)
 {
+    free(world_res_dir);
+    world_res_dir = strdup(res_dir);
     mesh_load(res_dir);
     load_font(res_dir);
     char exe[1600];
@@ -3099,6 +3129,10 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     int capture_i = 0;
     FreeCam cam = {0};
     cam.zoom = FLIGHT_DEFAULT_ZOOM;
+    FilmAudio *audio = NULL;
+    if (!capturing)
+        audio = film_audio_open(world_res_dir, getenv("STUNT_SOUNDFONT"), film->cues,
+                                film->cue_count, TICK_HZ);
     Uint64 last = SDL_GetTicks();
     int running = 1;
     double dt = 0;
@@ -3232,6 +3266,9 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 film_time = 0;
             if (film->frames > 0 && film_time > film->frames)
                 film_time = film->frames;
+            /* The game stops its sound when the film ends. */
+            film_audio_update(audio, film_time,
+                              !paused && (film->frames <= 0 || film_time < film->frames));
         }
 
         Shot shot = shot_at(film, film_time);
@@ -3628,6 +3665,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         }
         SDL_GL_SwapWindow(window);
     }
+    film_audio_close(audio);
     if (pad)
         SDL_CloseGamepad(pad);
     free(billboards);

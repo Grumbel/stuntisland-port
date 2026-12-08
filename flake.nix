@@ -100,14 +100,16 @@ HELP
           };
           frame-viewer = mkNative "stunt-frame-viewer" "frame-viewer.c video.c"
             [ pkgs.sdl3 ] "sdl3";
-          film-player = (mkNative "stunt-film" "film-player.c mesh.c island.c mz.c"
-            [ pkgs.sdl3 pkgs.libglvnd ] "sdl3 glesv2").overrideAttrs (old: {
+          film-player = (mkNative "stunt-film" "film-player.c film-audio.c mesh.c island.c mz.c signature.c"
+            [ pkgs.sdl3 pkgs.libglvnd pkgs.unicorn pkgs.fluidsynth ] "sdl3 glesv2 unicorn fluidsynth").overrideAttrs (old: {
               nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.makeWrapper ];
               postInstall = ''
                 wrapProgram "$out/bin/stunt-film" \
                   --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.innoextract pkgs.coreutils pkgs.xvfb-run ]} \
                   --set STUNT_MESA_DRIVERS ${pkgs.mesa}/lib/dri \
-                  --set STUNT_MESA_EGL ${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
+                  --set STUNT_MESA_EGL ${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json \
+                  --set-default STUNT_SOUNDFONT \
+                  "${pkgs.soundfont-generaluser-gs}/share/soundfonts/GeneralUser-GS.sf2"
               '';
             });
           stunt-sdl3 = (mkNative "stunt-sdl3" "startup-probe.c mz.c dos.c video.c sound.c midi.c controls.c render.c signature.c hires.c report.c scene.c wide.c"
