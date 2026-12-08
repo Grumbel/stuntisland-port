@@ -187,6 +187,7 @@ typedef struct {
     int rank_verts[MESH_PAINTER_RANKS];
     Mesh effects;
     int line_cap;
+    int stroke_cap;
     int billboard_cap;
     int circle_cap;
     MeshPainter painter;
@@ -714,9 +715,120 @@ static void model_point(Walk *w, const Matrix *rotation, int slot,
              (int)lroundf(m[2][0] * x + m[2][1] * y + m[2][2] * z));
 }
 
+/* How many earlier polygons a line may look back for the one it lies
+ * inside. A cross outline follows its cross and wing directly. */
+enum { STROKE_LOOKBACK = 64 };
+
+/* The polygon a line lies inside: the most recent one whose plane
+ * holds both ends and whose inside holds the middle. A line along an
+ * edge, such as a strut on a fuselage seam, has no host and stays a
+ * line. rank is one past every earlier polygon on that plane, facing
+ * the same way, that touches the line. */
+static int stroke_host(const Walk *w, const int *a, const int *b, MeshStroke *stroke)
+{
+    if (!w->ranks)
+        return 0;
+    const MeshPainter *painter = &w->painter;
+    PainterPoint ends[2] = {
+        {(int16_t)a[0], (int16_t)a[1], (int16_t)a[2]},
+        {(int16_t)b[0], (int16_t)b[1], (int16_t)b[2]},
+    };
+    if (ends[0].x == ends[1].x && ends[0].y == ends[1].y && ends[0].z == ends[1].z)
+        return 0;
+    int mid[3] = {(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2};
+    const PainterPoly *host = NULL;
+    int stop = painter->count > STROKE_LOOKBACK ? painter->count - STROKE_LOOKBACK : 0;
+    for (int i = painter->count - 1; i >= stop && !host; i--) {
+        const PainterPoly *poly = &painter->polys[i];
+        if (!points_near_plane(poly, ends, 2))
+            continue;
+        int axis = drop_axis(poly->nx, poly->ny, poly->nz);
+        int u[PAINTER_VERTS], v[PAINTER_VERTS], pu, pv;
+        for (int k = 0; k < poly->n; k++)
+            project_point(axis, poly->p[k].x, poly->p[k].y, poly->p[k].z, &u[k], &v[k]);
+        project_point(axis, mid[0], mid[1], mid[2], &pu, &pv);
+        if (halfplane_class(u, v, poly->n, pu, pv) == 1)
+            host = poly;
+    }
+    if (!host)
+        return 0;
+    PainterPoint lo = ends[0], hi = ends[0];
+    if (ends[1].x < lo.x) lo.x = ends[1].x;
+    if (ends[1].y < lo.y) lo.y = ends[1].y;
+    if (ends[1].z < lo.z) lo.z = ends[1].z;
+    if (ends[1].x > hi.x) hi.x = ends[1].x;
+    if (ends[1].y > hi.y) hi.y = ends[1].y;
+    if (ends[1].z > hi.z) hi.z = ends[1].z;
+    int rank = 0;
+    for (int i = 0; i < painter->count; i++) {
+        const PainterPoly *poly = &painter->polys[i];
+        if (poly->rank + 1 <= rank ||
+            poly->lo.x > hi.x + 1 || lo.x > poly->hi.x + 1 ||
+            poly->lo.y > hi.y + 1 || lo.y > poly->hi.y + 1 ||
+            poly->lo.z > hi.z + 1 || lo.z > poly->hi.z + 1)
+            continue;
+        if ((double)poly->nx * host->nx + (double)poly->ny * host->ny +
+                (double)poly->nz * host->nz <= 0)
+            continue;
+        if (points_near_plane(poly, ends, 2))
+            rank = poly->rank + 1;
+    }
+    if (rank >= MESH_PAINTER_RANKS)
+        rank = MESH_PAINTER_RANKS - 1;
+    /* Newell's normal in mesh space, where Y points up. */
+    double nx = 0, ny = 0, nz = 0;
+    for (int k = 0; k < host->n; k++) {
+        const PainterPoint *p = &host->p[k];
+        const PainterPoint *q = &host->p[k + 1 == host->n ? 0 : k + 1];
+        double py = -p->y, qy = -q->y;
+        ny += (double)(p->z - q->z) * (p->x + q->x);
+        nz += (double)(p->x - q->x) * (py + qy);
+        nx += (py - qy) * (p->z + q->z);
+    }
+    double len = sqrt(nx * nx + ny * ny + nz * nz);
+    if (len <= 0)
+        return 0;
+    stroke->n[0] = (float)(nx / len);
+    stroke->n[1] = (float)(ny / len);
+    stroke->n[2] = (float)(nz / len);
+    stroke->rank = (uint8_t)rank;
+    stroke->facing = (uint16_t)w->facing;
+    return 1;
+}
+
 static void emit_line(Walk *w, const Xform *xf, int start, int end)
 {
     Mesh *mesh = &w->effects;
+    int ends[2][3];
+    const int slots[] = {start, end};
+    for (int i = 0; i < 2; i++) {
+        int x, y, z;
+        slot_get(w, slots[i], &x, &y, &z);
+        ends[i][0] = i16(x + xf->tx);
+        ends[i][1] = i16(y + xf->ty);
+        ends[i][2] = i16(z + xf->tz);
+    }
+    float rgb[3];
+    for (int c = 0; c < 3; c++)
+        rgb[c] = have_palette && w->ink < 240 ? palette[w->ink][c] : 1.f;
+    MeshStroke stroke;
+    if (stroke_host(w, ends[0], ends[1], &stroke)) {
+        if (mesh->stroke_count == w->stroke_cap) {
+            int next = w->stroke_cap ? w->stroke_cap * 2 : 32;
+            MeshStroke *grown = realloc(mesh->strokes, (size_t)next * sizeof *grown);
+            if (!grown)
+                return;
+            mesh->strokes = grown;
+            w->stroke_cap = next;
+        }
+        for (int c = 0; c < 3; c++) {
+            stroke.a[c] = (c == 1 ? -ends[0][c] : ends[0][c]) * w->unit;
+            stroke.b[c] = (c == 1 ? -ends[1][c] : ends[1][c]) * w->unit;
+            stroke.rgb[c] = rgb[c];
+        }
+        mesh->strokes[mesh->stroke_count++] = stroke;
+        return;
+    }
     if (mesh->line_verts == w->line_cap) {
         int next = w->line_cap ? w->line_cap * 2 : 32;
         float *grown = realloc(mesh->line_xyzrgb, (size_t)next * 6 * sizeof(float));
@@ -725,16 +837,12 @@ static void emit_line(Walk *w, const Xform *xf, int start, int end)
         mesh->line_xyzrgb = grown;
         w->line_cap = next;
     }
-    const int slots[] = {start, end};
     for (int i = 0; i < 2; i++) {
-        int x, y, z;
-        slot_get(w, slots[i], &x, &y, &z);
         float *v = mesh->line_xyzrgb + (size_t)mesh->line_verts++ * 6;
-        v[0] = i16(x + xf->tx) * w->unit;
-        v[1] = -i16(y + xf->ty) * w->unit;
-        v[2] = i16(z + xf->tz) * w->unit;
-        for (int c = 0; c < 3; c++)
-            v[3 + c] = have_palette && w->ink < 240 ? palette[w->ink][c] : 1.f;
+        v[0] = ends[i][0] * w->unit;
+        v[1] = -ends[i][1] * w->unit;
+        v[2] = ends[i][2] * w->unit;
+        memcpy(v + 3, rgb, sizeof rgb);
     }
 }
 
@@ -1783,7 +1891,7 @@ int mesh_bitmap(uint16_t sprite, MeshBitmap *bitmap)
 
 static int mesh_has_geometry(const Mesh *mesh)
 {
-    return mesh->verts || mesh->line_verts || mesh->billboard_count ||
+    return mesh->verts || mesh->line_verts || mesh->stroke_count || mesh->billboard_count ||
            mesh->circle_count;
 }
 
@@ -1830,6 +1938,7 @@ const Mesh *mesh_shape_at(unsigned shape, MeshRuntime runtime)
             return mesh_has_geometry(&slot->mesh) ? &slot->mesh : NULL;
         free(slot->animated.xyzrgb);
         free(slot->animated.line_xyzrgb);
+        free(slot->animated.strokes);
         free(slot->animated.billboards);
         free(slot->animated.circles);
         free(slot->animated.light);

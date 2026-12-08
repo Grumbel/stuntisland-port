@@ -2688,6 +2688,87 @@ static const uint8_t *facing_tests(const Mesh *mesh, float yaw, float pitch, flo
     return result;
 }
 
+/* Widens each stroke of a placed mesh into a strip about one pixel
+ * wide in the plane of the polygon under it, and appends its two
+ * triangles to the buffer of the stroke's rank. The strip then gets
+ * the same polygon offset as a decal on that rank and is drawn over
+ * the decals it outlines. pixel is the height of one pixel at unit
+ * distance. The eye is the origin, as in append_object_vertices. */
+static void append_strokes(float **buffers, int *counts, int *capacities,
+                           const Mesh *mesh, const uint8_t *facing, float pixel,
+                           float yaw, float pitch, float roll,
+                           float ox, float oy, float oz)
+{
+    for (int i = 0; i < mesh->stroke_count; i++) {
+        const MeshStroke *stroke = &mesh->strokes[i];
+        if (stroke->facing && (!facing || !facing[stroke->facing - 1]))
+            continue;
+        float a[3], b[3], n[3];
+        rotate_point(yaw, pitch, roll, stroke->a[0], stroke->a[1], stroke->a[2],
+                     &a[0], &a[1], &a[2]);
+        rotate_point(yaw, pitch, roll, stroke->b[0], stroke->b[1], stroke->b[2],
+                     &b[0], &b[1], &b[2]);
+        rotate_point(yaw, pitch, roll, stroke->n[0], stroke->n[1], stroke->n[2],
+                     &n[0], &n[1], &n[2]);
+        a[0] += ox; a[1] += oy; a[2] += oz;
+        b[0] += ox; b[1] += oy; b[2] += oz;
+        /* Seen from behind its polygon, as the far side of a wing. */
+        if (n[0] * a[0] + n[1] * a[1] + n[2] * a[2] >= 0.f)
+            continue;
+        float d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+        float length = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (length <= 0.f)
+            continue;
+        for (int k = 0; k < 3; k++)
+            d[k] /= length;
+        float side[3] = {
+            n[1] * d[2] - n[2] * d[1],
+            n[2] * d[0] - n[0] * d[2],
+            n[0] * d[1] - n[1] * d[0],
+        };
+        float mid[3] = {(a[0] + b[0]) * 0.5f, (a[1] + b[1]) * 0.5f, (a[2] + b[2]) * 0.5f};
+        float distance = sqrtf(mid[0] * mid[0] + mid[1] * mid[1] + mid[2] * mid[2]);
+        if (distance <= 0.f)
+            continue;
+        /* A strip seen at a slant is foreshortened across its width.
+         * Widen it back to a pixel, up to four times. */
+        float across = (side[0] * mid[0] + side[1] * mid[1] + side[2] * mid[2]) / distance;
+        float shown = sqrtf(fmaxf(0.f, 1.f - across * across));
+        float half = 0.5f * pixel * distance / fmaxf(shown, 0.25f);
+        /* Extend the ends so the strips of an outline meet at corners. */
+        float p[4][3];
+        for (int k = 0; k < 3; k++) {
+            float s = side[k] * half, e = d[k] * half;
+            p[0][k] = a[k] - e + s;
+            p[1][k] = a[k] - e - s;
+            p[2][k] = b[k] + e - s;
+            p[3][k] = b[k] + e + s;
+        }
+        /* Wind the strip like its polygon, so it is the front side. */
+        float u[3] = {p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]};
+        float v[3] = {p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]};
+        float wind = n[0] * (u[1] * v[2] - u[2] * v[1]) +
+                     n[1] * (u[2] * v[0] - u[0] * v[2]) +
+                     n[2] * (u[0] * v[1] - u[1] * v[0]);
+        static const int order[2][6] = {{0, 1, 2, 0, 2, 3}, {0, 2, 1, 0, 3, 2}};
+        const int *corner = order[wind < 0.f];
+        int rank = stroke->rank;
+        if (counts[rank] + 6 > capacities[rank]) {
+            int next = capacities[rank] ? capacities[rank] * 2 : 4096;
+            float *grown = realloc(buffers[rank], (size_t)next * 6 * sizeof(float));
+            if (!grown)
+                continue;
+            buffers[rank] = grown;
+            capacities[rank] = next;
+        }
+        for (int k = 0; k < 6; k++) {
+            float *out = buffers[rank] + (size_t)counts[rank]++ * 6;
+            memcpy(out, p[corner[k]], 3 * sizeof(float));
+            memcpy(out + 3, stroke->rgb, 3 * sizeof(float));
+        }
+    }
+}
+
 /* The game's shadow pass clears the vertical row of the object matrix
  * and redraws the model in color 0. Here the posed mesh is dropped
  * onto one terrain height, the ground under the object's origin.
@@ -3146,6 +3227,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         float proj[16], mvp[16];
         perspective(proj, fovy, aspect, 1.f, 800000.f);
         multiply(mvp, proj, view);
+        const float pixel = 2.f * tanf(fovy * 0.5f) / (float)vh;
 
         static float *obj_verts[MESH_PAINTER_RANKS];
         static int obj_count[MESH_PAINTER_RANKS];
@@ -3213,6 +3295,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                                                facing, yaw, pitch, roll, ox, oy, oz);
                     begin += n;
                 }
+                append_strokes(obj_verts, obj_count, obj_cap, mesh, facing, pixel,
+                               yaw, pitch, roll, ox, oy, oz);
                 append_object_vertices(&lines, &nlines, &line_cap, mesh->line_xyzrgb,
                                        mesh->line_verts, NULL, NULL, yaw, pitch, roll,
                                        ox, oy, oz);
@@ -3961,6 +4045,9 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
                                            0, 0, 0, rel[0], rel[1], rel[2]);
                 begin += n;
             }
+            append_strokes(obj_verts, obj_count, obj_cap, mesh, facing,
+                           2.f * tanf(fovy * 0.5f) / (float)(h > 0 ? h : 1),
+                           0, 0, 0, rel[0], rel[1], rel[2]);
             for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
                 draw_layered(obj_verts[rank], obj_count[rank], model_steps + rank, wire,
                              0.f, 0.f, 0.f);

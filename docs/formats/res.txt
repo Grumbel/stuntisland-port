@@ -123,7 +123,9 @@ polygons before it, so a roundel whose axis is a few degrees off
 the wing skin still shows whole. The C mesh walk therefore moves a
 disc onto the most recent polygon under its center when the two
 planes nearly agree (within 8 units and cos ≥ 0.95), and the
-painter rank then draws it over that polygon. Opcode 20 sets the line and point color from the low byte of a
+painter rank then draws it over that polygon.
+
+Opcode 20 sets the line and point color from the low byte of a
 word. Opcode 18 takes a slot word and sets the start of a line.
 Opcodes 19 and 21 take an end slot, draw the line, and advance the
 start slot to that end. Opcode 19 uses the unclipped line helper;
@@ -131,6 +133,16 @@ opcode 21 uses the current clipping mode. Opcode 80 plots a point
 at a slot in the same color. The gun tracer is shape 0x0101. It
 uses opcode 18 with the origin and opcode 21 with a point on +Z,
 in color 0xD8.
+
+The game paints a line over the polygons before it, so a line that
+lies on a polygon is a marking: the white outline around the wing
+crosses of shape 0x7f04, or the stripes on a runway. A depth-tested
+line loses to the polygon under it. The C mesh walk therefore turns a
+line into a stroke when both ends lie on a recent polygon (within
+3 units) and its midpoint falls inside that polygon. The stroke takes
+the polygon's normal and the rank above every polygon under it.
+stunt-film draws a stroke as a strip one pixel wide in the polygon's
+plane, at that painter rank, and drops it when the polygon faces away.
 
 Opcode 81 reads a slot and a radius and draws a square in the view
 plane, centered on the slot. A zero radius is a point.

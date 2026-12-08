@@ -25,6 +25,21 @@ typedef struct {
     float r, g, b;
 } MeshCircle;
 
+/* An opcode 19 or 21 line that lies inside an earlier polygon, such
+ * as the outline of a wing cross. The game paints it over that
+ * polygon. A GL line gets no polygon offset and loses the depth test
+ * to the decal under it, so the draw widens a stroke into a strip in
+ * the plane of its polygon and ranks it like one. a, b, and n are in
+ * the same Y-up feet as a mesh vertex. n is the polygon's front
+ * normal, and the stroke shows only from that side. rank is one past
+ * every earlier polygon it lies on. facing is as in MeshLight. */
+typedef struct {
+    float a[3], b[3], n[3];
+    float rgb[3];
+    uint16_t facing;
+    uint8_t rank;
+} MeshStroke;
+
 /* A polygon that lies on an earlier one is the next rank, so the
  * draw can pull it toward the camera. xyzrgb is grouped by rank and
  * the counts sum to verts. */
@@ -86,6 +101,8 @@ typedef struct {
     int rank_verts[MESH_PAINTER_RANKS];
     float *line_xyzrgb;
     int line_verts;
+    MeshStroke *strokes;
+    int stroke_count;
     MeshBillboard *billboards;
     int billboard_count;
     MeshCircle *circles;
