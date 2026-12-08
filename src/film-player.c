@@ -2513,14 +2513,16 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         /* Index 255 is outside the graded 240-color table. */
         glUniform1f(sat_loc, 1.f);
         glUniform1f(bri_loc, 1.f);
-        float title_m[16];
-        ortho(title_m, (float)w, (float)h);
-        glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, title_m);
-        int ntitle = build_title(film, film_time, w, h);
-        if (ntitle) {
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), title_verts);
-            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), title_verts + 3);
-            glDrawArrays(GL_TRIANGLES, 0, ntitle);
+        if (!cam.on) {
+            float title_m[16];
+            ortho(title_m, (float)w, (float)h);
+            glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, title_m);
+            int ntitle = build_title(film, film_time, w, h);
+            if (ntitle) {
+                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), title_verts);
+                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), title_verts + 3);
+                glDrawArrays(GL_TRIANGLES, 0, ntitle);
+            }
         }
 
         if (capturing) {
@@ -2639,7 +2641,7 @@ static void print_help(void)
          "F, or the gamepad Back button, toggles a free camera. The mouse\n"
          "and the right stick look around. WASD and the left stick move.\n"
          "While that camera is on, W moves forward and does not toggle\n"
-         "the wireframe.\n"
+         "the wireframe, and title cards stay off.\n"
          "Shift, or X, moves faster. The d-pad seeks the same two seconds as\n"
          "Left and Right, including while that camera is on. A click on\n"
          "the timeline does not seek while it is on.");
