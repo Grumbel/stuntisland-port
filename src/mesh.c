@@ -197,6 +197,12 @@ typedef struct {
  * this one lies on, capped so the pull stays a few depth steps. */
 enum { PAINTER_VERTS = 32, NORMAL_SLOTS = 32768 };
 
+/* How far a polygon may sit off the plane of the one beneath it, in
+ * model units. The vertices are rounded after the model matrix, so a
+ * wing stripe tilted by the dihedral strays two units from the skin
+ * at one end and was not ranked above it. */
+enum { PAINTER_SLACK = 3 };
+
 typedef struct {
     int16_t x, y, z;
 } PainterPoint;
@@ -312,7 +318,7 @@ static int points_near_plane(const PainterPoly *plane, const PainterPoint *p, in
     for (int i = 0; i < n; i++) {
         double side = (double)plane->nx * p[i].x + (double)plane->ny * p[i].y +
                       (double)plane->nz * p[i].z - (double)plane->d;
-        if (fabs(side) > len)
+        if (fabs(side) > PAINTER_SLACK * len)
             return 0;
     }
     return 1;
@@ -363,12 +369,13 @@ static int plane_of(const int *xyz, int n, int64_t *nx, int64_t *ny, int64_t *nz
     return 1;
 }
 
-/* One model unit of slack, the same as points_near_plane. */
+/* The same slack as points_near_plane. */
 static int boxes_touch(const PainterPoly *a, const PainterPoly *b)
 {
-    return a->lo.x <= b->hi.x + 1 && b->lo.x <= a->hi.x + 1 &&
-           a->lo.y <= b->hi.y + 1 && b->lo.y <= a->hi.y + 1 &&
-           a->lo.z <= b->hi.z + 1 && b->lo.z <= a->hi.z + 1;
+    const int k = PAINTER_SLACK;
+    return a->lo.x <= b->hi.x + k && b->lo.x <= a->hi.x + k &&
+           a->lo.y <= b->hi.y + k && b->lo.y <= a->hi.y + k &&
+           a->lo.z <= b->hi.z + k && b->lo.z <= a->hi.z + k;
 }
 
 static void painter_prepare(Walk *w)

@@ -39,7 +39,7 @@ typedef struct {
 
 /* xyz holds n integer points, at most 32, in one plane. Returns the
  * rank, from 0 to MESH_PAINTER_RANKS - 1, and remembers the polygon.
- * The overlap test allows one unit of distance from the plane. */
+ * The overlap test allows three units of distance from the plane. */
 int mesh_painter_rank(MeshPainter *painter, const int *xyz, int n);
 void mesh_painter_clear(MeshPainter *painter);
 
