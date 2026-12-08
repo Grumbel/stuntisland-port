@@ -22,7 +22,8 @@ void island_select(float eye_x, float eye_y, float eye_z);
  * of vertices. The pointer is valid until the next island_select.
  * With decals set, only the flat models lying on the terrain, such
  * as fields, which the game paints before an object's shadow;
- * otherwise only the rest. */
+ * otherwise only the rest. The decals are all in rank 0, in paint
+ * order: tree order, and each model's own ranks in turn. */
 const float *island_scenery(int decals, int rank, int *count);
 const MeshBillboard *island_billboards(int *count);
 const MeshCircle *island_circles(int *count);

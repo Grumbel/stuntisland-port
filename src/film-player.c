@@ -2819,25 +2819,32 @@ static void draw_island(const Gl *gl, const float *view, float eye_x, float eye_
         if (ground && ground_n > 0)
             draw_layered(ground, ground_n, rank, wire, eye_x, eye_y, eye_z);
     }
-    /* The game paints the shadows after the ground, including the
-     * fields and pads lying on it, and before everything else. A
-     * shadow lies flat at the ground height under the object, which
-     * can be below a sloped patch, so it skips the depth test, and the
-     * other scenery and the models still cover it. */
-    for (int decals = 1; decals >= 0; decals--) {
-        for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
-            int scenery_n = 0;
-            const float *scenery = island_scenery(decals, rank, &scenery_n);
-            if (!scenery || scenery_n <= 0)
-                continue;
+    /* The fields and pads lying on the ground come next, in the
+     * game's paint order, with no depth writes. A later decal covers an
+     * earlier one, and the stands of a stadium whose floor lies on the
+     * same plane still cover them all. The game paints the shadows
+     * after those decals and before everything else. A shadow lies
+     * flat at the ground height under the object, which can be below
+     * a sloped patch, so it skips the depth test, and the other
+     * scenery and the models still cover it. */
+    int decal_n = 0;
+    const float *decals = island_scenery(1, 0, &decal_n);
+    if (decals && decal_n > 0) {
+        glDepthMask(wire ? GL_TRUE : GL_FALSE);
+        draw_layered(decals, decal_n, model_steps, wire, eye_x, eye_y, eye_z);
+        glDepthMask(GL_TRUE);
+    }
+    if (!wire && shadow_count > 0) {
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glDisable(GL_DEPTH_TEST);
+        draw_colored(shadow, shadow_count, 0);
+        glEnable(GL_DEPTH_TEST);
+    }
+    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+        int scenery_n = 0;
+        const float *scenery = island_scenery(0, rank, &scenery_n);
+        if (scenery && scenery_n > 0)
             draw_layered(scenery, scenery_n, model_steps + rank, wire, eye_x, eye_y, eye_z);
-        }
-        if (decals && !wire && shadow_count > 0) {
-            glDisable(GL_POLYGON_OFFSET_FILL);
-            glDisable(GL_DEPTH_TEST);
-            draw_colored(shadow, shadow_count, 0);
-            glEnable(GL_DEPTH_TEST);
-        }
     }
     int sprite_count;
     const MeshBillboard *sprites = island_billboards(&sprite_count);

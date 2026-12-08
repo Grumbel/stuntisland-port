@@ -39,7 +39,9 @@ static Instance *instances;
 static int instance_count;
 static int instance_cap;
 
-/* Layer 0 holds the ground decals, layer 1 the other scenery. */
+/* Layer 0 holds the ground decals, layer 1 the other scenery. The
+ * decals all go to rank 0 in paint order: tree order, and each
+ * model's ranks in turn. */
 static float *scenery_rank[2][MESH_PAINTER_RANKS];
 static int scenery_rank_count[2][MESH_PAINTER_RANKS];
 static int scenery_rank_cap[2][MESH_PAINTER_RANKS];
@@ -444,6 +446,12 @@ static int nearer(const void *a, const void *b)
     return 0;
 }
 
+static int tree_order(const void *a, const void *b)
+{
+    int ia = *(const int *)a, ib = *(const int *)b;
+    return (ia > ib) - (ia < ib);
+}
+
 /* The game inserts an object's shadow into the world tree, so a
  * field or a pad painted before it lies under the shadow. A model
  * whose polygons are all within a foot of one height, at most two
@@ -483,9 +491,10 @@ static void expand_model(Instance *item)
         int n = mesh->rank_verts[rank];
         if (!n)
             continue;
-        float **buf = &scenery_rank[layer][rank];
-        int *count = &scenery_rank_count[layer][rank];
-        if (!ensure_buf(buf, count, &scenery_rank_cap[layer][rank], n))
+        int slot = layer ? rank : 0;
+        float **buf = &scenery_rank[layer][slot];
+        int *count = &scenery_rank_count[layer][slot];
+        if (!ensure_buf(buf, count, &scenery_rank_cap[layer][slot], n))
             return;
         for (int i = 0; i < n; i++) {
             const float *s = &mesh->xyzrgb[(begin + i) * 6];
@@ -562,8 +571,10 @@ void island_select(float eye_x, float eye_y, float eye_z)
         if (verts > budget)
             continue;
         budget -= verts;
-        keep++;
+        order[keep++] = order[i];
     }
+    /* Nearness picks the models; the tree orders them. */
+    qsort(order, (size_t)keep, sizeof *order, tree_order);
     for (int i = 0; i < keep; i++)
         expand_model(&instances[order[i]]);
     free(order);
