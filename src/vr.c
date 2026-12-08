@@ -64,6 +64,10 @@ struct Vr {
     float seat_yaw;
     float origin[3];
     int recenter_pending;
+    /* Rendered frames left that center the view again. The first
+     * poses can come before the tracking settles, with the runtime's
+     * own forward instead of the head's. */
+    int settle_frames;
     XrInstance instance;
     XrSystemId system;
     XrSession session;
@@ -432,6 +436,7 @@ Vr *vr_open(const char *app_name, int simulate)
         return NULL;
     }
     vr->recenter_pending = 1;
+    vr->settle_frames = 90;
     vr->sim = simulate;
     if (simulate) {
         for (int i = 0; i < 2; i++) {
@@ -613,6 +618,10 @@ int vr_begin_frame(Vr *vr, VrEye eye[2])
         at[i][2] = vr->views[i].pose.position.z;
     }
     int tracked = (vs.viewStateFlags & XR_VIEW_STATE_POSITION_VALID_BIT) != 0;
+    if (vr->settle_frames > 0) {
+        vr->settle_frames--;
+        vr->recenter_pending = 1;
+    }
     if (vr->recenter_pending) {
         float head[9];
         midway(pose[0], pose[1], head);
