@@ -1754,6 +1754,16 @@ static void free_move(FreeCam *cam, SDL_Gamepad *pad, float dt)
     cam->z += (forward * fz - strafe * sinf(cam->yaw)) * step;
 }
 
+/* One HUD frame is one film tick. Stepping lands on that tick and pauses. */
+static void step_frame(double *film_time, int dir, int *paused)
+{
+    double next = floor(*film_time) + (dir > 0 ? 1.0 : -1.0);
+    if (next < 0)
+        next = 0;
+    *film_time = next;
+    *paused = 1;
+}
+
 /* The d-pad seeks two seconds, then repeats while it is held. */
 static void seek_pad(SDL_Gamepad *pad, double *film_time, double dt,
                      int *held, double *until)
@@ -1999,6 +2009,10 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                     film_time += TICK_HZ * 2;
                 if (event.key.key == SDLK_LEFT)
                     film_time -= TICK_HZ * 2;
+                if (event.key.key == SDLK_PERIOD)
+                    step_frame(&film_time, 1, &paused);
+                if (event.key.key == SDLK_COMMA)
+                    step_frame(&film_time, -1, &paused);
                 if (event.key.key == SDLK_F && !event.key.repeat)
                     free_set(window, &cam, !cam.on);
                 if (event.key.key == SDLK_C)
@@ -2415,7 +2429,8 @@ static void print_help(void)
          "  --game GAME      Same as the GAME argument.\n"
          "  --               Treat all remaining arguments as paths.\n"
          "\n"
-         "Space pauses. Left and Right seek. C toggles the film camera.\n"
+         "Space pauses. Left and Right seek two seconds. Comma and period\n"
+         "step one frame and pause. C toggles the film camera.\n"
          "Tab follows the next object. Click the timeline to seek.\n"
          "F, or the gamepad Back button, toggles a free camera. The mouse\n"
          "and the right stick look around. WASD and the left stick move.\n"
