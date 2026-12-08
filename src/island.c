@@ -7,7 +7,9 @@
  * segment (318bh, image 218B0h). The int16 at record +4, +6, +8 and
  * the tree's translation words are 10-foot units, the high half of a
  * world coordinate. Scenery is a RES model at the accumulated
- * translation, with no per-instance rotation. */
+ * translation, with no per-instance rotation. The same subtree is
+ * reached from many translations, so a node is marked only while it
+ * is on the walk stack. */
 
 #include "island.h"
 
@@ -21,6 +23,18 @@
 
 #define IMAGE_CAP (512 * 1024)
 #define VERT_MAX 2000000
+/* Past this distance a model is a speck even at the flight zoom.
+ * Nearer models fill the vertex budget first. */
+#define VIEW_RADIUS 40000.f
+
+typedef struct {
+    float x, y, z;
+    uint16_t shape;
+} Instance;
+
+static Instance *instances;
+static int instance_count;
+static int instance_cap;
 
 static float *scenery_rank[MESH_PAINTER_RANKS];
 static int scenery_rank_count[MESH_PAINTER_RANKS];
@@ -167,43 +181,22 @@ static int scenery_billboard_cap;
 
 static void emit_model(Walk *w, unsigned shape)
 {
-    const Mesh *mesh = mesh_shape(shape);
-    if (!mesh)
+    if (!mesh_shape(shape))
         return;
-    int64_t world_y = ((int64_t)w->ty << 16) + mesh_y_bias(shape);
-    float ox = (float)w->tx * 10.f + 100000.f;
-    float oy = -(float)world_y / 6553.6f;
-    float oz = (float)w->tz * 10.f + 100000.f;
-    int begin = 0;
-    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
-        int n = mesh->rank_verts[rank];
-        if (!n)
-            continue;
-        if (!ensure_buf(&scenery_rank[rank], &scenery_rank_count[rank],
-                        &scenery_rank_cap[rank], n))
-            return;
-        for (int i = 0; i < n; i++) {
-            const float *s = &mesh->xyzrgb[(begin + i) * 6];
-            put(scenery_rank[rank], &scenery_rank_count[rank],
-                s[0] + ox, s[1] + oy, s[2] + oz, s[3], s[4], s[5]);
-        }
-        begin += n;
-    }
-    if (scenery_billboard_count + mesh->billboard_count > scenery_billboard_cap) {
-        int next = scenery_billboard_cap * 2 + mesh->billboard_count;
-        MeshBillboard *grown = realloc(scenery_billboards, (size_t)next * sizeof *grown);
+    if (instance_count >= instance_cap) {
+        int next = instance_cap ? instance_cap * 2 : 4096;
+        Instance *grown = realloc(instances, (size_t)next * sizeof *grown);
         if (!grown)
             return;
-        scenery_billboards = grown;
-        scenery_billboard_cap = next;
+        instances = grown;
+        instance_cap = next;
     }
-    for (int i = 0; i < mesh->billboard_count; i++) {
-        MeshBillboard sprite = mesh->billboards[i];
-        sprite.x += ox;
-        sprite.y += oy;
-        sprite.z += oz;
-        scenery_billboards[scenery_billboard_count++] = sprite;
-    }
+    int64_t world_y = ((int64_t)w->ty << 16) + mesh_y_bias(shape);
+    Instance *item = &instances[instance_count++];
+    item->x = (float)w->tx * 10.f + 100000.f;
+    item->y = -(float)world_y / 6553.6f;
+    item->z = (float)w->tz * 10.f + 100000.f;
+    item->shape = (uint16_t)shape;
 }
 
 static void walk(Walk *w, unsigned off)
@@ -293,6 +286,7 @@ static void walk(Walk *w, unsigned off)
         break;
     }
     w->depth--;
+    w->seen[off] = 0;
 }
 
 /* 1f59:3ce3 begins mov ax, <renderer DS> / mov ds, ax / lodsw es: / push ax / mov di, 4450h. */
@@ -378,6 +372,7 @@ int island_load_exe(const char *exe_path)
     free(scenery_billboards);
     scenery_billboards = NULL;
     scenery_billboard_count = scenery_billboard_cap = 0;
+    instance_count = 0;
     for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
         free(scenery_rank[rank]);
         scenery_rank[rank] = NULL;
@@ -403,10 +398,105 @@ int island_load_exe(const char *exe_path)
     walk(&walk_state, 0);
     free(seen);
     free(image);
-    int scenery_n = 0;
+    return (instance_count || terrain_count) ? 0 : 1;
+}
+
+static float select_eye[3];
+
+static int nearer(const void *a, const void *b)
+{
+    const Instance *ia = &instances[*(const int *)a];
+    const Instance *ib = &instances[*(const int *)b];
+    float adx = ia->x - select_eye[0];
+    float ady = ia->y - select_eye[1];
+    float adz = ia->z - select_eye[2];
+    float bdx = ib->x - select_eye[0];
+    float bdy = ib->y - select_eye[1];
+    float bdz = ib->z - select_eye[2];
+    float da = adx * adx + ady * ady + adz * adz;
+    float db = bdx * bdx + bdy * bdy + bdz * bdz;
+    if (da < db)
+        return -1;
+    if (da > db)
+        return 1;
+    return 0;
+}
+
+static void expand_model(const Instance *item)
+{
+    const Mesh *mesh = mesh_shape(item->shape);
+    if (!mesh)
+        return;
+    int begin = 0;
+    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+        int n = mesh->rank_verts[rank];
+        if (!n)
+            continue;
+        if (!ensure_buf(&scenery_rank[rank], &scenery_rank_count[rank],
+                        &scenery_rank_cap[rank], n))
+            return;
+        for (int i = 0; i < n; i++) {
+            const float *s = &mesh->xyzrgb[(begin + i) * 6];
+            put(scenery_rank[rank], &scenery_rank_count[rank],
+                s[0] + item->x, s[1] + item->y, s[2] + item->z, s[3], s[4], s[5]);
+        }
+        begin += n;
+    }
+    if (scenery_billboard_count + mesh->billboard_count > scenery_billboard_cap) {
+        int next = scenery_billboard_cap * 2 + mesh->billboard_count;
+        MeshBillboard *grown = realloc(scenery_billboards,
+                                       (size_t)next * sizeof *grown);
+        if (!grown)
+            return;
+        scenery_billboards = grown;
+        scenery_billboard_cap = next;
+    }
+    for (int i = 0; i < mesh->billboard_count; i++) {
+        MeshBillboard sprite = mesh->billboards[i];
+        sprite.x += item->x;
+        sprite.y += item->y;
+        sprite.z += item->z;
+        scenery_billboards[scenery_billboard_count++] = sprite;
+    }
+}
+
+void island_select(float eye_x, float eye_y, float eye_z)
+{
+    select_eye[0] = eye_x;
+    select_eye[1] = eye_y;
+    select_eye[2] = eye_z;
     for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
-        scenery_n += scenery_rank_count[rank];
-    return (scenery_n || scenery_billboard_count || terrain_count) ? 0 : 1;
+        scenery_rank_count[rank] = 0;
+    scenery_billboard_count = 0;
+    if (instance_count <= 0)
+        return;
+    int *order = malloc((size_t)instance_count * sizeof *order);
+    if (!order)
+        return;
+    int n = 0;
+    float limit = VIEW_RADIUS * VIEW_RADIUS;
+    for (int i = 0; i < instance_count; i++) {
+        float dx = instances[i].x - eye_x;
+        float dy = instances[i].y - eye_y;
+        float dz = instances[i].z - eye_z;
+        if (dx * dx + dy * dy + dz * dz > limit)
+            continue;
+        order[n++] = i;
+    }
+    qsort(order, (size_t)n, sizeof *order, nearer);
+    int budget = VERT_MAX;
+    int keep = 0;
+    for (int i = 0; i < n; i++) {
+        const Mesh *mesh = mesh_shape(instances[order[i]].shape);
+        int verts = mesh ? mesh->verts : 0;
+        if (verts > budget)
+            continue;
+        budget -= verts;
+        keep++;
+    }
+    for (int i = 0; i < keep; i++)
+        expand_model(&instances[order[i]]);
+    free(order);
 }
 
 const float *island_scenery(int rank, int *count)

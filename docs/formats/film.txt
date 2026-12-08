@@ -200,7 +200,10 @@ sun, with the normal rotated by the object's pose. The set's time
 of day is not read. The formula is in
 docs/REVERSE_ENGINEERING.md under "Time of day and lighting".
 The island is the world tree in STUNT.EXE: terrain polygons and the
-scenery models hung on that tree.
+scenery models hung on that tree. A subtree hangs off many
+translations, and each one is a copy. The player keeps the copies
+within 40,000 ft of the camera, nearer ones first, until the
+scenery buffer is full.
 Both use the same feet as a film pose. A terrain patch lists near
 pointers into the renderer's data segment. The int16 at each record's
 +4, +6, and +8, and the tree's translation words, are 10-foot units,

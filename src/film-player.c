@@ -2521,6 +2521,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             float eye_wx = cam.on ? cam.x : hero.x;
             float eye_wy = cam.on ? cam.y : hero.y;
             float eye_wz = cam.on ? cam.z : hero.z;
+            island_select(eye_wx, eye_wy, eye_wz);
             glUniform3f(eye_loc, eye_wx, eye_wy, eye_wz);
             int ground_n = 0;
             const float *ground = island_terrain(eye_wx, eye_wy, eye_wz, &ground_n);

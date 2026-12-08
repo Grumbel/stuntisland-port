@@ -13,9 +13,13 @@
  * has no world tree. An unpack error is printed. */
 int island_load_exe(const char *exe_path);
 
+/* Choose the scenery instances around this eye. The buffers below
+ * stay valid until the next call. Nearer models are kept first. */
+void island_select(float eye_x, float eye_y, float eye_z);
+
 /* Scenery models for one painter rank. Rank 0 is the model surface.
  * A later rank lies on an earlier polygon. The count is the number
- * of vertices. The pointer is stable until the next load. */
+ * of vertices. The pointer is valid until the next island_select. */
 const float *island_scenery(int rank, int *count);
 const MeshBillboard *island_billboards(int *count);
 
