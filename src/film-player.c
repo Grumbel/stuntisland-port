@@ -810,9 +810,11 @@ static const char *vertex_src =
     "attribute vec3 a_color;\n"
     "uniform mat4 u_mvp;\n"
     "uniform vec3 u_eye;\n"
+    "uniform highp float u_depth_bias;\n"
     "varying mediump vec3 v_color;\n"
     "void main() {\n"
     "  gl_Position = u_mvp * vec4(a_pos - u_eye, 1.0);\n"
+    "  gl_Position.z -= u_depth_bias * gl_Position.w;\n"
     "  v_color = a_color;\n"
     "}\n";
 
@@ -1901,6 +1903,33 @@ static void draw_billboards(const MeshBillboard *sprites, int count,
     }
 }
 
+/* One 24-bit window step, as a subtraction from NDC z. Lines are not
+ * filled, so polygon offset does not move them. */
+#define LINE_DEPTH_BIAS (2.f / 8388608.f)
+
+static void bind_colored(const float *xyzrgb)
+{
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), xyzrgb);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), xyzrgb + 3);
+}
+
+/* Negative polygon offset pulls toward the camera. Terrain stays at
+ * zero. A model is one step closer, and a polygon that lies on an
+ * earlier one takes another step. The factor follows that rank, so a
+ * grazing decal still wins, and it stays small enough that a wing does
+ * not step through a pylon. Models share the step. The aircraft is
+ * drawn after the island, so an equal depth still prefers it. */
+static void painter_offset(int model, int rank)
+{
+    int steps = (model ? 1 : 0) + rank;
+    if (steps <= 0) {
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        return;
+    }
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-(float)(1 + rank), -(float)steps);
+}
+
 static void append_object_vertices(float **buffer, int *count, int *capacity,
                                    const float *source, int vertices,
                                    float yaw, float pitch, float roll,
@@ -1985,6 +2014,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     }
     GLint mvp_loc = glGetUniformLocation(program, "u_mvp");
     GLint eye_loc = glGetUniformLocation(program, "u_eye");
+    GLint bias_loc = glGetUniformLocation(program, "u_depth_bias");
     GLint sat_loc = glGetUniformLocation(program, "u_sat");
     GLint bri_loc = glGetUniformLocation(program, "u_bri");
     GLint textured_loc = glGetUniformLocation(program, "u_textured");
@@ -2178,12 +2208,14 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         perspective(proj, fovy, aspect, 1.f, 800000.f);
         multiply(mvp, proj, view);
 
-        static float *verts;
+        static float *obj_verts[MESH_PAINTER_RANKS];
+        static int obj_count[MESH_PAINTER_RANKS];
+        static int obj_cap[MESH_PAINTER_RANKS];
         static float *lines;
-        static int vert_cap;
         static int line_cap;
-        int nverts = 0;
         int nlines = 0;
+        for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
+            obj_count[rank] = 0;
         int billboard_count = 0;
         float world_x = hero.x;
         float world_y = hero.has_pos ? hero.y : 0;
@@ -2218,8 +2250,15 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             runtime.object_parameter = model_parameter_at(&film->slots[i], tick);
             const Mesh *mesh = mesh_shape_at(shape, runtime);
             if (mesh) {
-                append_object_vertices(&verts, &nverts, &vert_cap, mesh->xyzrgb, mesh->verts,
-                                       yaw, pitch, roll, ox, oy, oz);
+                int begin = 0;
+                for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+                    int n = mesh->rank_verts[rank];
+                    if (n)
+                        append_object_vertices(&obj_verts[rank], &obj_count[rank],
+                                               &obj_cap[rank], mesh->xyzrgb + begin * 6, n,
+                                               yaw, pitch, roll, ox, oy, oz);
+                    begin += n;
+                }
                 append_object_vertices(&lines, &nlines, &line_cap, mesh->line_xyzrgb,
                                        mesh->line_verts, yaw, pitch, roll, ox, oy, oz);
                 if (billboard_count + mesh->billboard_count > billboard_cap) {
@@ -2281,9 +2320,11 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         glUseProgram(program);
         glUniform1f(sat_loc, sat);
         glUniform1f(bri_loc, bri);
+        glUniform1f(bias_loc, 0.f);
         glEnableVertexAttribArray(0);
         glEnableVertexAttribArray(1);
         glDisable(GL_DEPTH_TEST);
+        glDisable(GL_POLYGON_OFFSET_FILL);
         glDepthMask(GL_FALSE);
         float ident[16];
         memset(ident, 0, sizeof ident);
@@ -2294,8 +2335,9 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         glDepthMask(GL_TRUE);
         glEnable(GL_DEPTH_TEST);
         glClear(GL_DEPTH_BUFFER_BIT);
-        /* The aircraft is drawn after the island, so it wins a tie
-         * with the runway. */
+        /* Equal depths already go to the later draw. Polygon offset
+         * does the same for a near tie, which is where the runway and
+         * a coplanar marking flicker. */
         glDepthFunc(GL_LEQUAL);
         glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, mvp);
         glUniform3f(eye_loc, 0.f, 0.f, 0.f);
@@ -2310,40 +2352,46 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             int ground_n = 0;
             const float *ground = island_terrain(eye_wx, eye_wy, eye_wz, &ground_n);
             if (ground && ground_n > 0) {
-                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground);
-                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), ground + 3);
+                painter_offset(0, 0);
+                bind_colored(ground);
                 glDrawArrays(GL_TRIANGLES, 0, ground_n);
             }
-            int scenery_n = 0;
-            const float *scenery = island_scenery(&scenery_n);
-            if (scenery && scenery_n > 0) {
-                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), scenery);
-                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), scenery + 3);
+            for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+                int scenery_n = 0;
+                const float *scenery = island_scenery(rank, &scenery_n);
+                if (!scenery || scenery_n <= 0)
+                    continue;
+                painter_offset(1, rank);
+                bind_colored(scenery);
                 glDrawArrays(GL_TRIANGLES, 0, scenery_n);
             }
             int sprite_count;
             const MeshBillboard *sprites = island_billboards(&sprite_count);
+            painter_offset(1, 0);
             glUniform1i(textured_loc, 1);
             draw_billboards(sprites, sprite_count, view, textures);
             glUniform1i(textured_loc, 0);
             glUniform3f(eye_loc, 0.f, 0.f, 0.f);
         }
-        if (nverts || nlines) {
-            if (nverts) {
-                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts);
-                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts + 3);
-                glDrawArrays(GL_TRIANGLES, 0, nverts);
-            }
-            if (nlines) {
-                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), lines);
-                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), lines + 3);
-                glDrawArrays(GL_LINES, 0, nlines);
-            }
+        for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+            if (!obj_count[rank])
+                continue;
+            painter_offset(1, rank);
+            bind_colored(obj_verts[rank]);
+            glDrawArrays(GL_TRIANGLES, 0, obj_count[rank]);
+        }
+        if (nlines) {
+            glUniform1f(bias_loc, LINE_DEPTH_BIAS);
+            bind_colored(lines);
+            glDrawArrays(GL_LINES, 0, nlines);
+            glUniform1f(bias_loc, 0.f);
         }
 
+        painter_offset(1, 0);
         glUniform1i(textured_loc, 1);
         draw_billboards(billboards, billboard_count, view, textures);
         glUniform1i(textured_loc, 0);
+        glDisable(GL_POLYGON_OFFSET_FILL);
         glDisable(GL_DEPTH_TEST);
         glUniform3f(eye_loc, 0.f, 0.f, 0.f);
         /* Index 255 is outside the graded 240-color table. */

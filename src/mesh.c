@@ -169,10 +169,330 @@ typedef struct {
     float *out;
     int verts;
     int cap;
+    uint8_t *ranks;
+    int rank_verts[MESH_PAINTER_RANKS];
     Mesh effects;
     int line_cap;
     int billboard_cap;
+    struct PainterPoly *polys;
+    int poly_n;
+    int poly_cap;
+    int *hash_head;
 } Walk;
+
+/* The interpreter paints in program order. Two polygons on the same
+ * plane used to overwrite each other. A depth buffer flickers unless
+ * the later one is pulled forward. Rank is how many earlier polygons
+ * this one lies on, capped so the pull stays a few depth steps. */
+enum { PAINTER_VERTS = 32, PAINTER_HASH = 1024 };
+
+typedef struct {
+    int16_t x, y, z;
+} PainterPoint;
+
+typedef struct PainterPoly {
+    int64_t nx, ny, nz, d;
+    int n;
+    int rank;
+    int next;
+    PainterPoint p[PAINTER_VERTS];
+} PainterPoly;
+
+static int drop_axis(int64_t nx, int64_t ny, int64_t nz)
+{
+    int64_t ax = nx < 0 ? -nx : nx;
+    int64_t ay = ny < 0 ? -ny : ny;
+    int64_t az = nz < 0 ? -nz : nz;
+    if (ax >= ay && ax >= az)
+        return 0;
+    if (ay >= az)
+        return 1;
+    return 2;
+}
+
+static void project_point(int axis, int x, int y, int z, int *u, int *v)
+{
+    if (axis == 0) {
+        *u = y;
+        *v = z;
+    } else if (axis == 1) {
+        *u = x;
+        *v = z;
+    } else {
+        *u = x;
+        *v = y;
+    }
+}
+
+/* 1 is strictly inside a convex polygon, 2 is on its boundary. */
+static int halfplane_class(const int *u, const int *v, int n, int x, int y)
+{
+    int sign = 0;
+    int boundary = 0;
+    for (int i = 0; i < n; i++) {
+        int j = i + 1 == n ? 0 : i + 1;
+        int64_t cross = (int64_t)(u[j] - u[i]) * (y - v[i]) -
+                        (int64_t)(v[j] - v[i]) * (x - u[i]);
+        if (!cross) {
+            boundary = 1;
+            continue;
+        }
+        int s = cross > 0 ? 1 : -1;
+        if (sign && s != sign)
+            return 0;
+        sign = s;
+    }
+    if (!sign)
+        return 0;
+    return boundary ? 2 : 1;
+}
+
+static int orient2(int ax, int ay, int bx, int by, int cx, int cy)
+{
+    int64_t cross = (int64_t)(bx - ax) * (cy - ay) - (int64_t)(by - ay) * (cx - ax);
+    return (cross > 0) - (cross < 0);
+}
+
+static int proper_cross(int ax, int ay, int bx, int by,
+                        int cx, int cy, int dx, int dy)
+{
+    int ab_c = orient2(ax, ay, bx, by, cx, cy);
+    int ab_d = orient2(ax, ay, bx, by, dx, dy);
+    int cd_a = orient2(cx, cy, dx, dy, ax, ay);
+    int cd_b = orient2(cx, cy, dx, dy, bx, by);
+    return ab_c && ab_d && cd_a && cd_b && ab_c != ab_d && cd_a != cd_b;
+}
+
+static int area_overlap(const int *au, const int *av, int na,
+                        const int *bu, const int *bv, int nb)
+{
+    int contained = 1;
+    for (int i = 0; i < nb; i++) {
+        int cls = halfplane_class(au, av, na, bu[i], bv[i]);
+        if (cls == 1)
+            return 1;
+        if (!cls)
+            contained = 0;
+    }
+    if (contained)
+        return 1;
+    for (int i = 0; i < na; i++) {
+        if (halfplane_class(bu, bv, nb, au[i], av[i]) == 1)
+            return 1;
+    }
+    for (int i = 0; i < na; i++) {
+        int i2 = i + 1 == na ? 0 : i + 1;
+        for (int j = 0; j < nb; j++) {
+            int j2 = j + 1 == nb ? 0 : j + 1;
+            if (proper_cross(au[i], av[i], au[i2], av[i2],
+                             bu[j], bv[j], bu[j2], bv[j2]))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+static int points_near_plane(const PainterPoly *plane, const PainterPoint *p, int n)
+{
+    double len = sqrt((double)plane->nx * plane->nx + (double)plane->ny * plane->ny +
+                      (double)plane->nz * plane->nz);
+    if (len < 1.0)
+        return 0;
+    for (int i = 0; i < n; i++) {
+        double side = (double)plane->nx * p[i].x + (double)plane->ny * p[i].y +
+                      (double)plane->nz * p[i].z - (double)plane->d;
+        if (fabs(side) > len)
+            return 0;
+    }
+    return 1;
+}
+
+static int projected_overlap(const PainterPoly *a, const PainterPoly *b, int axis)
+{
+    int au[PAINTER_VERTS], av[PAINTER_VERTS];
+    int bu[PAINTER_VERTS], bv[PAINTER_VERTS];
+    for (int i = 0; i < a->n; i++)
+        project_point(axis, a->p[i].x, a->p[i].y, a->p[i].z, &au[i], &av[i]);
+    for (int i = 0; i < b->n; i++)
+        project_point(axis, b->p[i].x, b->p[i].y, b->p[i].z, &bu[i], &bv[i]);
+    return area_overlap(au, av, a->n, bu, bv, b->n);
+}
+
+static int polys_overlap(const PainterPoly *a, const PainterPoly *b)
+{
+    if (points_near_plane(a, b->p, b->n))
+        return projected_overlap(a, b, drop_axis(a->nx, a->ny, a->nz));
+    if (points_near_plane(b, a->p, a->n))
+        return projected_overlap(b, a, drop_axis(b->nx, b->ny, b->nz));
+    return 0;
+}
+
+static int plane_of(const int *xyz, int n, int64_t *nx, int64_t *ny, int64_t *nz, int64_t *d)
+{
+    for (int i = 0; i < n; i++) {
+        for (int j = i + 1; j < n; j++) {
+            int ex = xyz[j * 3] - xyz[i * 3];
+            int ey = xyz[j * 3 + 1] - xyz[i * 3 + 1];
+            int ez = xyz[j * 3 + 2] - xyz[i * 3 + 2];
+            if (!ex && !ey && !ez)
+                continue;
+            for (int k = j + 1; k < n; k++) {
+                int fx = xyz[k * 3] - xyz[i * 3];
+                int fy = xyz[k * 3 + 1] - xyz[i * 3 + 1];
+                int fz = xyz[k * 3 + 2] - xyz[i * 3 + 2];
+                int64_t cx = (int64_t)ey * fz - (int64_t)ez * fy;
+                int64_t cy = (int64_t)ez * fx - (int64_t)ex * fz;
+                int64_t cz = (int64_t)ex * fy - (int64_t)ey * fx;
+                if (!cx && !cy && !cz)
+                    continue;
+                *nx = cx;
+                *ny = cy;
+                *nz = cz;
+                *d = cx * xyz[i * 3] + cy * xyz[i * 3 + 1] + cz * xyz[i * 3 + 2];
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* Opposite windings share a bucket. delta steps the plane offset by
+ * one model unit so a point that rounds to the next bucket is found. */
+static unsigned plane_hash(int64_t nx, int64_t ny, int64_t nz, int64_t d, int delta)
+{
+    double len = sqrt((double)nx * nx + (double)ny * ny + (double)nz * nz);
+    if (len < 1.0)
+        return 0;
+    double ux = (double)nx / len;
+    double uy = (double)ny / len;
+    double uz = (double)nz / len;
+    double dd = (double)d / len;
+    if (ux < -1e-8 || (fabs(ux) < 1e-8 && uy < -1e-8) ||
+        (fabs(ux) < 1e-8 && fabs(uy) < 1e-8 && uz < 0)) {
+        ux = -ux;
+        uy = -uy;
+        uz = -uz;
+        dd = -dd;
+    }
+    unsigned qx = (unsigned)(int)lround(ux * 64.0);
+    unsigned qy = (unsigned)(int)lround(uy * 64.0);
+    unsigned qz = (unsigned)(int)lround(uz * 64.0);
+    unsigned qd = (unsigned)((int)lround(dd) + delta);
+    unsigned h = qx * 73856093u ^ qy * 19349663u ^ qz * 83492791u ^ qd * 15485863u;
+    return h % PAINTER_HASH;
+}
+
+static void painter_prepare(Walk *w)
+{
+    w->hash_head = malloc(PAINTER_HASH * sizeof *w->hash_head);
+    w->ranks = calloc((size_t)w->cap, 1);
+    if (!w->hash_head || !w->ranks) {
+        free(w->hash_head);
+        free(w->ranks);
+        w->hash_head = NULL;
+        w->ranks = NULL;
+        return;
+    }
+    for (int i = 0; i < PAINTER_HASH; i++)
+        w->hash_head[i] = -1;
+}
+
+static void painter_free(Walk *w)
+{
+    free(w->polys);
+    free(w->hash_head);
+    free(w->ranks);
+    w->polys = NULL;
+    w->hash_head = NULL;
+    w->ranks = NULL;
+}
+
+static int painter_rank(Walk *w, const int *xyz, int n)
+{
+    PainterPoly neu;
+    if (!w->hash_head || n < 3 || n > PAINTER_VERTS)
+        return 0;
+    if (!plane_of(xyz, n, &neu.nx, &neu.ny, &neu.nz, &neu.d))
+        return 0;
+    neu.n = n;
+    for (int i = 0; i < n; i++) {
+        neu.p[i].x = (int16_t)xyz[i * 3];
+        neu.p[i].y = (int16_t)xyz[i * 3 + 1];
+        neu.p[i].z = (int16_t)xyz[i * 3 + 2];
+    }
+    int rank = 0;
+    for (int delta = -1; delta <= 1; delta++) {
+        unsigned h = plane_hash(neu.nx, neu.ny, neu.nz, neu.d, delta);
+        for (int i = w->hash_head[h]; i >= 0; i = w->polys[i].next) {
+            int next;
+            if (!polys_overlap(&w->polys[i], &neu))
+                continue;
+            next = w->polys[i].rank + 1;
+            if (next > rank)
+                rank = next;
+        }
+    }
+    if (rank >= MESH_PAINTER_RANKS)
+        rank = MESH_PAINTER_RANKS - 1;
+    if (w->poly_n == w->poly_cap) {
+        int next = w->poly_cap ? w->poly_cap * 2 : 256;
+        PainterPoly *grown = realloc(w->polys, (size_t)next * sizeof *grown);
+        if (!grown)
+            return rank;
+        w->polys = grown;
+        w->poly_cap = next;
+    }
+    neu.rank = rank;
+    unsigned bucket = plane_hash(neu.nx, neu.ny, neu.nz, neu.d, 0);
+    neu.next = w->hash_head[bucket];
+    w->hash_head[bucket] = w->poly_n;
+    w->polys[w->poly_n++] = neu;
+    return rank;
+}
+
+/* Group vertices by rank and keep the interpreter order inside a rank. */
+static void painter_bucket(Walk *w)
+{
+    int counts[MESH_PAINTER_RANKS] = {0};
+    int raised = 0;
+    for (int i = 0; i < w->verts; i++) {
+        unsigned rank = w->ranks ? w->ranks[i] : 0;
+        if (rank >= MESH_PAINTER_RANKS)
+            rank = MESH_PAINTER_RANKS - 1;
+        counts[rank]++;
+        if (rank)
+            raised++;
+    }
+    if (!raised) {
+        w->rank_verts[0] = w->verts;
+        for (int rank = 1; rank < MESH_PAINTER_RANKS; rank++)
+            w->rank_verts[rank] = 0;
+        return;
+    }
+    float *buf = malloc((size_t)w->verts * 6 * sizeof(float));
+    if (!buf) {
+        w->rank_verts[0] = w->verts;
+        for (int rank = 1; rank < MESH_PAINTER_RANKS; rank++)
+            w->rank_verts[rank] = 0;
+        return;
+    }
+    int cursor[MESH_PAINTER_RANKS];
+    int start = 0;
+    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+        cursor[rank] = start;
+        w->rank_verts[rank] = counts[rank];
+        start += counts[rank];
+    }
+    for (int i = 0; i < w->verts; i++) {
+        unsigned rank = w->ranks[i];
+        if (rank >= MESH_PAINTER_RANKS)
+            rank = MESH_PAINTER_RANKS - 1;
+        memcpy(buf + (size_t)cursor[rank] * 6, w->out + (size_t)i * 6, 6 * sizeof(float));
+        cursor[rank]++;
+    }
+    free(w->out);
+    w->out = buf;
+}
 
 static int model_parameter(Walk *w, int selector, uint16_t *value)
 {
@@ -235,6 +555,7 @@ static void emit(Walk *w, int color, const int *xyz, int n)
     }
     if (unique < 3 || w->verts + (n - 2) * 3 > w->cap)
         return;
+    int rank = painter_rank(w, xyz, n);
     float r = 0.65f, g = 0.65f, b = 0.62f;
     if (have_palette && color >= 0 && color < 256) {
         r = palette[color][0];
@@ -254,6 +575,8 @@ static void emit(Walk *w, int color, const int *xyz, int n)
             v[3] = r;
             v[4] = g;
             v[5] = b;
+            if (w->ranks)
+                w->ranks[w->verts] = (uint8_t)rank;
             w->verts++;
         }
     }
@@ -866,6 +1189,7 @@ static int decode(const uint8_t *data, size_t size, const MeshRuntime *runtime,
         free(w.out);
         return 0;
     }
+    painter_prepare(&w);
     Xform xf = {.rotation = identity};
     walk(&w, 0x0a, 0, 0, 0, xf);
     free(w.slots);
@@ -874,11 +1198,15 @@ static int decode(const uint8_t *data, size_t size, const MeshRuntime *runtime,
     *mesh = w.effects;
     if (!w.verts) {
         free(w.out);
+        painter_free(&w);
         return 1;
     }
+    painter_bucket(&w);
     float *trimmed = realloc(w.out, (size_t)w.verts * 6 * sizeof(float));
     mesh->xyzrgb = trimmed ? trimmed : w.out;
     mesh->verts = w.verts;
+    memcpy(mesh->rank_verts, w.rank_verts, sizeof mesh->rank_verts);
+    painter_free(&w);
     return 1;
 }
 

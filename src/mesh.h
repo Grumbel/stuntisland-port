@@ -15,9 +15,15 @@ typedef struct {
     uint16_t sprite;
 } MeshBillboard;
 
+/* A polygon that lies on an earlier one is the next rank, so the
+ * draw can pull it toward the camera. xyzrgb is grouped by rank and
+ * the counts sum to verts. */
+enum { MESH_PAINTER_RANKS = 4 };
+
 typedef struct {
     float *xyzrgb;
     int verts;
+    int rank_verts[MESH_PAINTER_RANKS];
     float *line_xyzrgb;
     int line_verts;
     MeshBillboard *billboards;

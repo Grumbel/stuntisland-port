@@ -22,9 +22,9 @@
 #define IMAGE_CAP (512 * 1024)
 #define VERT_MAX 2000000
 
-static float *scenery;
-static int scenery_count;
-static int scenery_cap;
+static float *scenery_rank[MESH_PAINTER_RANKS];
+static int scenery_rank_count[MESH_PAINTER_RANKS];
+static int scenery_rank_cap[MESH_PAINTER_RANKS];
 static float *terrain;
 static int terrain_count;
 static int terrain_cap;
@@ -170,15 +170,24 @@ static void emit_model(Walk *w, unsigned shape)
     const Mesh *mesh = mesh_shape(shape);
     if (!mesh)
         return;
-    if (!ensure_buf(&scenery, &scenery_count, &scenery_cap, mesh->verts))
-        return;
     int64_t world_y = ((int64_t)w->ty << 16) + mesh_y_bias(shape);
     float ox = (float)w->tx * 10.f + 100000.f;
     float oy = -(float)world_y / 6553.6f;
     float oz = (float)w->tz * 10.f + 100000.f;
-    for (int i = 0; i < mesh->verts; i++) {
-        const float *s = &mesh->xyzrgb[i * 6];
-        put(scenery, &scenery_count, s[0] + ox, s[1] + oy, s[2] + oz, s[3], s[4], s[5]);
+    int begin = 0;
+    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+        int n = mesh->rank_verts[rank];
+        if (!n)
+            continue;
+        if (!ensure_buf(&scenery_rank[rank], &scenery_rank_count[rank],
+                        &scenery_rank_cap[rank], n))
+            return;
+        for (int i = 0; i < n; i++) {
+            const float *s = &mesh->xyzrgb[(begin + i) * 6];
+            put(scenery_rank[rank], &scenery_rank_count[rank],
+                s[0] + ox, s[1] + oy, s[2] + oz, s[3], s[4], s[5]);
+        }
+        begin += n;
     }
     if (scenery_billboard_count + mesh->billboard_count > scenery_billboard_cap) {
         int next = scenery_billboard_cap * 2 + mesh->billboard_count;
@@ -369,13 +378,18 @@ int island_load_exe(const char *exe_path)
     free(scenery_billboards);
     scenery_billboards = NULL;
     scenery_billboard_count = scenery_billboard_cap = 0;
-    free(scenery);
+    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+        free(scenery_rank[rank]);
+        scenery_rank[rank] = NULL;
+        scenery_rank_count[rank] = 0;
+        scenery_rank_cap[rank] = 0;
+    }
     free(terrain);
     free(visible);
     free(patches);
-    scenery = terrain = visible = NULL;
-    scenery_count = terrain_count = 0;
-    scenery_cap = terrain_cap = visible_cap = 0;
+    terrain = visible = NULL;
+    terrain_count = 0;
+    terrain_cap = visible_cap = 0;
     patches = NULL;
     patch_count = patch_cap = 0;
     Walk walk_state = {
@@ -389,14 +403,22 @@ int island_load_exe(const char *exe_path)
     walk(&walk_state, 0);
     free(seen);
     free(image);
-    return (scenery_count || scenery_billboard_count || terrain_count) ? 0 : 1;
+    int scenery_n = 0;
+    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
+        scenery_n += scenery_rank_count[rank];
+    return (scenery_n || scenery_billboard_count || terrain_count) ? 0 : 1;
 }
 
-const float *island_scenery(int *count)
+const float *island_scenery(int rank, int *count)
 {
+    if (rank < 0 || rank >= MESH_PAINTER_RANKS) {
+        if (count)
+            *count = 0;
+        return NULL;
+    }
     if (count)
-        *count = scenery_count;
-    return scenery;
+        *count = scenery_rank_count[rank];
+    return scenery_rank[rank];
 }
 
 const MeshBillboard *island_billboards(int *count)

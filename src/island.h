@@ -13,8 +13,10 @@
  * has no world tree. An unpack error is printed. */
 int island_load_exe(const char *exe_path);
 
-/* Scenery models. The count is the number of vertices. */
-const float *island_scenery(int *count);
+/* Scenery models for one painter rank. Rank 0 is the model surface.
+ * A later rank lies on an earlier polygon. The count is the number
+ * of vertices. The pointer is stable until the next load. */
+const float *island_scenery(int rank, int *count);
 const MeshBillboard *island_billboards(int *count);
 
 /* Terrain on the camera's side of each patch plane. eye is absolute
