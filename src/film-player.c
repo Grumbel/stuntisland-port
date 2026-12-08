@@ -2411,9 +2411,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                     free_set(window, &cam, !cam.on);
                 if (event.key.key == SDLK_C)
                     film_cam = !film_cam;
-                /* W flies the free camera, so the toggle waits until that
-                 * camera is off. Repeat would flip it on every key repeat. */
-                if (event.key.key == SDLK_W && !event.key.repeat && !cam.on)
+                if (event.key.key == SDLK_L && !event.key.repeat)
                     wire = !wire;
                 if (event.key.key == SDLK_B && !event.key.repeat)
                     full_bright = !full_bright;
@@ -2908,13 +2906,12 @@ static void print_help(void)
          "Space, or A, pauses. Left and Right seek two seconds. Comma and\n"
          "period, or LB and RB, step one frame and pause. C toggles the\n"
          "film camera. Tab follows the next object. Click the timeline\n"
-         "to seek. W toggles a wireframe of the terrain, scenery, and\n"
+         "to seek. L toggles a wireframe of the terrain, scenery, and\n"
          "models. The sky, titles, and the HUD stay filled.\n"
          "F, or the gamepad Back button, toggles a free camera. The mouse\n"
          "and the right stick look around. WASD and the left stick move.\n"
          "LT lowers and RT raises.\n"
-         "While that camera is on, W moves forward and does not toggle\n"
-         "the wireframe, and title cards stay off.\n"
+         "While that camera is on, title cards stay off.\n"
          "B holds palette brightness at full, including fades that are\n"
          "not under a title. The HUD says BRIGHT. Press B again to\n"
          "follow the film.\n"
