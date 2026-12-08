@@ -219,7 +219,9 @@ it. The player gives such a patch a higher painter rank, which
 draws it a depth step closer, and the models start past the highest
 terrain rank. Object shadows lie flat at the ground height under
 the object. They are painted after the ground with no depth test,
-since that height can lie under a sloped patch.
+since that height can lie under a sloped patch. The game inserts
+the shadow into the world tree, so flat scenery lying on the
+terrain, such as a field, is painted before the shadows as well.
 The picture is graded with channels 14 and 15 before the title.
 Between packets the grade walks from the previous snapshot to the
 next. The intro countdown and the copyright card are therefore

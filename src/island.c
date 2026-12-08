@@ -30,15 +30,19 @@
 typedef struct {
     float x, y, z;
     uint16_t shape;
+    /* 1 for a flat model on the terrain, such as a field, 0 for any
+     * other, -1 until island_select first needs it. */
+    int8_t decal;
 } Instance;
 
 static Instance *instances;
 static int instance_count;
 static int instance_cap;
 
-static float *scenery_rank[MESH_PAINTER_RANKS];
-static int scenery_rank_count[MESH_PAINTER_RANKS];
-static int scenery_rank_cap[MESH_PAINTER_RANKS];
+/* Layer 0 holds the ground decals, layer 1 the other scenery. */
+static float *scenery_rank[2][MESH_PAINTER_RANKS];
+static int scenery_rank_count[2][MESH_PAINTER_RANKS];
+static int scenery_rank_cap[2][MESH_PAINTER_RANKS];
 static float *terrain;
 static int terrain_count;
 static int terrain_cap;
@@ -209,6 +213,7 @@ static void emit_model(Walk *w, unsigned shape)
     item->y = -(float)world_y / 6553.6f;
     item->z = (float)w->tz * 10.f + 100000.f;
     item->shape = (uint16_t)shape;
+    item->decal = -1;
 }
 
 static void walk(Walk *w, unsigned off)
@@ -388,12 +393,13 @@ int island_load_exe(const char *exe_path)
     scenery_circles = NULL;
     scenery_circle_count = scenery_circle_cap = 0;
     instance_count = 0;
-    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
-        free(scenery_rank[rank]);
-        scenery_rank[rank] = NULL;
-        scenery_rank_count[rank] = 0;
-        scenery_rank_cap[rank] = 0;
-    }
+    for (int layer = 0; layer < 2; layer++)
+        for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+            free(scenery_rank[layer][rank]);
+            scenery_rank[layer][rank] = NULL;
+            scenery_rank_count[layer][rank] = 0;
+            scenery_rank_cap[layer][rank] = 0;
+        }
     free(terrain);
     free(visible);
     free(patches);
@@ -438,23 +444,53 @@ static int nearer(const void *a, const void *b)
     return 0;
 }
 
-static void expand_model(const Instance *item)
+/* The game inserts an object's shadow into the world tree, so a
+ * field or a pad painted before it lies under the shadow. A model
+ * whose polygons are all within a foot of one height, at most two
+ * feet off the terrain under it, counts as such a decal. A flat roof
+ * on a building does not. */
+static int is_decal(const Instance *item, const Mesh *mesh)
+{
+    if (!mesh->verts)
+        return 0;
+    float lo = mesh->xyzrgb[1], hi = lo;
+    for (int i = 1; i < mesh->verts; i++) {
+        float y = mesh->xyzrgb[i * 6 + 1];
+        if (y < lo)
+            lo = y;
+        if (y > hi)
+            hi = y;
+    }
+    if (hi - lo > 1.f)
+        return 0;
+    float base = item->y + lo;
+    float ground;
+    if (!island_ground(item->x, base, item->z, &ground))
+        return 0;
+    return base - ground <= 2.f;
+}
+
+static void expand_model(Instance *item)
 {
     const Mesh *mesh = mesh_shape(item->shape);
     if (!mesh)
         return;
+    if (item->decal < 0)
+        item->decal = (int8_t)is_decal(item, mesh);
+    int layer = item->decal ? 0 : 1;
     int begin = 0;
     for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
         int n = mesh->rank_verts[rank];
         if (!n)
             continue;
-        if (!ensure_buf(&scenery_rank[rank], &scenery_rank_count[rank],
-                        &scenery_rank_cap[rank], n))
+        float **buf = &scenery_rank[layer][rank];
+        int *count = &scenery_rank_count[layer][rank];
+        if (!ensure_buf(buf, count, &scenery_rank_cap[layer][rank], n))
             return;
         for (int i = 0; i < n; i++) {
             const float *s = &mesh->xyzrgb[(begin + i) * 6];
-            put(scenery_rank[rank], &scenery_rank_count[rank],
-                s[0] + item->x, s[1] + item->y, s[2] + item->z, s[3], s[4], s[5]);
+            put(*buf, count, s[0] + item->x, s[1] + item->y, s[2] + item->z,
+                s[3], s[4], s[5]);
         }
         begin += n;
     }
@@ -496,8 +532,9 @@ void island_select(float eye_x, float eye_y, float eye_z)
     select_eye[0] = eye_x;
     select_eye[1] = eye_y;
     select_eye[2] = eye_z;
-    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
-        scenery_rank_count[rank] = 0;
+    for (int layer = 0; layer < 2; layer++)
+        for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
+            scenery_rank_count[layer][rank] = 0;
     scenery_billboard_count = 0;
     scenery_circle_count = 0;
     if (instance_count <= 0)
@@ -532,16 +569,17 @@ void island_select(float eye_x, float eye_y, float eye_z)
     free(order);
 }
 
-const float *island_scenery(int rank, int *count)
+const float *island_scenery(int decals, int rank, int *count)
 {
     if (rank < 0 || rank >= MESH_PAINTER_RANKS) {
         if (count)
             *count = 0;
         return NULL;
     }
+    int layer = decals ? 0 : 1;
     if (count)
-        *count = scenery_rank_count[rank];
-    return scenery_rank[rank];
+        *count = scenery_rank_count[layer][rank];
+    return scenery_rank[layer][rank];
 }
 
 const MeshBillboard *island_billboards(int *count)

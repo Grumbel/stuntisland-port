@@ -19,8 +19,11 @@ void island_select(float eye_x, float eye_y, float eye_z);
 
 /* Scenery models for one painter rank. Rank 0 is the model surface.
  * A later rank lies on an earlier polygon. The count is the number
- * of vertices. The pointer is valid until the next island_select. */
-const float *island_scenery(int rank, int *count);
+ * of vertices. The pointer is valid until the next island_select.
+ * With decals set, only the flat models lying on the terrain, such
+ * as fields, which the game paints before an object's shadow;
+ * otherwise only the rest. */
+const float *island_scenery(int decals, int rank, int *count);
 const MeshBillboard *island_billboards(int *count);
 const MeshCircle *island_circles(int *count);
 

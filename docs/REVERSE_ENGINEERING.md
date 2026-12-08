@@ -589,7 +589,8 @@ tree are still unlit.
 
 A film prop other than a PRODTOOL shape is also drawn a second time
 in black, flattened onto the terrain height under its origin, after
-the ground and before the scenery. The camera eye is skipped. The
+the ground and the flat scenery lying on it, such as fields, and
+before the other scenery. The camera eye is skipped. The
 game's shadow is the node whose flag bit 7 is clear. `71c7` builds
 the object rotation, clears its vertical row when object `+1e` is 0,
 and otherwise rebuilds that row from the ground plane `+1e` points

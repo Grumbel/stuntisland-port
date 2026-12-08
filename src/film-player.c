@@ -3147,24 +3147,27 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 if (ground && ground_n > 0)
                     draw_layered(ground, ground_n, rank, wire, eye_wx, eye_wy, eye_wz);
             }
-            /* The game paints the shadows after the ground and before
-             * everything else. A shadow lies flat at the ground height
-             * under the object, which can be below a sloped patch, so it
-             * skips the depth test, and the scenery and models still
-             * cover it. */
-            if (!wire && shadow_count > 0) {
-                glDisable(GL_POLYGON_OFFSET_FILL);
-                glDisable(GL_DEPTH_TEST);
-                draw_colored(shadow_verts, shadow_count, 0);
-                glEnable(GL_DEPTH_TEST);
-            }
-            for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
-                int scenery_n = 0;
-                const float *scenery = island_scenery(rank, &scenery_n);
-                if (!scenery || scenery_n <= 0)
-                    continue;
-                draw_layered(scenery, scenery_n, model_steps + rank, wire,
-                             eye_wx, eye_wy, eye_wz);
+            /* The game paints the shadows after the ground, including
+             * the fields and pads lying on it, and before everything
+             * else. A shadow lies flat at the ground height under the
+             * object, which can be below a sloped patch, so it skips
+             * the depth test, and the other scenery and the models
+             * still cover it. */
+            for (int decals = 1; decals >= 0; decals--) {
+                for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+                    int scenery_n = 0;
+                    const float *scenery = island_scenery(decals, rank, &scenery_n);
+                    if (!scenery || scenery_n <= 0)
+                        continue;
+                    draw_layered(scenery, scenery_n, model_steps + rank, wire,
+                                 eye_wx, eye_wy, eye_wz);
+                }
+                if (decals && !wire && shadow_count > 0) {
+                    glDisable(GL_POLYGON_OFFSET_FILL);
+                    glDisable(GL_DEPTH_TEST);
+                    draw_colored(shadow_verts, shadow_count, 0);
+                    glEnable(GL_DEPTH_TEST);
+                }
             }
             int sprite_count;
             const MeshBillboard *sprites = island_billboards(&sprite_count);
