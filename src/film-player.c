@@ -1136,8 +1136,15 @@ static int title_quad(int n, float x, float y, float w, float h,
 static int blit_line(int n, int win_w, int win_h, int gx, int gy,
                      const char *text, float r, float g, float b)
 {
-    float sx = (float)win_w / VGA_WIDTH;
-    float sy = (float)win_h / VGA_HEIGHT;
+    /* The game drew on a 4:3 screen, so a 320x200 pixel is 1.2 times
+     * taller than wide. Lay the text out on the largest 4:3 frame that
+     * fits the window, centered, instead of stretching it to the
+     * window's aspect. */
+    float unit = fminf(win_w / 4.f, win_h / 3.f);
+    float sx = unit * 4.f / VGA_WIDTH;
+    float sy = unit * 3.f / VGA_HEIGHT;
+    float ox = (win_w - unit * 4.f) * 0.5f;
+    float oy = (win_h - unit * 3.f) * 0.5f;
     int pen = gx;
     for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
         if (*p >= 128)
@@ -1148,8 +1155,8 @@ static int blit_line(int n, int win_w, int win_h, int gx, int gy,
             for (int col = 0; col < width && col < 8; col++) {
                 if (!(bits & (0x80 >> col)))
                     continue;
-                float x = (pen + col) * sx;
-                float y = (float)win_h - (gy + row + 1) * sy;
+                float x = ox + (pen + col) * sx;
+                float y = (float)win_h - oy - (gy + row + 1) * sy;
                 n = title_quad(n, x, y, sx, sy, r, g, b);
             }
         }
