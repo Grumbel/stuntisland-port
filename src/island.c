@@ -161,6 +161,10 @@ static void emit_terrain(Walk *w, unsigned off)
     patch->count = terrain_count - begin;
 }
 
+static MeshBillboard *scenery_billboards;
+static int scenery_billboard_count;
+static int scenery_billboard_cap;
+
 static void emit_model(Walk *w, unsigned shape)
 {
     const Mesh *mesh = mesh_shape(shape);
@@ -175,6 +179,21 @@ static void emit_model(Walk *w, unsigned shape)
     for (int i = 0; i < mesh->verts; i++) {
         const float *s = &mesh->xyzrgb[i * 6];
         put(scenery, &scenery_count, s[0] + ox, s[1] + oy, s[2] + oz, s[3], s[4], s[5]);
+    }
+    if (scenery_billboard_count + mesh->billboard_count > scenery_billboard_cap) {
+        int next = scenery_billboard_cap * 2 + mesh->billboard_count;
+        MeshBillboard *grown = realloc(scenery_billboards, (size_t)next * sizeof *grown);
+        if (!grown)
+            return;
+        scenery_billboards = grown;
+        scenery_billboard_cap = next;
+    }
+    for (int i = 0; i < mesh->billboard_count; i++) {
+        MeshBillboard sprite = mesh->billboards[i];
+        sprite.x += ox;
+        sprite.y += oy;
+        sprite.z += oz;
+        scenery_billboards[scenery_billboard_count++] = sprite;
     }
 }
 
@@ -347,6 +366,9 @@ int island_load_exe(const char *exe_path)
         free(image);
         return 1;
     }
+    free(scenery_billboards);
+    scenery_billboards = NULL;
+    scenery_billboard_count = scenery_billboard_cap = 0;
     free(scenery);
     free(terrain);
     free(visible);
@@ -367,7 +389,7 @@ int island_load_exe(const char *exe_path)
     walk(&walk_state, 0);
     free(seen);
     free(image);
-    return (scenery_count || terrain_count) ? 0 : 1;
+    return (scenery_count || scenery_billboard_count || terrain_count) ? 0 : 1;
 }
 
 const float *island_scenery(int *count)
@@ -375,6 +397,12 @@ const float *island_scenery(int *count)
     if (count)
         *count = scenery_count;
     return scenery;
+}
+
+const MeshBillboard *island_billboards(int *count)
+{
+    *count = scenery_billboard_count;
+    return scenery_billboards;
 }
 
 /* floor(v) without libm, for a value that fits in an int. */

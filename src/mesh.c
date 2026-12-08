@@ -26,6 +26,7 @@ typedef struct {
     unsigned id;
     uint8_t *data;
     size_t size;
+    uint32_t first_index_offset;
     uint32_t *offs;
     int count;
 } Archive;
@@ -79,14 +80,22 @@ static int word_at(const uint8_t *data, size_t size, int offset)
 enum {
     MODEL_STUB_SIZE = 9,
     MODEL_OPCODE_COUNT = 108,
+    MODEL_LINE_START = 18,
+    MODEL_LINE_UNCLIPPED = 19,
+    MODEL_LINE_COLOR = 20,
+    MODEL_LINE = 21,
     MODEL_ROTATE_Y = 53,
     MODEL_PUSH_MATRIX = 54,
     MODEL_POP_MATRIX = 55,
+    MODEL_BILLBOARD_FRAMES = 56,
     MODEL_ROTATE_X = 82,
     MODEL_ROTATE_Z = 83,
     MODEL_BRANCH_PARAM_LE = 84,
     MODEL_BRANCH_PARAM_GE = 85,
+    MODEL_BILLBOARD = 90,
 };
+
+enum { GAME_ARCHIVE = 0x01, FASTSPR_ARCHIVE = 0x1f };
 
 enum {
     MODEL_PARAM_PROPELLER_SPEED = 0x12,
@@ -107,13 +116,16 @@ static const int OP[MODEL_STUB_SIZE * MODEL_OPCODE_COUNT] = {
 #define OP9(n) [MODEL_STUB_SIZE * (n)] = (n) + 1
     OP9(0), OP9(1), OP9(2), OP9(3), OP9(4), OP9(5), OP9(6), OP9(7), OP9(8),
     OP9(9), OP9(10), OP9(11), OP9(12), OP9(13), OP9(14), OP9(15), OP9(16),
-    OP9(17), OP9(18), OP9(19), OP9(20), OP9(21), OP9(23), OP9(24), OP9(25),
+    OP9(17), OP9(MODEL_LINE_START), OP9(MODEL_LINE_UNCLIPPED), OP9(MODEL_LINE_COLOR),
+    OP9(MODEL_LINE), OP9(23), OP9(24), OP9(25),
     OP9(26), OP9(27), OP9(28), OP9(30), OP9(33), OP9(34), OP9(36), OP9(37),
     OP9(38), OP9(39), OP9(40), OP9(42), OP9(43), OP9(44), OP9(45), OP9(46),
     OP9(47), OP9(48), OP9(49), OP9(50), OP9(MODEL_ROTATE_Y),
-    OP9(MODEL_PUSH_MATRIX), OP9(MODEL_POP_MATRIX), OP9(56), OP9(62), OP9(77),
+    OP9(MODEL_PUSH_MATRIX), OP9(MODEL_POP_MATRIX), OP9(MODEL_BILLBOARD_FRAMES),
+    OP9(62), OP9(77),
     OP9(78), OP9(80), OP9(81), OP9(MODEL_ROTATE_X), OP9(MODEL_ROTATE_Z),
     OP9(MODEL_BRANCH_PARAM_LE), OP9(MODEL_BRANCH_PARAM_GE), OP9(88),
+    OP9(MODEL_BILLBOARD),
 };
 
 typedef struct {
@@ -139,6 +151,7 @@ typedef struct {
     Matrix rotation;
     int matrix_depth;
     Matrix matrices[16];
+    int line_start;
 } Xform;
 
 typedef struct {
@@ -156,6 +169,9 @@ typedef struct {
     float *out;
     int verts;
     int cap;
+    Mesh effects;
+    int line_cap;
+    int billboard_cap;
 } Walk;
 
 static int model_parameter(Walk *w, int selector, uint16_t *value)
@@ -291,6 +307,55 @@ static void model_point(Walk *w, const Matrix *rotation, int slot,
              (int)lroundf(m[0][0] * x + m[0][1] * y + m[0][2] * z),
              (int)lroundf(m[1][0] * x + m[1][1] * y + m[1][2] * z),
              (int)lroundf(m[2][0] * x + m[2][1] * y + m[2][2] * z));
+}
+
+static void emit_line(Walk *w, const Xform *xf, int start, int end)
+{
+    Mesh *mesh = &w->effects;
+    if (mesh->line_verts == w->line_cap) {
+        int next = w->line_cap ? w->line_cap * 2 : 32;
+        float *grown = realloc(mesh->line_xyzrgb, (size_t)next * 6 * sizeof(float));
+        if (!grown)
+            return;
+        mesh->line_xyzrgb = grown;
+        w->line_cap = next;
+    }
+    const int slots[] = {start, end};
+    for (int i = 0; i < 2; i++) {
+        int x, y, z;
+        slot_get(w, slots[i], &x, &y, &z);
+        float *v = mesh->line_xyzrgb + (size_t)mesh->line_verts++ * 6;
+        v[0] = i16(x + xf->tx) * w->unit;
+        v[1] = -i16(y + xf->ty) * w->unit;
+        v[2] = i16(z + xf->tz) * w->unit;
+        for (int c = 0; c < 3; c++)
+            v[3 + c] = have_palette && w->ink < 240 ? palette[w->ink][c] : 1.f;
+    }
+}
+
+static void emit_billboard(Walk *w, const Xform *xf, int slot, int scale, int sprite)
+{
+    MeshBitmap bitmap;
+    if (!scale || !mesh_bitmap((uint16_t)sprite, &bitmap))
+        return;
+    Mesh *mesh = &w->effects;
+    if (mesh->billboard_count == w->billboard_cap) {
+        int next = w->billboard_cap ? w->billboard_cap * 2 : 8;
+        MeshBillboard *grown = realloc(mesh->billboards, (size_t)next * sizeof *grown);
+        if (!grown)
+            return;
+        mesh->billboards = grown;
+        w->billboard_cap = next;
+    }
+    int x, y, z;
+    slot_get(w, slot, &x, &y, &z);
+    mesh->billboards[mesh->billboard_count++] = (MeshBillboard){
+        .x = i16(x + xf->tx) * w->unit,
+        .y = -i16(y + xf->ty) * w->unit,
+        .z = i16(z + xf->tz) * w->unit,
+        .side = scale * (0x7fff / 65536.f) * w->unit,
+        .sprite = (uint16_t)sprite,
+    };
 }
 
 static int radius_of(int raw)
@@ -590,7 +655,7 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
                  i16(ax - x), i16(ay - y), i16(az - z), radius_of(rad), w->color);
             continue;
         }
-        if (opcode == 33 || opcode == 20) {
+        if (opcode == 33 || opcode == MODEL_LINE_COLOR) {
             int shade = word_at(w->data, w->size, ip);
             if (shade < 0)
                 return xf;
@@ -617,27 +682,30 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             ip += 4 + 6 * count;
             continue;
         }
-        if (opcode == 56) {
+        if (opcode == MODEL_BILLBOARD_FRAMES || opcode == MODEL_BILLBOARD) {
             int slot = word_at(w->data, w->size, ip);
             int scale = word_at(w->data, w->size, ip + 2);
-            int count = word_at(w->data, w->size, ip + 6);
-            if (slot < 0 || scale < 0 || count < 0 || count > 64 ||
-                (size_t)ip + 8 + (size_t)count * 2 > w->size)
+            if (slot < 0 || scale < 0)
                 return xf;
-            ip += 8 + 2 * count;
-            int x, y, z;
-            slot_get(w, slot, &x, &y, &z);
-            x = i16(x + xf.tx);
-            y = i16(y + xf.ty);
-            z = i16(z + xf.tz);
-            int side = scale * 0x7fff / 65536;
-            if (side >= 2) {
-                int h = side / 2;
-                int q[12] = {
-                    x - h, y - h, z, x + h, y - h, z,
-                    x + h, y + h, z, x - h, y + h, z,
-                };
-                emit(w, w->color, q, 4);
+            if (opcode == MODEL_BILLBOARD) {
+                int sprite = word_at(w->data, w->size, ip + 4);
+                if (sprite < 0)
+                    return xf;
+                emit_billboard(w, &xf, slot, scale, sprite);
+                ip += 6;
+            } else {
+                int selector = word_at(w->data, w->size, ip + 4);
+                int count = word_at(w->data, w->size, ip + 6);
+                if (count < 0 || (size_t)ip + 8 + (size_t)count * 2 > w->size)
+                    return xf;
+                uint16_t phase = 0;
+                model_parameter(w, selector, &phase);
+                if (count > 0) {
+                    unsigned frame = ((uint32_t)phase * (unsigned)count) >> 16;
+                    int sprite = word_at(w->data, w->size, ip + 8 + (int)frame * 2);
+                    emit_billboard(w, &xf, slot, scale, sprite);
+                }
+                ip += 8 + 2 * count;
             }
             continue;
         }
@@ -747,7 +815,18 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
         }
         if (opcode == 12 || opcode == 24 || opcode == 25)
             continue;
-        if (opcode == 18 || opcode == 19 || opcode == 21 || opcode == 23) {
+        if (opcode == MODEL_LINE_START || opcode == MODEL_LINE_UNCLIPPED ||
+            opcode == MODEL_LINE) {
+            int slot = word_at(w->data, w->size, ip);
+            if (slot < 0)
+                return xf;
+            if (opcode != MODEL_LINE_START)
+                emit_line(w, &xf, xf.line_start, slot);
+            xf.line_start = slot;
+            ip += 2;
+            continue;
+        }
+        if (opcode == 23) {
             ip += 2;
             continue;
         }
@@ -792,6 +871,7 @@ static int decode(const uint8_t *data, size_t size, const MeshRuntime *runtime,
     free(w.slots);
     free(w.seen);
     *dependencies = w.runtime_dependencies;
+    *mesh = w.effects;
     if (!w.verts) {
         free(w.out);
         return 1;
@@ -821,6 +901,7 @@ static int parse_rs(Archive *arc, uint8_t *data, size_t size)
         arc->offs[i] = (uint32_t)data[at] | ((uint32_t)data[at + 1] << 8) |
                        ((uint32_t)data[at + 2] << 16) | ((uint32_t)data[at + 3] << 24);
     }
+    arc->first_index_offset = name_at;
     arc->data = data;
     arc->size = size;
     arc->count = n - 1;
@@ -862,6 +943,7 @@ static const char *archive_name(unsigned id)
         unsigned id;
         const char *name;
     } names[] = {
+        {GAME_ARCHIVE, "GAME.RES"}, {FASTSPR_ARCHIVE, "FASTSPR.RES"},
         {0x7f, "PLANES.RES"},   {0x3a, "PRODTOOL.RES"}, {0x41, "VEHICLES.RES"},
         {0x40, "STRUCTUR.RES"}, {0x3b, "ACTORS.RES"},   {0x3c, "LETTERS.RES"},
         {0x3d, "MARKERS.RES"},  {0x3e, "MILITARY.RES"}, {0x3f, "MISCELLA.RES"},
@@ -927,28 +1009,50 @@ int mesh_load(const char *res_dir)
 }
 
 /* 1000:d53 treats the RS offset table as the model directory.
- * Model 0 is that directory and model 1 is the name table. Model
- * N (N >= 2) is the span from the dword at file offset N*4, which
- * is RS member N-2. */
+ * Model 0 is the directory. Model 1 is usually the name table,
+ * but GAME and FASTSPR store a drawable resource there. Model
+ * N (N >= 2) is RS member N-2. */
 static const uint8_t *shape_bytes(unsigned shape, size_t *size)
 {
     *size = 0;
     unsigned id = shape >> 8;
     unsigned index = shape & 0xff;
-    if (index < 2)
+    if (index < 1)
         return NULL;
     for (int i = 0; i < archive_count; i++) {
-        unsigned member = index - 2;
-        if (archives[i].id != id || (int)member >= archives[i].count)
+        if (archives[i].id != id || index > (unsigned)archives[i].count + 1)
             continue;
-        uint32_t a = archives[i].offs[member];
-        uint32_t b = archives[i].offs[member + 1];
+        uint32_t a = index == 1 ? archives[i].first_index_offset : archives[i].offs[index - 2];
+        uint32_t b = archives[i].offs[index - 1];
         if (b < a || b > archives[i].size)
             return NULL;
         *size = b - a;
         return archives[i].data + a;
     }
     return NULL;
+}
+
+int mesh_bitmap(uint16_t sprite, MeshBitmap *bitmap)
+{
+    if ((sprite >> 8) != FASTSPR_ARCHIVE)
+        return 0;
+    size_t size;
+    const uint8_t *data = shape_bytes(sprite, &size);
+    const size_t header_size = 6;
+    if (!data || size < header_size)
+        return 0;
+    int width = word_at(data, size, 0);
+    int height = word_at(data, size, 2);
+    if (width < 1 || width > 320 || height < 1 || height > 200 ||
+        size != header_size + (size_t)width * height)
+        return 0;
+    *bitmap = (MeshBitmap){width, height, data + header_size};
+    return 1;
+}
+
+static int mesh_has_geometry(const Mesh *mesh)
+{
+    return mesh->verts || mesh->line_verts || mesh->billboard_count;
 }
 
 static Cache *mesh_cache(unsigned shape)
@@ -971,14 +1075,14 @@ static Cache *mesh_cache(unsigned shape)
 const Mesh *mesh_shape(unsigned shape)
 {
     const Cache *slot = mesh_cache(shape);
-    return slot && slot->mesh.verts ? &slot->mesh : NULL;
+    return slot && mesh_has_geometry(&slot->mesh) ? &slot->mesh : NULL;
 }
 
 const Mesh *mesh_shape_at(unsigned shape, MeshRuntime runtime)
 {
     Cache *slot = mesh_cache(shape);
     if (!slot || !slot->runtime_dependencies)
-        return slot && slot->mesh.verts ? &slot->mesh : NULL;
+        return slot && mesh_has_geometry(&slot->mesh) ? &slot->mesh : NULL;
     unsigned used = slot->animated_dependencies;
     MeshRuntime previous = slot->runtime;
     if (!slot->animated_valid ||
@@ -991,14 +1095,16 @@ const Mesh *mesh_shape_at(unsigned shape, MeshRuntime runtime)
         Mesh mesh = {0};
         unsigned dependencies = 0;
         if (!bytes || !decode(bytes, size, &runtime, &dependencies, &mesh))
-            return slot->mesh.verts ? &slot->mesh : NULL;
+            return mesh_has_geometry(&slot->mesh) ? &slot->mesh : NULL;
         free(slot->animated.xyzrgb);
+        free(slot->animated.line_xyzrgb);
+        free(slot->animated.billboards);
         slot->animated = mesh;
         slot->animated_dependencies = dependencies;
         slot->runtime = runtime;
         slot->animated_valid = 1;
     }
-    return slot->animated.verts ? &slot->animated : NULL;
+    return mesh_has_geometry(&slot->animated) ? &slot->animated : NULL;
 }
 
 int mesh_color(int index, float rgb[3])

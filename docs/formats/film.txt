@@ -117,8 +117,9 @@ The step routine reads command bytes until 0xFF.
             frame leave the last one showing. The window title is
             the first card's top line.
 0x9B        One byte, the object count.
-0x9C        One byte and one u16 while playing forward. A reverse scan
-            skips the three bytes.
+0x9C        Queues a sound for forward playback. The byte's bit 4
+            selects one of two pending slots. The u16 is the sound
+            resource id. A reverse scan skips the three bytes.
 0x9A        Unused. The player executes int3.
 
 Positions use the same units as a .SET prop. A horizontal dword is
@@ -134,10 +135,11 @@ Shape id
 
 The u16 is (archive id & 0xFF) in the high byte and a model index in
 the low byte. The loader at 1000:d53 reads the RS offset table as
-that directory: model 0 is the directory, model 1 is the name table,
-and model N (N >= 2) is RS member N−2. The low byte of each RS
-archive id is unique:
+that directory. Model 0 is the directory, model 1 starts at the
+nominal name table, and model N (N >= 2) is RS member N−2. The low
+byte of each RS archive id is unique:
 
+    0x01  GAME.RES
     0x7F  PLANES.RES       0x3A  PRODTOOL.RES
     0x41  VEHICLES.RES     0x40  STRUCTUR.RES
     0x3B  ACTORS.RES       0x3C  LETTERS.RES
@@ -174,8 +176,12 @@ coordinate V is V*10/2^shift feet. The Pitts uses shift 14 and is
 about 20 ft across. The Alcatraz convict, shape 0x3B0F, uses shift
 15 and stands about 6 ft above his origin. A shape with no mesh
 stays a wedge.
-Shape 0 and GAME.RES ids (high byte 0x01) are not drawn; those records
-are not meshes, and the sprite pass is still missing.
+Shape 0 is empty. GAME.RES supplies transient models such as gun
+tracers (0x0101) and explosions (0x0105–0x010C). A definition with
+either bit 0 or bit 1 clear hides the effect. Each tracer uses the
+position and orientation of its own film slot. Explosions draw
+camera-facing FASTSPR bitmaps selected by the extra keyframe word.
+The sprites are depth tested and receive the scene palette grade.
 The eye is the camera slot from 0x90–0x97. The horizontal field of
 view is the game's: focal pixels are 256 times that camera's channel
 over 0x2000, across the 320-wide view, shown at 4:3.
@@ -206,7 +212,7 @@ offset 0x80 + c×8, high bit on the left. The ink is palette index
 255, white in the cockpit scheme, with the same glyph in color 0
 one pixel to the right drawn underneath. The grade does not apply
 to that ink.
-It does not yet draw billboard sprites or audio.
+Film audio playback is still unsupported.
 Playback advances the film clock at 50 ticks per second. Left and
 Right seek two seconds. F, or the gamepad Back button, toggles a
 free camera that starts on the current view. The mouse and the

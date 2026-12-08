@@ -38,7 +38,7 @@ enum {
     FILM_CLEAR_CARD = 0x98,
     FILM_SET_CARD = 0x99,
     FILM_OBJECT_COUNT = 0x9b,
-    FILM_COMMAND_9C = 0x9c, /* Byte and word payload; meaning unknown. */
+    FILM_PLAY_SOUND = 0x9c,
     FILM_IMMEDIATE_CHANNEL_BASE = 0xa0,
     FILM_PACKET_END = 0xff,
 };
@@ -123,6 +123,7 @@ typedef struct {
     unsigned flags;
     unsigned shape;
     WordTrack shapes;
+    WordTrack definitions;
     WordTrack model_parameters;
     int count;
     int capacity;
@@ -222,15 +223,20 @@ static bool add_shape(Slot *slot, int time, uint16_t shape)
     return true;
 }
 
+static uint16_t word_at_time(const WordTrack *track, double time)
+{
+    uint16_t value = 0;
+    for (int i = 0; i < track->count; i++) {
+        if (track->keys[i].time > time)
+            break;
+        value = track->keys[i].value;
+    }
+    return value;
+}
+
 static unsigned shape_at(const Slot *slot, double time)
 {
-    unsigned shape = 0;
-    for (int i = 0; i < slot->shapes.count; i++) {
-        if (slot->shapes.keys[i].time > time)
-            break;
-        shape = slot->shapes.keys[i].value;
-    }
-    return shape;
+    return word_at_time(&slot->shapes, time);
 }
 
 static bool add_card(Film *film, int time, int on, const char *top, const char *bottom)
@@ -332,6 +338,8 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
                 if (pos >= size)
                     return false;
                 unsigned flags = data[pos++];
+                if (!add_word_key(&film->slots[op].definitions, clock, flags))
+                    return false;
                 film->slots[op].flags = flags;
                 film->slots[op].used = 1;
                 Sample sample = {0};
@@ -419,7 +427,7 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
                 if (pos >= size)
                     return false;
                 pos++;
-            } else if (op == FILM_COMMAND_9C) {
+            } else if (op == FILM_PLAY_SOUND) {
                 if (!need(pos, 3, size))
                     return false;
                 pos += 3;
@@ -466,6 +474,7 @@ static void free_film(Film *film)
     for (int i = 0; i < MAX_SLOTS; i++) {
         free(film->slots[i].samples);
         free(film->slots[i].shapes.keys);
+        free(film->slots[i].definitions.keys);
         free(film->slots[i].model_parameters.keys);
     }
 }
@@ -815,10 +824,18 @@ static const char *fragment_src =
     "varying mediump vec3 v_color;\n"
     "uniform mediump float u_sat;\n"
     "uniform mediump float u_bri;\n"
+    "uniform sampler2D u_bitmap;\n"
+    "uniform bool u_textured;\n"
     "void main() {\n"
-    "  mediump float r = v_color.r;\n"
-    "  mediump float g = v_color.g;\n"
-    "  mediump float b = v_color.b;\n"
+    "  mediump vec3 color = v_color;\n"
+    "  if (u_textured) {\n"
+    "    mediump vec4 pixel = texture2D(u_bitmap, v_color.rg);\n"
+    "    if (pixel.a == 0.0) discard;\n"
+    "    color = pixel.rgb;\n"
+    "  }\n"
+    "  mediump float r = color.r;\n"
+    "  mediump float g = color.g;\n"
+    "  mediump float b = color.b;\n"
     "  mediump float grey = (3.0 * r + 4.0 * g + b) / 8.0;\n"
     "  r = (grey + (r - grey) * u_sat) * u_bri;\n"
     "  g = (grey + (g - grey) * u_sat) * u_bri;\n"
@@ -1765,6 +1782,95 @@ static void free_view(const FreeCam *cam, float aspect, float *view, float *fovy
     object_basis(view, cam->yaw, cam->pitch, 0.f);
 }
 
+static GLuint billboard_texture(GLuint textures[256], unsigned sprite)
+{
+    unsigned index = sprite & 0xff;
+    if (textures[index])
+        return textures[index];
+    MeshBitmap bitmap;
+    if (!mesh_bitmap(sprite, &bitmap))
+        return 0;
+    size_t count = (size_t)bitmap.width * bitmap.height;
+    uint8_t *rgba = malloc(count * 4);
+    if (!rgba)
+        return 0;
+    for (size_t i = 0; i < count; i++) {
+        uint8_t color = bitmap.pixels[i];
+        float rgb[3] = {color / 255.f, color / 255.f, color / 255.f};
+        mesh_color(color, rgb);
+        for (int c = 0; c < 3; c++)
+            rgba[i * 4 + c] = (uint8_t)lroundf(rgb[c] * 255.f);
+        rgba[i * 4 + 3] = color ? 255 : 0;
+    }
+    GLuint *texture = &textures[index];
+    glGenTextures(1, texture);
+    glBindTexture(GL_TEXTURE_2D, *texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, bitmap.width, bitmap.height, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    free(rgba);
+    return *texture;
+}
+
+static void draw_billboards(const MeshBillboard *sprites, int count,
+                            const float view[16], GLuint textures[256])
+{
+    static const float uv[4][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
+    for (int i = 0; i < count; i++) {
+        const MeshBillboard *sprite = &sprites[i];
+        GLuint texture = billboard_texture(textures, sprite->sprite);
+        if (!texture)
+            continue;
+        float center[3] = {sprite->x, sprite->y, sprite->z};
+        float quad[4][5];
+        for (int corner = 0; corner < 4; corner++) {
+            float right = (uv[corner][0] - 0.5f) * sprite->side;
+            float up = (0.5f - uv[corner][1]) * sprite->side;
+            for (int axis = 0; axis < 3; axis++)
+                quad[corner][axis] = center[axis] + right * view[axis * 4] +
+                                     up * view[axis * 4 + 1];
+            quad[corner][3] = uv[corner][0];
+            quad[corner][4] = uv[corner][1];
+        }
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof quad[0], quad[0]);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof quad[0], quad[0] + 3);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+}
+
+static void append_object_vertices(float **buffer, int *count, int *capacity,
+                                   const float *source, int vertices,
+                                   float yaw, float pitch, float roll,
+                                   float ox, float oy, float oz)
+{
+    if (!vertices)
+        return;
+    if (*count + vertices > *capacity) {
+        int next = *capacity ? *capacity * 2 : 4096;
+        while (*count + vertices > next)
+            next *= 2;
+        float *grown = realloc(*buffer, (size_t)next * 6 * sizeof(float));
+        if (!grown)
+            return;
+        *buffer = grown;
+        *capacity = next;
+    }
+    for (int p = 0; p < vertices; p++) {
+        const float *s = source + p * 6;
+        float *v = *buffer + (*count + p) * 6;
+        rotate_point(yaw, pitch, roll, s[0], s[1], s[2], &v[0], &v[1], &v[2]);
+        v[0] += ox;
+        v[1] += oy;
+        v[2] += oz;
+        memcpy(v + 3, s + 3, 3 * sizeof(float));
+    }
+    *count += vertices;
+}
+
 /* 3 means the GL context could not be created, so the caller may retry under Xvfb. */
 static int play(Film *film, const int *capture_frame, const char *const *capture_path,
                 int capture_n)
@@ -1822,6 +1928,10 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     GLint eye_loc = glGetUniformLocation(program, "u_eye");
     GLint sat_loc = glGetUniformLocation(program, "u_sat");
     GLint bri_loc = glGetUniformLocation(program, "u_bri");
+    GLint textured_loc = glGetUniformLocation(program, "u_textured");
+    GLuint textures[256] = {0};
+    MeshBillboard *billboards = NULL;
+    int billboard_cap = 0;
     glDisable(GL_CULL_FACE);
     SDL_Gamepad *pad = NULL;
     if (!capturing) {
@@ -2000,14 +2110,9 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         static float *lines;
         static int vert_cap;
         static int line_cap;
-        if (!verts) {
-            vert_cap = 65536;
-            line_cap = 4096;
-            verts = malloc((size_t)vert_cap * 6 * sizeof(float));
-            lines = malloc((size_t)line_cap * 6 * sizeof(float));
-        }
         int nverts = 0;
         int nlines = 0;
+        int billboard_count = 0;
         float world_x = hero.x;
         float world_y = hero.has_pos ? hero.y : 0;
         float world_z = hero.z;
@@ -2031,38 +2136,41 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             float pitch = pose.has_ang ? pose.pitch * radians_per_turn : 0;
             float roll = pose.has_ang ? pose.roll * radians_per_turn : 0;
             unsigned shape = shape_at(&film->slots[i], film_time);
-            /* Shape 0 is an empty object. A later define may fill it in.
-             * 0x01xx is GAME.RES, small data records rather than meshes.
-             * Sprites from that bank are not drawn. */
-            if (shape == 0 || (shape >> 8) == GAME_RES_BANK)
+            if (!shape)
+                continue;
+            bool game_shape = (shape >> 8) == GAME_RES_BANK;
+            unsigned active = FILM_HAS_DEFINITION | FILM_HAS_SHAPE;
+            if (game_shape &&
+                (word_at_time(&film->slots[i].definitions, film_time) & active) != active)
                 continue;
             runtime.object_parameter = model_parameter_at(&film->slots[i], tick);
             const Mesh *mesh = mesh_shape_at(shape, runtime);
             if (mesh) {
-                for (int p = 0; p < mesh->verts; p++) {
-                    if (nverts >= vert_cap) {
-                        int next = vert_cap * 2;
-                        float *grown = realloc(verts, (size_t)next * 6 * sizeof(float));
-                        if (!grown)
-                            break;
-                        verts = grown;
-                        vert_cap = next;
-                    }
+                append_object_vertices(&verts, &nverts, &vert_cap, mesh->xyzrgb, mesh->verts,
+                                       yaw, pitch, roll, ox, oy, oz);
+                append_object_vertices(&lines, &nlines, &line_cap, mesh->line_xyzrgb,
+                                       mesh->line_verts, yaw, pitch, roll, ox, oy, oz);
+                if (billboard_count + mesh->billboard_count > billboard_cap) {
+                    int next = billboard_cap * 2 + mesh->billboard_count;
+                    MeshBillboard *grown = realloc(billboards, (size_t)next * sizeof *grown);
+                    if (!grown)
+                        continue;
+                    billboards = grown;
+                    billboard_cap = next;
+                }
+                for (int p = 0; p < mesh->billboard_count; p++) {
+                    MeshBillboard sprite = mesh->billboards[p];
                     float x, y, z;
-                    rotate_point(yaw, pitch, roll,
-                                 mesh->xyzrgb[p * 6], mesh->xyzrgb[p * 6 + 1],
-                                 mesh->xyzrgb[p * 6 + 2], &x, &y, &z);
-                    float *v = &verts[nverts * 6];
-                    v[0] = x + ox;
-                    v[1] = y + oy;
-                    v[2] = z + oz;
-                    v[3] = mesh->xyzrgb[p * 6 + 3];
-                    v[4] = mesh->xyzrgb[p * 6 + 4];
-                    v[5] = mesh->xyzrgb[p * 6 + 5];
-                    nverts++;
+                    rotate_point(yaw, pitch, roll, sprite.x, sprite.y, sprite.z, &x, &y, &z);
+                    sprite.x = x + ox;
+                    sprite.y = y + oy;
+                    sprite.z = z + oz;
+                    billboards[billboard_count++] = sprite;
                 }
                 continue;
             }
+            if (game_shape)
+                continue;
             float cr = (i * 47 % 255) / 255.f;
             float cg = (i * 91 % 255) / 255.f;
             float cb = (i * 163 % 255) / 255.f;
@@ -2081,7 +2189,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             for (int e = 0; e < 6; e++) {
                 for (int end = 0; end < 2; end++) {
                     if (nlines >= line_cap) {
-                        int next = line_cap * 2;
+                        int next = line_cap ? line_cap * 2 : 4096;
                         float *grown = realloc(lines, (size_t)next * 6 * sizeof(float));
                         if (!grown)
                             break;
@@ -2141,13 +2249,19 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), scenery + 3);
                 glDrawArrays(GL_TRIANGLES, 0, scenery_n);
             }
+            int sprite_count;
+            const MeshBillboard *sprites = island_billboards(&sprite_count);
+            glUniform1i(textured_loc, 1);
+            draw_billboards(sprites, sprite_count, view, textures);
+            glUniform1i(textured_loc, 0);
             glUniform3f(eye_loc, 0.f, 0.f, 0.f);
         }
         if (nverts || nlines) {
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts);
-            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts + 3);
-            if (nverts)
+            if (nverts) {
+                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts);
+                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts + 3);
                 glDrawArrays(GL_TRIANGLES, 0, nverts);
+            }
             if (nlines) {
                 glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), lines);
                 glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), lines + 3);
@@ -2155,6 +2269,9 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             }
         }
 
+        glUniform1i(textured_loc, 1);
+        draw_billboards(billboards, billboard_count, view, textures);
+        glUniform1i(textured_loc, 0);
         glDisable(GL_DEPTH_TEST);
         glUniform3f(eye_loc, 0.f, 0.f, 0.f);
         /* Index 255 is outside the graded 240-color table. */
@@ -2174,6 +2291,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             glFinish();
             int frame = (int)film_time;
             if (save_bmp(capture_path[capture_i], w, h)) {
+                free(billboards);
                 SDL_GL_DestroyContext(context);
                 SDL_DestroyWindow(window);
                 SDL_Quit();
@@ -2239,6 +2357,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     }
     if (pad)
         SDL_CloseGamepad(pad);
+    free(billboards);
+    glDeleteTextures(256, textures);
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();

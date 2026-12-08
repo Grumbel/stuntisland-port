@@ -22,11 +22,13 @@ N is (name_table_offset - 8) / 4. There are N-1 resources. Resource i
 occupies [offset i, offset i+1).
 
 The name table runs from the name-table offset up to the first resource
-offset. It is NUL-separated text. Many libraries have one name per
+offset. Text name tables use NUL-terminated strings. Many libraries have one name per
 resource, sometimes with one extra trailing name. Shape libraries often
 store names that do not line up one-for-one with resources, and some
-name bytes are not text (ANIMS.RES, FASTSPR.RES). SCENES.RES has almost
-no name table; the titles live inside the resources.
+use that span for binary payloads. FASTSPR.RES stores its first bitmap
+there and GAME.RES stores the gun tracer model. The game addresses
+that span as index 1. SCENES.RES has almost no name table; the titles
+live inside the resources.
 
 Checked against every RS file in the 1.0 archive: the offset list is
 monotonic and the last offset equals the file size.

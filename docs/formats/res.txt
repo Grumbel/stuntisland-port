@@ -9,7 +9,7 @@ ACTORS.RES     0x443B  67         3D actors
 ANIMS.RES      0x0681  5          animation scripts
 DIALOG.RES     0x6FBF  110        speech (0x02 nibble codec, smp.txt)
 FASTSPR.RES    0x581F  87         sprite bitmaps and placement data
-GAME.RES       0x1101  16         small game data records
+GAME.RES       0x1101  16         transient models (tracers, explosions, bombs)
 LETTERS.RES    0xB43C  179        3D glyphs
 MARKERS.RES    0x623D  97         3D markers
 MILITARY.RES   0x573E  86         3D military props
@@ -32,8 +32,9 @@ are the same object family. A resource usually begins with the word
 0x0022. Prop names shown in the set editor come from the archive name
 table, indexed by the shape's model index rather than by the RS
 member. The loader's model 0 is the offset directory and model 1
-is the name table, so model N (N >= 2) is member N−2. PLANES.RES
-has fewer names than members, so later models stay numbered.
+starts at the name-table offset. Model N (N >= 2) is member N−2.
+PLANES.RES has fewer names than members, so later models stay
+numbered. GAME.RES uses the model 1 span for its tracer program.
 
 The body is threaded bytecode, not a vertex array. The interpreter
 in segment 1f59 (entry 0ec0; see docs/REVERSE_ENGINEERING.md) fetches
@@ -90,17 +91,37 @@ disc is perpendicular to the vector between those slots. A zero axis
 uses the same view plane as opcode 28, and a zero radius is a point.
 At the default flight zoom the radius word becomes an object-space
 radius of radius × 0x7FFF / 65536. stunt-extract fills a disc with a
-32-sided polygon. Opcode 20 sets the point color. Opcode 80 plots
-one point at a slot in that color. Opcode 56 draws a scaled bitmap. Its words are a slot, a
-scale, an angle base, a count, and that many sprite ids. The id's
-high byte is the low byte of an RS archive id (0x1F is FASTSPR.RES)
-and the low byte is the member. The game picks one id from the camera
-angle. stunt-extract uses the first id, angle 0. At the default
-flight zoom the bitmap is a square of side scale × 0x7FFF / 65536,
-centered on the slot, with palette index 0 left transparent.
+32-sided polygon. Opcode 20 sets the line and point color from the low byte of a
+word. Opcode 18 takes a slot word and sets the start of a line.
+Opcodes 19 and 21 take an end slot, draw the line, and advance the
+start slot to that end. Opcode 19 uses the unclipped line helper;
+opcode 21 uses the current clipping mode. Opcode 80 plots a point
+at a slot in the same color. The gun tracer is shape 0x0101. It
+uses opcode 18 with the origin and opcode 21 with a point on +Z,
+in color 0xD8.
 
 Opcode 81 reads a slot and a radius and draws a square in the view
 plane, centered on the slot. A zero radius is a point.
+
+Billboards
+----------
+
+Opcode 56 reads a center slot, scale, runtime parameter selector,
+frame count N, and N bitmap ids. It chooses the frame at
+floor(parameter × N / 65536), using the word in the renderer's
+parameter table. The explosion models 0x0105–0x010C use selector
+0x16 for the per-object animation phase. Their programs use the
+same frame list with different header scale shifts. Opcode 90
+takes a center slot, scale, and a single bitmap id.
+
+The bitmap id's high byte is the archive bank (0x1F for
+FASTSPR.RES). Its low byte is the index passed to loader 1000:d53.
+Index 1 starts at the nominal name-table offset and index N
+(N >= 2) is RS member N−2. The bitmap is stretched to a square
+facing the camera, centered on the slot. At the default flight
+zoom the side in model units is scale × 0x7FFF / 65536. Palette
+index 0 is transparent. stunt-extract uses the first frame, while
+stunt-film evaluates the model parameter during playback.
 
 Runtime model state
 -------------------
@@ -154,20 +175,17 @@ live points from opcode 62, and drawing live objects via opcode 11
 kind 4 are still unsupported by the mesh walk.
 
 The C mesh walk uses the same default view plane for discs and
-squares as the exporter. For opcode 56 it emits a solid quad in
-the current model color at the bitmap's size. stunt-extract can
-apply the bitmap texture to that quad. Both walks currently stop
-at unhandled opcodes and can leave a model partially decoded.
+squares as the exporter. Both walks currently stop at unhandled
+opcodes and can leave a model partially decoded.
 
 The walker follows these opcodes: 0–10 (vector math), 11 (kinds 0, 2,
 4, and 8), 12–21, 23–28, 30, 33, 34, 36–40, 42–50, 53–56, 62, 77, 78,
-80–85, and 88. With --convert, a resource that is not fully decoded
+80–85, 88, and 90. With --convert, a resource that is not fully decoded
 prints a warning. These are decoded far enough to skip, and the
 warning names them: opcode 11 kind 6 (a sine-table curve) and opcode
 29 (an ellipse whose radii come from data-segment parameters).
 Opcodes that stop the walk are not decoded: 22, 31, 32, 41, 51, 52,
-57–61, 63–76, 79, 86, 87, and 89–107. Opcode 90 is the other
-scaled-bitmap call.
+57–61, 63–76, 79, 86, 87, 89, and 91–107.
 Resources that begin with 0x0022 are not this program.
 
 ANIMS.RES is five binary scripts rather than meshes. Each script is a
@@ -191,8 +209,11 @@ A binary tail follows the text. It is not decoded.
 Sprites
 -------
 
-FASTSPR.RES resources often start with a width and height word, then
-packed pixels.
+Uncompressed FASTSPR.RES bitmaps begin with little-endian width
+and height words and two reserved bytes, then width × height
+indices in row order. The nominal name-table span contains the
+first bitmap. The explosion frames use the 240-color scene table
+from SPRITES.RES. Other FASTSPR records use different layouts.
 
 SPRITES.RES mixes those bitmaps with 18 standard IFF ILBM images.
 Those FORM chunks are big-endian, as in the IFF spec. The BMHD of the

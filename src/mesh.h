@@ -11,9 +11,23 @@
  * is RS member N-2. */
 
 typedef struct {
+    float x, y, z, side;
+    uint16_t sprite;
+} MeshBillboard;
+
+typedef struct {
     float *xyzrgb;
     int verts;
+    float *line_xyzrgb;
+    int line_verts;
+    MeshBillboard *billboards;
+    int billboard_count;
 } Mesh;
+
+typedef struct {
+    int width, height;
+    const uint8_t *pixels;
+} MeshBitmap;
 
 /* res_dir is the directory that contains PLANES.RES. Missing files are
  * skipped. Returns 0 when the directory was opened. */
@@ -29,6 +43,7 @@ typedef struct {
 
 /* Animated geometry is valid until the next runtime lookup of this shape. */
 const Mesh *mesh_shape_at(unsigned shape, MeshRuntime runtime);
+int mesh_bitmap(uint16_t sprite, MeshBitmap *bitmap);
 
 /* Palette index from SPRITES.RES. Returns 0 when that table is absent
  * or the index is outside it, and leaves rgb unchanged. */

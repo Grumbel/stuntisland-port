@@ -631,7 +631,7 @@ def model_polygons(data: bytes) -> tuple[list, list, list, list]:
     """Run a 3D object program.
 
     Returns (polygons, sprites, points, gaps). A polygon is
-    (color, vertices). A sprite is (FASTSPR member, x, y, z, side).
+    (color, vertices). A sprite is (FASTSPR index, x, y, z, side).
     A point is (color, (x, y, z)). gaps names opcodes and generators
     the walk did not fully decode. An empty polygon list means the
     resource is not a mesh, or it drew nothing.
@@ -927,23 +927,23 @@ def model_polygons(data: bytes) -> tuple[list, list, list, list]:
                     return abort("truncated program")
                 ip += 4 + 6 * count
                 continue
-            if opcode == 56:
-                # Slot, scale, an angle base, a count, then that many
-                # sprite ids. The id's high byte is the RS archive id.
-                # 0x1F is FASTSPR.RES. The game picks a frame from the
-                # camera angle; angle 0 is the first id. The on-screen
-                # side is (scale * [8070]) >> 8 / z. At the default
-                # flight zoom [8070] is 0x7FFF and the focal length is
-                # 256, so the object-space side is scale * 0x7FFF / 65536.
-                # The bitmap is stretched to a square centered on the slot.
+            if opcode in (56, 90):
+                # The static export uses phase zero for opcode 56.
                 slot = _word(data, ip)
                 scale = _word(data, ip + 2)
-                count = _word(data, ip + 6)
-                if (slot is None or scale is None or count is None
-                        or count > 64 or ip + 8 + 2 * count > len(data)):
-                    return abort("truncated program")
-                sprite_id = _word(data, ip + 8)
-                ip += 8 + 2 * count
+                if slot is None or scale is None:
+                    return abort("truncated billboard")
+                if opcode == 56:
+                    count = _word(data, ip + 6)
+                    if count is None or ip + 8 + 2 * count > len(data):
+                        return abort("truncated billboard frames")
+                    sprite_id = _word(data, ip + 8) if count else None
+                    ip += 8 + 2 * count
+                else:
+                    sprite_id = _word(data, ip + 4)
+                    if sprite_id is None:
+                        return abort("truncated billboard")
+                    ip += 6
                 if sprite_id is None or (sprite_id >> 8) != 0x1F:
                     continue
                 x, y, z = get(slot)
@@ -1353,13 +1353,14 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
     if suffix == ".res" and len(data) >= 2 and data[:2] == b"\x0c\x00":
         polygons, sprites, points, gaps = model_polygons(data)
         images = []
-        for member, point_x, point_y, point_z, side in sprites:
+        for sprite_index, point_x, point_y, point_z, side in sprites:
             image = None
-            if fastspr and member < len(fastspr):
-                image = sprite_image(fastspr[member], colors240)
+            if fastspr and 1 <= sprite_index <= len(fastspr):
+                image = sprite_image(fastspr[sprite_index - 1], colors240)
             if image is None:
-                if f"FASTSPR member {member}" not in gaps:
-                    gaps.append(f"FASTSPR member {member}")
+                gap = f"FASTSPR index {sprite_index}"
+                if gap not in gaps:
+                    gaps.append(gap)
                 continue
             images.append((image, (point_x, point_y, point_z), side))
         if (polygons or images or points) and write_glb(
@@ -1436,7 +1437,8 @@ def extract_rs(path: Path, out_root: Path, game: Path, convert: bool,
     fast_path = game / "RES" / "FASTSPR.RES"
     if fast_path.is_file():
         try:
-            _, fastspr, _ = rs_parse(fast_path.read_bytes())
+            _, fast_members, first_bitmap = rs_parse(fast_path.read_bytes())
+            fastspr = [first_bitmap, *fast_members]
         except ValueError:
             fastspr = None
     names = member_names(name_blob, len(resources))
@@ -1548,7 +1550,7 @@ def main() -> None:
              "Sample WAVs are unsigned 8-bit mono at 6944 Hz.",
              "3D objects that decode become .glb meshes. The mesh negates X and Y",
              "so glTF is Y-up and text is not mirrored. Colors come from the",
-             "240-color sprite table. Opcode 56 billboards are FASTSPR frames",
+             "240-color sprite table. Opcodes 56 and 90 use FASTSPR frames",
              "on a square at the default flight zoom; color 0 is transparent.",
              "Opcode 28 and 30 discs are polygon ellipses. Opcode 81 is a",
              "view-plane square. Opcode 80 is a point. Live scene references",

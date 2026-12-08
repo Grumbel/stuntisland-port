@@ -3,6 +3,8 @@
 #ifndef STUNT_ISLAND_H
 #define STUNT_ISLAND_H
 
+#include "mesh.h"
+
 /* The static island stored in STUNT.EXE. Vertices are absolute Y-up
  * feet, six floats each (position, then color). */
 
@@ -13,6 +15,7 @@ int island_load_exe(const char *exe_path);
 
 /* Scenery models. The count is the number of vertices. */
 const float *island_scenery(int *count);
+const MeshBillboard *island_billboards(int *count);
 
 /* Terrain on the camera's side of each patch plane. eye is absolute
  * Y-up feet, the same space as a film pose. The pointer is valid
