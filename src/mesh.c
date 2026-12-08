@@ -171,6 +171,12 @@ typedef struct {
     int flat_neg;
     /* Set while a polygon opcode emits, so its triangles are one-sided. */
     int sided;
+    /* Opcode 49 flag triangles, file space, translation applied. */
+    int (*flag_pts)[9];
+    uint8_t *flag_set;
+    /* 1 + the Mesh.facing entry that guards what is emitted now. */
+    int facing;
+    int facing_cap;
     const MeshRuntime *runtime;
     unsigned runtime_dependencies;
     float unit;
@@ -195,7 +201,7 @@ typedef struct {
  * plane used to overwrite each other. A depth buffer flickers unless
  * the later one is pulled forward. Rank is how many earlier polygons
  * this one lies on, capped so the pull stays a few depth steps. */
-enum { PAINTER_VERTS = 32, NORMAL_SLOTS = 32768 };
+enum { PAINTER_VERTS = 32, NORMAL_SLOTS = 32768, FACING_FLAGS = 1024 };
 
 /* How far a polygon may sit off the plane of the one beneath it, in
  * model units. The vertices are rounded after the model matrix, so a
@@ -648,6 +654,7 @@ static void emit(Walk *w, int color, const int *xyz, int n,
                     lit.bias = (uint8_t)(bias ? 1 : 0);
                 }
                 lit.sided = (uint8_t)w->sided;
+                lit.facing = (uint16_t)w->facing;
                 w->light[w->verts] = lit;
             }
             if (w->ranks)
@@ -886,9 +893,69 @@ static void disc(Walk *w, int cx, int cy, int cz, int ax, int ay, int az,
     emit(w, color, pts, 32, NULL, 0, 0, 0, NULL);
 }
 
+/* Adds the facing test of opcode 49 flag `flag` under the current one
+ * and returns its 1-based index, or 0 when the flag is unknown. */
+static int facing_push(Walk *w, int flag, int front)
+{
+    if (flag < 0 || flag >= FACING_FLAGS || !w->flag_set[flag])
+        return 0;
+    Mesh *mesh = &w->effects;
+    if (mesh->facing_count >= 65535)
+        return 0;
+    if (mesh->facing_count == w->facing_cap) {
+        int next = w->facing_cap ? w->facing_cap * 2 : 16;
+        MeshFacing *grown = realloc(mesh->facing, (size_t)next * sizeof *grown);
+        if (!grown)
+            return 0;
+        mesh->facing = grown;
+        w->facing_cap = next;
+    }
+    MeshFacing *entry = &mesh->facing[mesh->facing_count++];
+    for (int i = 0; i < 3; i++) {
+        entry->p[i * 3] = (float)w->flag_pts[flag][i * 3] * w->unit;
+        entry->p[i * 3 + 1] = (float)-w->flag_pts[flag][i * 3 + 1] * w->unit;
+        entry->p[i * 3 + 2] = (float)w->flag_pts[flag][i * 3 + 2] * w->unit;
+    }
+    entry->parent = (uint16_t)w->facing;
+    entry->front = (uint8_t)(front ? 1 : 0);
+    return mesh->facing_count;
+}
+
+static Xform walk_until(Walk *w, int ip, int bx, int dx, int bp, Xform xf,
+                        int stop, int *reached);
+static Xform walk_body(Walk *w, int ip, int bx, int dx, int bp, Xform xf,
+                       int stop, int *reached);
+
 static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
 {
+    return walk_until(w, ip, bx, dx, bp, xf, -1, NULL);
+}
+
+/* Walks from ip until a return, or until ip reaches stop in this
+ * frame, which sets *reached. The facing guard set inside a frame
+ * ends with it. */
+static Xform walk_until(Walk *w, int ip, int bx, int dx, int bp, Xform xf,
+                        int stop, int *reached)
+{
+    int outer_facing = w->facing;
+    xf = walk_body(w, ip, bx, dx, bp, xf, stop, reached);
+    w->facing = outer_facing;
+    return xf;
+}
+
+static Xform walk_body(Walk *w, int ip, int bx, int dx, int bp, Xform xf,
+                       int stop, int *reached)
+{
+    /* An else block's guard ends at its join, ip join[i]. */
+    int join[8], join_facing[8], joins = 0;
     while (w->steps < 120000) {
+        if (ip == stop) {
+            if (reached)
+                *reached = 1;
+            return xf;
+        }
+        while (joins && ip == join[joins - 1])
+            w->facing = join_facing[--joins];
         Seen key = {ip, bx, dx, bp, xf.tx, xf.ty, xf.tz, xf.rotation};
         if (seen_has(w, key))
             return xf;
@@ -1222,6 +1289,22 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             int count = word_at(w->data, w->size, ip + 2);
             if (count < 0 || count > 800)
                 return xf;
+            /* Opcode 49 sets count facing flags from `first`, each
+             * from the screen winding of three slots. */
+            int first = word_at(w->data, w->size, ip);
+            for (int i = 0; opcode == 49 && first >= 0 && i < count; i++) {
+                int flag = first + i;
+                if (flag >= FACING_FLAGS)
+                    break;
+                for (int k = 0; k < 3; k++) {
+                    int x, y, z;
+                    slot_get(w, word_at(w->data, w->size, ip + 4 + 6 * i + 2 * k), &x, &y, &z);
+                    w->flag_pts[flag][k * 3] = i16(x + xf.tx);
+                    w->flag_pts[flag][k * 3 + 1] = i16(y + xf.ty);
+                    w->flag_pts[flag][k * 3 + 2] = i16(z + xf.tz);
+                }
+                w->flag_set[flag] = 1;
+            }
             ip += 4 + 6 * count;
             continue;
         }
@@ -1281,6 +1364,57 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
                 ip = taken;
                 continue;
             }
+            /* Opcode 42 runs the code up to `taken` when the flag faces
+             * the eye. When that code ends by jumping over more, the
+             * code it jumps over runs when the flag faces away. Each
+             * side is walked under its own facing guard and the rest
+             * runs once, unguarded. The tail keeps the state from
+             * before the facing side, as the other branches do. */
+            int front = opcode == 42 && i16(disp) > 0 && joins < 8 ?
+                        facing_push(w, word_at(w->data, w->size, ip), 1) : 0;
+            if (front) {
+                int flag = word_at(w->data, w->size, ip);
+                int end = taken, after = -1;
+                if (word_at(w->data, w->size, taken - 4) == MODEL_STUB_SIZE * 46) {
+                    int jump = word_at(w->data, w->size, taken - 2);
+                    int target = jump < 0 ? -1 : taken - 2 + i16(jump);
+                    if (target > taken) {
+                        end = taken - 4;
+                        after = target;
+                    }
+                }
+                Slot *snap = malloc(sizeof(Slot) * SLOT_MAX);
+                if (!snap)
+                    return xf;
+                memcpy(snap, w->slots, sizeof(Slot) * SLOT_MAX);
+                int color = w->color, ink = w->ink, flat_on = w->flat_on;
+                int flat_at = w->flat_at, flat_shift = w->flat_shift, flat_neg = w->flat_neg;
+                int outer = w->facing;
+                int done = 0;
+                w->facing = front;
+                walk_until(w, other, bx, dx, bp, xf, end, &done);
+                w->facing = outer;
+                memcpy(w->slots, snap, sizeof(Slot) * SLOT_MAX);
+                free(snap);
+                w->color = color;
+                w->ink = ink;
+                w->flat_on = flat_on;
+                w->flat_at = flat_at;
+                w->flat_shift = flat_shift;
+                w->flat_neg = flat_neg;
+                int back = facing_push(w, flag, 0);
+                if (after >= 0 && done) {
+                    join[joins] = after;
+                    join_facing[joins++] = outer;
+                    w->facing = back;
+                } else if (!done) {
+                    /* The facing side returned, so the rest of this
+                     * routine is the side facing away. */
+                    w->facing = back;
+                }
+                ip = taken;
+                continue;
+            }
             if (opcode == MODEL_BRANCH_PARAM_LE || opcode == MODEL_BRANCH_PARAM_GE) {
                 uint16_t value;
                 int selector = word_at(w->data, w->size, ip);
@@ -1304,7 +1438,7 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             if (!snap)
                 return xf;
             memcpy(snap, w->slots, sizeof(Slot) * SLOT_MAX);
-            Xform first = walk(w, taken, bx, dx, bp, xf);
+            Xform first = walk_until(w, taken, bx, dx, bp, xf, stop, reached);
             memcpy(w->slots, snap, sizeof(Slot) * SLOT_MAX);
             w->color = color;
             w->ink = ink;
@@ -1312,7 +1446,7 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             w->flat_at = flat_at;
             w->flat_shift = flat_shift;
             w->flat_neg = flat_neg;
-            Xform second = walk(w, other, bx, dx, bp, xf);
+            Xform second = walk_until(w, other, bx, dx, bp, xf, stop, reached);
             memcpy(w->slots, snap, sizeof(Slot) * SLOT_MAX);
             w->color = color;
             w->ink = ink;
@@ -1420,8 +1554,10 @@ static int decode(const uint8_t *data, size_t size, const MeshRuntime *runtime,
     w.normal_y = calloc(NORMAL_SLOTS, sizeof(int16_t));
     w.normal_z = calloc(NORMAL_SLOTS, sizeof(int16_t));
     w.normal_set = calloc(NORMAL_SLOTS, 1);
+    w.flag_pts = calloc(FACING_FLAGS, sizeof *w.flag_pts);
+    w.flag_set = calloc(FACING_FLAGS, 1);
     if (!w.slots || !w.seen || !w.out || !w.light || !w.normal_x || !w.normal_y ||
-        !w.normal_z || !w.normal_set) {
+        !w.normal_z || !w.normal_set || !w.flag_pts || !w.flag_set) {
         free(w.slots);
         free(w.seen);
         free(w.out);
@@ -1430,11 +1566,15 @@ static int decode(const uint8_t *data, size_t size, const MeshRuntime *runtime,
         free(w.normal_y);
         free(w.normal_z);
         free(w.normal_set);
+        free(w.flag_pts);
+        free(w.flag_set);
         return 0;
     }
     painter_prepare(&w);
     Xform xf = {.rotation = identity};
     walk(&w, 0x0a, 0, 0, 0, xf);
+    free(w.flag_pts);
+    free(w.flag_set);
     free(w.slots);
     free(w.seen);
     free(w.normal_x);
@@ -1457,7 +1597,7 @@ static int decode(const uint8_t *data, size_t size, const MeshRuntime *runtime,
     int lit = 0;
     if (w.light) {
         for (int i = 0; i < w.verts; i++) {
-            if (w.light[i].shift || w.light[i].sided) {
+            if (w.light[i].shift || w.light[i].sided || w.light[i].facing) {
                 lit = 1;
                 break;
             }
@@ -1693,6 +1833,7 @@ const Mesh *mesh_shape_at(unsigned shape, MeshRuntime runtime)
         free(slot->animated.billboards);
         free(slot->animated.circles);
         free(slot->animated.light);
+        free(slot->animated.facing);
         slot->animated = mesh;
         slot->animated_dependencies = dependencies;
         slot->runtime = runtime;

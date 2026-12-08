@@ -599,11 +599,19 @@ color 0.
 
 The game hides the far side of a wing with the facing branches,
 opcodes 42 and 43. `stunt-film` walks both sides of every branch
-once, so a film prop drops each triangle of a polygon opcode (26,
-27, 40, 78) whose counterclockwise front faces away from the eye.
+once. For an opcode 42 whose flag an opcode 49 set, the mesh walk
+keeps the flag's three points and tags what each side draws, the
+guarded code with "facing" and an else part with "facing away".
+Code after the branch runs once without a tag, and nested tests
+chain. For each placed prop the player tests every flag with the
+eye and drops the triangles whose tag fails, discs included. That
+keeps a wheel's red hub, which the game draws over a black tire on
+the side facing the eye, from losing to the plain disc on the other
+side. The other triangles of a polygon opcode (26, 27, 40, 78) are
+dropped when their counterclockwise front faces away from the eye.
 The top and the underside of a wing are separate polygons with
-opposite windings, so only the visible one is drawn. Discs and
-markers stay two-sided, which keeps the far wheel. Terrain,
+opposite windings, so only the visible one is drawn. Other discs
+and markers stay two-sided, which keeps the far wheel. Terrain,
 scenery, and the props that remain are split by the same facing
 test: the side facing away is drawn two depth units farther, so a
 coplanar pair does not fight.

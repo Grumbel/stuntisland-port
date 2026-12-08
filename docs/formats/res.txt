@@ -72,10 +72,19 @@ offset into the same normal table. Opcode 40 shifts by 1 and opcode
 78 shifts by 2. They do not apply the base-16 adjustment. The light
 math is in docs/REVERSE_ENGINEERING.md. The glTF export uses the
 unlit base index for opcodes 36, 37, and 77.
-Opcode 45 returns, 46 is a relative jump, and 47 is a relative call. Opcodes 42 and 43 read one slot word and then a
+Opcode 45 returns, 46 is a relative jump, and 47 is a relative call. Opcodes 42 and 43 read one flag word and then a
 relative displacement. Opcode 88 reads two words and then the
 displacement. Relative displacements are signed byte offsets from
 the address of the displacement word. Each test chooses a path.
+Opcode 49 sets the facing flags that opcode 42 reads. Its words are
+the first flag, a count, and per flag three slots. A flag is set when
+the projected triangle of those slots winds the way a front face
+does, and the triangle is usually the first three corners of the
+polygon it guards. Opcode 42 falls through into the code up to its
+target when the flag is set, and skips it otherwise. The guarded
+code may end in an opcode 46 that jumps over an else part, which
+runs when the flag is clear. A wheel uses this to draw a tire and a
+hub on the side facing the eye and a plain disc on the other.
 Opcode 88 is the depth test: the displaced side is the near,
 detailed hull.
 

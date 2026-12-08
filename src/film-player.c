@@ -2538,7 +2538,7 @@ static int clamp_i16(float value)
 
 static void append_object_vertices(float **buffer, int *count, int *capacity,
                                    const float *source, int vertices,
-                                   const MeshLight *light,
+                                   const MeshLight *light, const uint8_t *facing,
                                    float yaw, float pitch, float roll,
                                    float ox, float oy, float oz)
 {
@@ -2581,7 +2581,10 @@ static void append_object_vertices(float **buffer, int *count, int *capacity,
         /* The eye is the origin here. A one-sided triangle whose
          * front points away from it is the hidden side of a wing. */
         const float *t = *buffer + out * 6;
-        if (light[p].sided) {
+        if (light[p].facing) {
+            if (!facing || !facing[light[p].facing - 1])
+                continue;
+        } else if (light[p].sided) {
             float ux = t[6] - t[0], uy = t[7] - t[1], uz = t[8] - t[2];
             float wx = t[12] - t[0], wy = t[13] - t[1], wz = t[14] - t[2];
             float nx = uy * wz - uz * wy;
@@ -2593,6 +2596,47 @@ static void append_object_vertices(float **buffer, int *count, int *capacity,
         out += 3;
     }
     *count = light ? out : out + vertices;
+}
+
+/* Runs the mesh's facing tests for one placed instance. Entry i is 1
+ * when the code that test guards runs, which needs every enclosing
+ * test to pass too. The result is valid until the next call. */
+static const uint8_t *facing_tests(const Mesh *mesh, float yaw, float pitch, float roll,
+                                   float ox, float oy, float oz)
+{
+    static uint8_t *result;
+    static int capacity;
+    if (!mesh->facing_count)
+        return NULL;
+    if (mesh->facing_count > capacity) {
+        uint8_t *grown = realloc(result, (size_t)mesh->facing_count);
+        if (!grown)
+            return NULL;
+        result = grown;
+        capacity = mesh->facing_count;
+    }
+    for (int i = 0; i < mesh->facing_count; i++) {
+        const MeshFacing *test = &mesh->facing[i];
+        float q[9];
+        for (int k = 0; k < 3; k++) {
+            rotate_point(yaw, pitch, roll, test->p[k * 3], test->p[k * 3 + 1],
+                         test->p[k * 3 + 2], &q[k * 3], &q[k * 3 + 1], &q[k * 3 + 2]);
+            q[k * 3] += ox;
+            q[k * 3 + 1] += oy;
+            q[k * 3 + 2] += oz;
+        }
+        float ux = q[3] - q[0], uy = q[4] - q[1], uz = q[5] - q[2];
+        float wx = q[6] - q[0], wy = q[7] - q[1], wz = q[8] - q[2];
+        float nx = uy * wz - uz * wy;
+        float ny = uz * wx - ux * wz;
+        float nz = ux * wy - uy * wx;
+        int front = nx * q[0] + ny * q[1] + nz * q[2] < 0.f;
+        int pass = front == test->front;
+        if (test->parent && test->parent <= i)
+            pass = pass && result[test->parent - 1];
+        result[i] = (uint8_t)pass;
+    }
+    return result;
 }
 
 /* The game's shadow pass clears the vertical row of the object matrix
@@ -3019,6 +3063,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                                   mesh->xyzrgb, mesh->verts, yaw, pitch, roll,
                                   pose.x, gy, pose.z);
                 }
+                const uint8_t *facing = facing_tests(mesh, yaw, pitch, roll, ox, oy, oz);
                 int begin = 0;
                 for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
                     int n = mesh->rank_verts[rank];
@@ -3026,11 +3071,12 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                         append_object_vertices(&obj_verts[rank], &obj_count[rank],
                                                &obj_cap[rank], mesh->xyzrgb + begin * 6, n,
                                                mesh->light ? mesh->light + begin : NULL,
-                                               yaw, pitch, roll, ox, oy, oz);
+                                               facing, yaw, pitch, roll, ox, oy, oz);
                     begin += n;
                 }
                 append_object_vertices(&lines, &nlines, &line_cap, mesh->line_xyzrgb,
-                                       mesh->line_verts, NULL, yaw, pitch, roll, ox, oy, oz);
+                                       mesh->line_verts, NULL, NULL, yaw, pitch, roll,
+                                       ox, oy, oz);
                 if (billboard_count + mesh->billboard_count > billboard_cap) {
                     int next = billboard_cap * 2 + mesh->billboard_count;
                     MeshBillboard *grown = realloc(billboards, (size_t)next * sizeof *grown);

@@ -61,7 +61,23 @@ typedef struct {
     uint8_t shift;
     uint8_t bias;
     uint8_t sided;
+    /* 1 + the index in Mesh.facing of the innermost facing test (opcode
+     * 42) this triangle was drawn under, 0 when there is none. Such a
+     * triangle follows that test instead of its own winding. */
+    uint16_t facing;
 } MeshLight;
+
+/* An opcode 49 facing flag that an opcode 42 tested. p holds three
+ * points in the same Y-up feet as a mesh vertex. They face the eye
+ * when the eye is on the side their counterclockwise winding points
+ * to, the test a sided triangle uses. front is the outcome the guarded
+ * code needs. parent is 1 + the index of the enclosing test, or 0. A
+ * parent always comes before its children. */
+typedef struct {
+    float p[9];
+    uint16_t parent;
+    uint8_t front;
+} MeshFacing;
 
 typedef struct {
     float *xyzrgb;
@@ -74,6 +90,8 @@ typedef struct {
     MeshCircle *circles;
     int circle_count;
     MeshLight *light;
+    MeshFacing *facing;
+    int facing_count;
 } Mesh;
 
 typedef struct {
