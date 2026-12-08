@@ -20,6 +20,16 @@ typedef struct {
 int mesh_load(const char *res_dir);
 const Mesh *mesh_shape(unsigned shape);
 
+typedef struct {
+    uint16_t propeller_speed;
+    uint16_t propeller_angle;
+    uint16_t gear_angle;
+    uint16_t object_parameter;
+} MeshRuntime;
+
+/* Animated geometry is valid until the next runtime lookup of this shape. */
+const Mesh *mesh_shape_at(unsigned shape, MeshRuntime runtime);
+
 /* Palette index from SPRITES.RES. Returns 0 when that table is absent
  * or the index is outside it, and leaves rgb unchanged. */
 int mesh_color(int index, float rgb[3]);

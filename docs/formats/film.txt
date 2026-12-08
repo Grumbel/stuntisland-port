@@ -70,7 +70,8 @@ The step routine reads command bytes until 0xFF.
             The payload is the parts those flags select, in this order:
             Bit 3: the three position dwords.
             Bit 4: three u16 angles, full turn = 65536.
-            Bit 5 (0x20): one extra u16.
+            Bit 5 (0x20): one u16 model parameter (selector 0x16 in
+            res.txt). The game interpolates it into object word +0x16.
             The game keeps two copies and interpolates between them for
             the ticks inside dt.
 
@@ -81,8 +82,10 @@ The step routine reads command bytes until 0xFF.
             renderer reads channel N as the zoom of camera N for
             N in 0–7: 0x2000 is the flight default, INTRO's
             overhead is 0xACCC, and its long shot is 0x5000.
-            Channel 10 climbs through a shot and resets when the
-            view changes. The view itself is not a channel.
+            Channel 10 supplies propeller phase and speed. Channel
+            12 supplies the landing gear angle. Both use the 0x80
+            snapshot form. See res.txt for how the renderer derives
+            the model parameters. The view itself is not a channel.
             Channels 14 and 15 are the palette. 6599 takes the
             rounded high byte of each and 668b grades the 240
             scene colors: 15 is saturation and 14 is brightness,

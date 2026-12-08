@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 
 /* Walk a Stunt Island 3D object program and keep its polygons.
- * The walk matches tools/extract-assets.py. File +Y is down. This
+ * The static walk follows tools/extract-assets.py. File +Y is down. This
  * stores Y-up feet and keeps file +Z as the nose, which is the axis
  * the game's rotation points along the view. Header byte 6 is the
  * scale shift (ES:8; d53 loads the resource at ES:2). An unrotated
@@ -33,6 +33,11 @@ typedef struct {
 typedef struct {
     unsigned shape;
     Mesh mesh;
+    unsigned runtime_dependencies;
+    Mesh animated;
+    MeshRuntime runtime;
+    unsigned animated_dependencies;
+    int animated_valid;
 } Cache;
 
 static Archive archives[24];
@@ -71,20 +76,55 @@ static int word_at(const uint8_t *data, size_t size, int offset)
     return data[offset] | (data[offset + 1] << 8);
 }
 
-static const int OP[972] = {
-#define OP9(n) [9 * (n)] = (n) + 1
+enum {
+    MODEL_STUB_SIZE = 9,
+    MODEL_OPCODE_COUNT = 108,
+    MODEL_ROTATE_Y = 53,
+    MODEL_PUSH_MATRIX = 54,
+    MODEL_POP_MATRIX = 55,
+    MODEL_ROTATE_X = 82,
+    MODEL_ROTATE_Z = 83,
+    MODEL_BRANCH_PARAM_LE = 84,
+    MODEL_BRANCH_PARAM_GE = 85,
+};
+
+enum {
+    MODEL_PARAM_PROPELLER_SPEED = 0x12,
+    MODEL_PARAM_PROPELLER_ANGLE = 0x14,
+    MODEL_PARAM_OBJECT = 0x16,
+    MODEL_PARAM_GEAR_ANGLE = 0x18,
+    MODEL_PARAM_OPPOSITE_GEAR_ANGLE = 0x1a,
+};
+
+enum {
+    USE_PROPELLER_SPEED = 1 << 0,
+    USE_PROPELLER_ANGLE = 1 << 1,
+    USE_GEAR_ANGLE = 1 << 2,
+    USE_OBJECT_PARAMETER = 1 << 3,
+};
+
+static const int OP[MODEL_STUB_SIZE * MODEL_OPCODE_COUNT] = {
+#define OP9(n) [MODEL_STUB_SIZE * (n)] = (n) + 1
     OP9(0), OP9(1), OP9(2), OP9(3), OP9(4), OP9(5), OP9(6), OP9(7), OP9(8),
     OP9(9), OP9(10), OP9(11), OP9(12), OP9(13), OP9(14), OP9(15), OP9(16),
     OP9(17), OP9(18), OP9(19), OP9(20), OP9(21), OP9(23), OP9(24), OP9(25),
     OP9(26), OP9(27), OP9(28), OP9(30), OP9(33), OP9(34), OP9(36), OP9(37),
     OP9(38), OP9(39), OP9(40), OP9(42), OP9(43), OP9(44), OP9(45), OP9(46),
-    OP9(47), OP9(48), OP9(49), OP9(50), OP9(53), OP9(54), OP9(55), OP9(56),
-    OP9(62), OP9(77), OP9(78), OP9(80), OP9(81), OP9(82), OP9(83), OP9(84),
-    OP9(85), OP9(88),
+    OP9(47), OP9(48), OP9(49), OP9(50), OP9(MODEL_ROTATE_Y),
+    OP9(MODEL_PUSH_MATRIX), OP9(MODEL_POP_MATRIX), OP9(56), OP9(62), OP9(77),
+    OP9(78), OP9(80), OP9(81), OP9(MODEL_ROTATE_X), OP9(MODEL_ROTATE_Z),
+    OP9(MODEL_BRANCH_PARAM_LE), OP9(MODEL_BRANCH_PARAM_GE), OP9(88),
 };
 
 typedef struct {
+    float m[3][3];
+} Matrix;
+
+static const Matrix identity = {{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
+
+typedef struct {
     int ip, bx, dx, bp, tx, ty, tz;
+    Matrix rotation;
 } Seen;
 
 typedef struct {
@@ -96,6 +136,9 @@ typedef struct {
     int tx, ty, tz;
     int depth;
     int stack[16][3];
+    Matrix rotation;
+    int matrix_depth;
+    Matrix matrices[16];
 } Xform;
 
 typedef struct {
@@ -107,11 +150,60 @@ typedef struct {
     int steps;
     int color;
     int ink;
+    const MeshRuntime *runtime;
+    unsigned runtime_dependencies;
     float unit;
     float *out;
     int verts;
     int cap;
 } Walk;
+
+static int model_parameter(Walk *w, int selector, uint16_t *value)
+{
+    const MeshRuntime zero = {0};
+    const MeshRuntime *runtime = w->runtime ? w->runtime : &zero;
+    switch (selector) {
+    case MODEL_PARAM_PROPELLER_SPEED:
+        w->runtime_dependencies |= USE_PROPELLER_SPEED;
+        *value = runtime->propeller_speed;
+        return 1;
+    case MODEL_PARAM_PROPELLER_ANGLE:
+        w->runtime_dependencies |= USE_PROPELLER_ANGLE;
+        *value = runtime->propeller_angle;
+        return 1;
+    case MODEL_PARAM_OBJECT:
+        w->runtime_dependencies |= USE_OBJECT_PARAMETER;
+        *value = runtime->object_parameter;
+        return 1;
+    case MODEL_PARAM_GEAR_ANGLE:
+    case MODEL_PARAM_OPPOSITE_GEAR_ANGLE:
+        w->runtime_dependencies |= USE_GEAR_ANGLE;
+        *value = selector == MODEL_PARAM_GEAR_ANGLE ?
+                 runtime->gear_angle : (uint16_t)-runtime->gear_angle;
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static void rotate_matrix(Matrix *rotation, int opcode, uint16_t angle)
+{
+    if (!angle)
+        return;
+    /* The original looks up sine and cosine at 4096 steps per turn. */
+    const int angle_steps = 4096;
+    float radians = (angle >> 4) * (6.2831853f / angle_steps);
+    float c = cosf(radians);
+    float s = sinf(radians);
+    int a = opcode == MODEL_ROTATE_X ? 1 : 0;
+    int b = opcode == MODEL_ROTATE_Z ? 1 : 2;
+    for (int i = 0; i < 3; i++) {
+        float u = rotation->m[i][a];
+        float v = rotation->m[i][b];
+        rotation->m[i][a] = c * u + s * v;
+        rotation->m[i][b] = c * v - s * u;
+    }
+}
 
 static void emit(Walk *w, int color, const int *xyz, int n)
 {
@@ -157,7 +249,8 @@ static int seen_has(Walk *w, Seen key)
         if (w->seen[i].ip == key.ip && w->seen[i].bx == key.bx &&
             w->seen[i].dx == key.dx && w->seen[i].bp == key.bp &&
             w->seen[i].tx == key.tx && w->seen[i].ty == key.ty &&
-            w->seen[i].tz == key.tz)
+            w->seen[i].tz == key.tz &&
+            memcmp(&w->seen[i].rotation, &key.rotation, sizeof(Matrix)) == 0)
             return 1;
     }
     return 0;
@@ -188,6 +281,16 @@ static void slot_put(Walk *w, int slot, int x, int y, int z)
     w->slots[slot].x = (int16_t)i16(x);
     w->slots[slot].y = (int16_t)i16(y);
     w->slots[slot].z = (int16_t)i16(z);
+}
+
+static void model_point(Walk *w, const Matrix *rotation, int slot,
+                        int x, int y, int z)
+{
+    const float (*m)[3] = rotation->m;
+    slot_put(w, slot,
+             (int)lroundf(m[0][0] * x + m[0][1] * y + m[0][2] * z),
+             (int)lroundf(m[1][0] * x + m[1][1] * y + m[1][2] * z),
+             (int)lroundf(m[2][0] * x + m[2][1] * y + m[2][2] * z));
 }
 
 static int radius_of(int raw)
@@ -244,11 +347,11 @@ static void disc(Walk *w, int cx, int cy, int cz, int ax, int ay, int az,
 static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
 {
     while (w->steps < 120000) {
-        Seen key = {ip, bx, dx, bp, xf.tx, xf.ty, xf.tz};
+        Seen key = {ip, bx, dx, bp, xf.tx, xf.ty, xf.tz, xf.rotation};
         if (seen_has(w, key))
             return xf;
         int raw = word_at(w->data, w->size, ip);
-        if (raw < 0 || raw >= 972 || OP[raw] == 0)
+        if (raw < 0 || raw >= MODEL_STUB_SIZE * MODEL_OPCODE_COUNT || OP[raw] == 0)
             return xf;
         int opcode = OP[raw] - 1;
         seen_add(w, key);
@@ -342,7 +445,8 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
                     {x, -y, -z}, {x, -y, z}, {-x, -y, z}, {-x, -y, -z},
                 };
                 for (int i = 0; i < 8; i++)
-                    slot_put(w, parts[3] + 12 * i, box[i][0], box[i][1], box[i][2]);
+                    model_point(w, &xf.rotation, parts[3] + 12 * i,
+                                box[i][0], box[i][1], box[i][2]);
             } else if (kind == 2 || kind == 8) {
                 int a = word_at(w->data, w->size, ip);
                 int c = word_at(w->data, w->size, ip + 2);
@@ -355,11 +459,13 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
                 if (kind == 2) {
                     const int q[4][3] = {{a, 0, -c}, {a, 0, c}, {-a, 0, c}, {-a, 0, -c}};
                     for (int i = 0; i < 4; i++)
-                        slot_put(w, dest + 12 * i, q[i][0], q[i][1], q[i][2]);
+                        model_point(w, &xf.rotation, dest + 12 * i,
+                                    q[i][0], q[i][1], q[i][2]);
                 } else {
                     const int q[4][3] = {{a, c, 0}, {-a, c, 0}, {-a, -c, 0}, {a, -c, 0}};
                     for (int i = 0; i < 4; i++)
-                        slot_put(w, dest + 12 * i, q[i][0], q[i][1], q[i][2]);
+                        model_point(w, &xf.rotation, dest + 12 * i,
+                                    q[i][0], q[i][1], q[i][2]);
                 }
             } else if (kind == 4) {
                 ip += 2;
@@ -381,7 +487,7 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
                 int x = obj_scale(word_at(w->data, w->size, ip));
                 int y = obj_scale(word_at(w->data, w->size, ip + 2));
                 int z = obj_scale(word_at(w->data, w->size, ip + 4));
-                slot_put(w, dest + 12 * i, x, y, z);
+                model_point(w, &xf.rotation, dest + 12 * i, x, y, z);
                 ip += 6;
             }
             continue;
@@ -552,8 +658,8 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             ip += 2;
             continue;
         }
-        if (opcode == 42 || opcode == 43 || opcode == 84 || opcode == 85 ||
-            opcode == 88) {
+        if (opcode == 42 || opcode == 43 || opcode == MODEL_BRANCH_PARAM_LE ||
+            opcode == MODEL_BRANCH_PARAM_GE || opcode == 88) {
             int skip = (opcode == 42 || opcode == 43) ? 2 : 4;
             int disp = word_at(w->data, w->size, ip + skip);
             if (disp < 0)
@@ -563,6 +669,19 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             if (opcode == 88) {
                 ip = taken;
                 continue;
+            }
+            if (opcode == MODEL_BRANCH_PARAM_LE || opcode == MODEL_BRANCH_PARAM_GE) {
+                uint16_t value;
+                int selector = word_at(w->data, w->size, ip);
+                int threshold = word_at(w->data, w->size, ip + 2);
+                if (threshold < 0)
+                    return xf;
+                if (model_parameter(w, selector, &value) && w->runtime) {
+                    int branch = opcode == MODEL_BRANCH_PARAM_LE ?
+                                 value <= threshold : value >= threshold;
+                    ip = branch ? taken : other;
+                    continue;
+                }
             }
             Slot *snap = malloc(sizeof(Slot) * SLOT_MAX);
             int color = w->color;
@@ -579,7 +698,8 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             w->color = color;
             w->ink = ink;
             free(snap);
-            if (second.depth < first.depth)
+            if (second.depth < first.depth ||
+                (second.depth == first.depth && second.matrix_depth < first.matrix_depth))
                 return second;
             return first;
         }
@@ -601,14 +721,31 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             ip += 4 + 2 * count;
             continue;
         }
-        if (opcode == 53 || opcode == 82 || opcode == 83) {
-            if (word_at(w->data, w->size, ip) < 0)
+        if (opcode == MODEL_ROTATE_Y || opcode == MODEL_ROTATE_X ||
+            opcode == MODEL_ROTATE_Z) {
+            int selector = word_at(w->data, w->size, ip);
+            if (selector < 0)
                 return xf;
+            uint16_t angle;
+            if (model_parameter(w, selector, &angle) && w->runtime)
+                rotate_matrix(&xf.rotation, opcode, angle);
             ip += 2;
             continue;
         }
-        if (opcode == 54 || opcode == 55 || opcode == 12 || opcode == 24 ||
-            opcode == 25)
+        if (opcode == MODEL_PUSH_MATRIX) {
+            if (w->runtime) {
+                if (xf.matrix_depth >= (int)(sizeof xf.matrices / sizeof xf.matrices[0]))
+                    return xf;
+                xf.matrices[xf.matrix_depth++] = xf.rotation;
+            }
+            continue;
+        }
+        if (opcode == MODEL_POP_MATRIX) {
+            if (xf.matrix_depth > 0)
+                xf.rotation = xf.matrices[--xf.matrix_depth];
+            continue;
+        }
+        if (opcode == 12 || opcode == 24 || opcode == 25)
             continue;
         if (opcode == 18 || opcode == 19 || opcode == 21 || opcode == 23) {
             ip += 2;
@@ -630,15 +767,16 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
     return xf;
 }
 
-static Mesh decode(const uint8_t *data, size_t size)
+static int decode(const uint8_t *data, size_t size, const MeshRuntime *runtime,
+                  unsigned *dependencies, Mesh *mesh)
 {
-    Mesh mesh = {0};
     if (size < 16 || word_at(data, size, 0) != 0x000c)
-        return mesh;
+        return 1;
     Walk w = {0};
     w.data = data;
     w.size = size;
     w.unit = mesh_unit((unsigned)data[6]);
+    w.runtime = runtime;
     w.slots = calloc(SLOT_MAX, sizeof(Slot));
     w.seen = calloc(SEEN_MAX, sizeof(Seen));
     w.cap = 120000;
@@ -647,19 +785,21 @@ static Mesh decode(const uint8_t *data, size_t size)
         free(w.slots);
         free(w.seen);
         free(w.out);
-        return mesh;
+        return 0;
     }
-    Xform xf = {0};
+    Xform xf = {.rotation = identity};
     walk(&w, 0x0a, 0, 0, 0, xf);
     free(w.slots);
     free(w.seen);
+    *dependencies = w.runtime_dependencies;
     if (!w.verts) {
         free(w.out);
-        return mesh;
+        return 1;
     }
-    mesh.xyzrgb = w.out;
-    mesh.verts = w.verts;
-    return mesh;
+    float *trimmed = realloc(w.out, (size_t)w.verts * 6 * sizeof(float));
+    mesh->xyzrgb = trimmed ? trimmed : w.out;
+    mesh->verts = w.verts;
+    return 1;
 }
 
 static int parse_rs(Archive *arc, uint8_t *data, size_t size)
@@ -811,19 +951,54 @@ static const uint8_t *shape_bytes(unsigned shape, size_t *size)
     return NULL;
 }
 
-const Mesh *mesh_shape(unsigned shape)
+static Cache *mesh_cache(unsigned shape)
 {
     for (int i = 0; i < cache_count; i++)
         if (cache[i].shape == shape)
-            return cache[i].mesh.verts ? &cache[i].mesh : NULL;
+            return &cache[i];
     if (cache_count >= MESH_CACHE)
         return NULL;
     size_t size = 0;
     const uint8_t *bytes = shape_bytes(shape, &size);
-    Cache *slot = &cache[cache_count++];
+    Cache *slot = &cache[cache_count];
+    if (bytes && !decode(bytes, size, NULL, &slot->runtime_dependencies, &slot->mesh))
+        return NULL;
+    cache_count++;
     slot->shape = shape;
-    slot->mesh = bytes ? decode(bytes, size) : (Mesh){0};
-    return slot->mesh.verts ? &slot->mesh : NULL;
+    return slot;
+}
+
+const Mesh *mesh_shape(unsigned shape)
+{
+    const Cache *slot = mesh_cache(shape);
+    return slot && slot->mesh.verts ? &slot->mesh : NULL;
+}
+
+const Mesh *mesh_shape_at(unsigned shape, MeshRuntime runtime)
+{
+    Cache *slot = mesh_cache(shape);
+    if (!slot || !slot->runtime_dependencies)
+        return slot && slot->mesh.verts ? &slot->mesh : NULL;
+    unsigned used = slot->animated_dependencies;
+    MeshRuntime previous = slot->runtime;
+    if (!slot->animated_valid ||
+        ((used & USE_PROPELLER_SPEED) && previous.propeller_speed != runtime.propeller_speed) ||
+        ((used & USE_PROPELLER_ANGLE) && previous.propeller_angle != runtime.propeller_angle) ||
+        ((used & USE_GEAR_ANGLE) && previous.gear_angle != runtime.gear_angle) ||
+        ((used & USE_OBJECT_PARAMETER) && previous.object_parameter != runtime.object_parameter)) {
+        size_t size;
+        const uint8_t *bytes = shape_bytes(shape, &size);
+        Mesh mesh = {0};
+        unsigned dependencies = 0;
+        if (!bytes || !decode(bytes, size, &runtime, &dependencies, &mesh))
+            return slot->mesh.verts ? &slot->mesh : NULL;
+        free(slot->animated.xyzrgb);
+        slot->animated = mesh;
+        slot->animated_dependencies = dependencies;
+        slot->runtime = runtime;
+        slot->animated_valid = 1;
+    }
+    return slot->animated.verts ? &slot->animated : NULL;
 }
 
 int mesh_color(int index, float rgb[3])

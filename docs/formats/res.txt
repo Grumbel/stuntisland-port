@@ -61,7 +61,7 @@ translation. Opcodes 26 and
 high byte is the base color and whose low nibble is how many further
 words to skip. Opcode 45 returns, 46 is a relative jump, and 47 is a
 relative call. Opcodes 42 and 43 read one slot word and then a
-relative displacement; 84, 85, and 88 read two words and then the
+relative displacement. Opcode 88 reads two words and then the
 displacement. Relative displacements are signed byte offsets from
 the address of the displacement word. Each test chooses a path.
 Opcode 88 is the depth test: the displaced side is the near,
@@ -107,26 +107,51 @@ Runtime model state
 
 Opcode       Words after the opcode         Operation
 11, kind 4   4, scene object id             Draw a live scene object
-53, 82, 83   rotation selector              Apply a rotation to the object matrix
+53           parameter selector             Rotate the object matrix in x/z
 54           none                           Save the object matrix
 55           none                           Restore the object matrix
 62           destination slot, count,       Read points from live records
              count pointer words
+82           parameter selector             Rotate the object matrix in y/z
+83           parameter selector             Rotate the object matrix in x/y
+84           selector, threshold, disp       Branch if parameter <= threshold
+85           selector, threshold, disp       Branch if parameter >= threshold
 
-The rotation handlers use a runtime angle. Angle 0 leaves the
-matrix unchanged. Opcode 62's pointers refer to runtime data; the
-point coordinates are absent from the model resource.
+Selectors are byte offsets from the renderer's parameter table at
+318b:810e. The rotation handlers use the high 12 bits of the angle
+as an index into a 4096-step sine/cosine table. Angle 0 leaves the
+matrix unchanged. Opcodes 84 and 85 compare unsigned words. A taken
+branch adds the signed displacement to the address of that word.
+Opcode 62's pointers refer to runtime data; the point coordinates
+are absent from the model resource.
 
-stunt-film walks the model program in mesh.c and caches the result
-by shape id. During playback it applies the film's position and
-orientation to the entire mesh (film.txt). The mesh walk consumes
-the rotation selectors with identity rotations, skips the matrix
-save/restore and live point records, and consumes kind 4 without
-drawing the referenced object. Aircraft animations such as landing
-gear movement and spinning propellers are currently missing. The
-mapping from the recorded state to individual moving parts still
-needs to be established. In particular, the extra keyframe word
-selected by film flag bit 5 is consumed without interpretation.
+Selector  Renderer word  Film playback value
+0x12      318b:8120      Propeller speed. Take the unsigned difference
+                        between the current and previous draws'
+                        channel 10 values, cap at 255, and shift left 8.
+0x14      318b:8122      Propeller angle. The previous draw's channel
+                        10 value shifted left 8, truncated to a word.
+0x16      318b:8124      The object's interpolated extra keyframe word.
+0x18      318b:8126      Landing gear angle from channel 12.
+0x1a      318b:8128      Negated landing gear angle, modulo 65536.
+
+The original game sets the film-wide words at 1000:735d and copies
+the per-object word at 1000:732d. Models can use the speed to choose
+different propeller geometry and the gear angle to rotate or omit
+gear parts. For example, the Pitts (shape 0x7F04) rotates its
+propeller with opcode 83 and switches geometry when selector 0x12
+reaches 4000. The model at shape 0x7F06 rotates its gear with
+selectors 0x18 and 0x1a and omits individual assemblies at their
+model-specific thresholds.
+
+stunt-film evaluates these rotations and branches when it draws a
+recorded object. It uses the preceding 50 Hz film tick for the
+previous-render channel 10 value, so direct capture and seeking
+produce the same result at a given tick. It applies the object's
+recorded position and orientation after the model walk (film.txt).
+Scenery and the glTF exporter use static meshes. Other selectors,
+live points from opcode 62, and drawing live objects via opcode 11
+kind 4 are still unsupported by the mesh walk.
 
 The C mesh walk uses the same default view plane for discs and
 squares as the exporter. For opcode 56 it emits a solid quad in

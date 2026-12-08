@@ -48,12 +48,14 @@ enum {
     FILM_HAS_SHAPE = 1 << 1,
     FILM_POSITION = 1 << 3,
     FILM_ANGLES = 1 << 4,
-    FILM_EXTRA_WORD = 1 << 5, /* Meaning unknown. */
+    FILM_MODEL_PARAMETER = 1 << 5,
     FILM_END_TIME_BIT = 1 << 7,
     FILM_TAKE_FLAG = 1 << 15,
     FILM_FLAGS_OFFSET = 4,
     FILM_HEADER_SIZE = 6,
     FILM_CHANNEL_COUNT = 16,
+    FILM_PROPELLER_CHANNEL = 10,
+    FILM_GEAR_CHANNEL = 12,
     FILM_BRIGHTNESS_CHANNEL = 14,
     FILM_SATURATION_CHANNEL = 15,
 };
@@ -101,23 +103,27 @@ typedef struct {
     int has_ang;
     float x, y, z;
     float roll, pitch, yaw;
+    uint16_t model_parameter;
 } Sample;
 
-/* A 0x00–0x3F define can replace the shape. The new id applies from
- * that packet's time onward; INTRO's hero changes plane this way. */
 typedef struct {
     int time;
-    unsigned shape;
-} ShapeKey;
+    uint16_t value;
+} WordKey;
+
+typedef struct {
+    int count;
+    int capacity;
+    WordKey *keys;
+} WordTrack;
 
 typedef struct {
     int used;
     int camera;
     unsigned flags;
     unsigned shape;
-    int shape_count;
-    int shape_cap;
-    ShapeKey *shapes;
+    WordTrack shapes;
+    WordTrack model_parameters;
     int count;
     int capacity;
     Sample *samples;
@@ -136,6 +142,8 @@ typedef struct {
     int zoom;
     int brightness;
     int saturation;
+    int propeller;
+    int gear;
 } Shot;
 
 /* Opcode 0x99 replaces this card. Opcode 0x98 clears it. The game
@@ -191,19 +199,25 @@ static int need(size_t pos, size_t n, size_t size)
     return pos + n <= size;
 }
 
-static bool add_shape(Slot *slot, int time, unsigned shape)
+static bool add_word_key(WordTrack *track, int time, uint16_t value)
 {
-    if (slot->shape_count == slot->shape_cap) {
-        int next = slot->shape_cap ? slot->shape_cap * 2 : 4;
-        ShapeKey *grown = realloc(slot->shapes, (size_t)next * sizeof *grown);
+    if (track->count == track->capacity) {
+        int next = track->capacity ? track->capacity * 2 : 4;
+        WordKey *grown = realloc(track->keys, (size_t)next * sizeof *grown);
         if (!grown)
             return false;
-        slot->shapes = grown;
-        slot->shape_cap = next;
+        track->keys = grown;
+        track->capacity = next;
     }
-    slot->shapes[slot->shape_count].time = time;
-    slot->shapes[slot->shape_count].shape = shape;
-    slot->shape_count++;
+    track->keys[track->count++] = (WordKey){time, value};
+    return true;
+}
+
+/* A definition can replace the shape from that packet onward. */
+static bool add_shape(Slot *slot, int time, uint16_t shape)
+{
+    if (!add_word_key(&slot->shapes, time, shape))
+        return false;
     slot->shape = shape;
     return true;
 }
@@ -211,10 +225,10 @@ static bool add_shape(Slot *slot, int time, unsigned shape)
 static unsigned shape_at(const Slot *slot, double time)
 {
     unsigned shape = 0;
-    for (int i = 0; i < slot->shape_count; i++) {
-        if (slot->shapes[i].time > time)
+    for (int i = 0; i < slot->shapes.count; i++) {
+        if (slot->shapes.keys[i].time > time)
             break;
-        shape = slot->shapes[i].shape;
+        shape = slot->shapes.keys[i].value;
     }
     return shape;
 }
@@ -272,9 +286,10 @@ static bool read_pose(const uint8_t *data, size_t size, size_t *pos,
         sample->has_ang = 1;
         *pos += 6;
     }
-    if (flags & FILM_EXTRA_WORD) {
+    if (flags & FILM_MODEL_PARAMETER) {
         if (!need(*pos, 2, size))
             return false;
+        sample->model_parameter = rd16(data + *pos);
         *pos += 2;
     }
     return true;
@@ -295,6 +310,8 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
      * starts at 0. Channels 14 and 15 are brightness and saturation. */
     int brightness = 0;
     int saturation = 0;
+    int propeller = 0;
+    int gear = 0;
     int camera = 0;
     while (pos < size) {
         size_t start = pos;
@@ -340,9 +357,13 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
                 pending[op] = sample;
             } else if (op < FILM_SNAPSHOT_CHANNEL_BASE) {
                 unsigned slot = op - FILM_KEYFRAME_BASE;
-                unsigned flags = film->slots[slot].flags;
+                Slot *object = &film->slots[slot];
+                unsigned flags = object->flags;
                 Sample sample = pending[slot];
                 if (!read_pose(data, size, &pos, flags, &sample))
+                    return false;
+                if ((flags & FILM_MODEL_PARAMETER) &&
+                    !add_word_key(&object->model_parameters, clock, sample.model_parameter))
                     return false;
                 sample.time = clock;
                 pending[slot] = sample;
@@ -354,12 +375,15 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
                 int n = (int)(op & (FILM_CHANNEL_COUNT - 1));
                 int value = (int)rd16(data + pos);
                 channel[n] = value;
-                /* Only the 0x80 snapshot reaches the palette words.
-                 * 0xA0 writes the unread immediate table at +0x9E. */
-                if (op < FILM_CAMERA_BASE && n == FILM_BRIGHTNESS_CHANNEL)
-                    brightness = value;
-                if (op < FILM_CAMERA_BASE && n == FILM_SATURATION_CHANNEL)
-                    saturation = value;
+                /* The palette and model state read the snapshots at +0xBE/+0xDE. */
+                if (op < FILM_CAMERA_BASE) {
+                    switch (n) {
+                    case FILM_PROPELLER_CHANNEL: propeller = value; break;
+                    case FILM_GEAR_CHANNEL: gear = value; break;
+                    case FILM_BRIGHTNESS_CHANNEL: brightness = value; break;
+                    case FILM_SATURATION_CHANNEL: saturation = value; break;
+                    }
+                }
                 pos += 2;
             } else if (op < FILM_CLEAR_CARD) {
                 /* 0x90–0x97 select camera slot 0–7. */
@@ -420,6 +444,8 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
         shot->zoom = channel[camera];
         shot->brightness = brightness;
         shot->saturation = saturation;
+        shot->propeller = propeller;
+        shot->gear = gear;
         for (int i = 0; i < MAX_SLOTS; i++) {
             if (!pending[i].has_pos && !pending[i].has_ang && !film->slots[i].used)
                 continue;
@@ -439,7 +465,8 @@ static void free_film(Film *film)
     free(film->cards);
     for (int i = 0; i < MAX_SLOTS; i++) {
         free(film->slots[i].samples);
-        free(film->slots[i].shapes);
+        free(film->slots[i].shapes.keys);
+        free(film->slots[i].model_parameters.keys);
     }
 }
 
@@ -502,7 +529,7 @@ static void load_set_cameras(Film *film, const char *film_path)
         int slot = rd16(data + at);
         unsigned shape = rd16(data + at + SET_PROP_SHAPE_OFFSET);
         mark_camera(film, slot, shape);
-        if (slot >= 0 && slot < MAX_SLOTS && film->slots[slot].shape_count == 0 &&
+        if (slot >= 0 && slot < MAX_SLOTS && film->slots[slot].shapes.count == 0 &&
             shape != 0)
             add_shape(&film->slots[slot], 0, shape);
     }
@@ -513,18 +540,14 @@ done:
 static void mark_film_cameras(Film *film)
 {
     for (int i = 0; i < MAX_SLOTS; i++) {
-        for (int k = 0; k < film->slots[i].shape_count; k++)
-            mark_camera(film, i, film->slots[i].shapes[k].shape);
+        const WordTrack *shapes = &film->slots[i].shapes;
+        for (int k = 0; k < shapes->count; k++)
+            mark_camera(film, i, shapes->keys[k].value);
     }
 }
 
-static Shot shot_at(const Film *film, double time)
+static int shot_index(const Film *film, double time)
 {
-    Shot none = {0, -1, FLIGHT_DEFAULT_ZOOM, 0, 0};
-    if (!film->shot_count)
-        return none;
-    if (time <= film->shots[0].time)
-        return film->shots[0];
     int lo = 0;
     int hi = film->shot_count - 1;
     while (lo < hi) {
@@ -534,7 +557,17 @@ static Shot shot_at(const Film *film, double time)
         else
             hi = mid - 1;
     }
-    return film->shots[lo];
+    return lo;
+}
+
+static Shot shot_at(const Film *film, double time)
+{
+    Shot none = {.camera = -1, .zoom = FLIGHT_DEFAULT_ZOOM};
+    if (!film->shot_count)
+        return none;
+    if (time <= film->shots[0].time)
+        return film->shots[0];
+    return film->shots[shot_index(film, time)];
 }
 
 /* 6599 rounds the high byte with shr/adc, then 668b uses that over 64.
@@ -551,19 +584,7 @@ static void grade_at(const Film *film, double time, float *sat, float *bri)
     int brightness = 0;
     int saturation = 0;
     if (film->shot_count > 0) {
-        int i = 0;
-        if (time > film->shots[0].time) {
-            int lo = 0;
-            int hi = film->shot_count - 1;
-            while (lo < hi) {
-                int mid = (lo + hi + 1) / 2;
-                if (film->shots[mid].time <= time)
-                    lo = mid;
-                else
-                    hi = mid - 1;
-            }
-            i = lo;
-        }
+        int i = time <= film->shots[0].time ? 0 : shot_index(film, time);
         brightness = film->shots[i].brightness;
         saturation = film->shots[i].saturation;
         int next = i + 1;
@@ -582,6 +603,59 @@ static void grade_at(const Film *film, double time, float *sat, float *bri)
     }
     *sat = round_high(saturation) / PALETTE_GRADE_UNITY;
     *bri = round_high(brightness) / PALETTE_GRADE_UNITY;
+}
+
+static int runtime_channel_at(const Film *film, int tick, bool gear)
+{
+    if (!film->shot_count || tick < film->shots[0].time)
+        return 0;
+    int i = shot_index(film, tick);
+    const Shot *a = &film->shots[i];
+    int value = gear ? a->gear : a->propeller;
+    if (i + 1 == film->shot_count)
+        return value;
+    const Shot *b = &film->shots[i + 1];
+    int next = gear ? b->gear : b->propeller;
+    double fraction = (double)(tick - a->time) / (b->time - a->time);
+    return (int)floor(value + (next - value) * fraction);
+}
+
+static MeshRuntime mesh_runtime_at(const Film *film, int tick)
+{
+    int propeller = runtime_channel_at(film, tick, false);
+    /* 735d samples the previous rendered value. Use the previous film tick
+     * so seeking and repeatedly drawing one tick produce the same mesh. */
+    int previous = runtime_channel_at(film, tick - 1, false);
+    unsigned delta = (uint16_t)(propeller - previous);
+    if (delta > UINT8_MAX)
+        delta = UINT8_MAX;
+    return (MeshRuntime){
+        .propeller_speed = (uint16_t)(delta << 8),
+        .propeller_angle = (uint16_t)(previous << 8),
+        .gear_angle = (uint16_t)runtime_channel_at(film, tick, true),
+    };
+}
+
+static uint16_t model_parameter_at(const Slot *slot, int tick)
+{
+    const WordTrack *track = &slot->model_parameters;
+    if (!track->count || tick < track->keys[0].time)
+        return 0;
+    int lo = 0;
+    int hi = track->count - 1;
+    while (lo < hi) {
+        int mid = (lo + hi + 1) / 2;
+        if (track->keys[mid].time <= tick)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    const WordKey *a = &track->keys[lo];
+    if (lo + 1 == track->count)
+        return a->value;
+    const WordKey *b = a + 1;
+    double fraction = (double)(tick - a->time) / (b->time - a->time);
+    return (uint16_t)floor(a->value + ((int)b->value - a->value) * fraction);
 }
 
 static void grade_rgb(float rgb[3], float sat, float bri)
@@ -663,9 +737,10 @@ static int dump_film(const Film *film, unsigned flags)
         if (!slot->used)
             continue;
         int varies = 0;
-        unsigned first = slot->shape_count ? slot->shapes[0].shape : slot->shape;
-        for (int k = 1; k < slot->shape_count; k++) {
-            if (slot->shapes[k].shape != slot->shapes[k - 1].shape)
+        const WordTrack *shapes = &slot->shapes;
+        unsigned first = shapes->count ? shapes->keys[0].value : slot->shape;
+        for (int k = 1; k < shapes->count; k++) {
+            if (shapes->keys[k].value != shapes->keys[k - 1].value)
                 varies = 1;
         }
         printf("  slot %2d  flags %02x  shape %04x  samples %d%s%s\n",
@@ -1941,6 +2016,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             world_y = cam.y;
             world_z = cam.z;
         }
+        int tick = (int)film_time;
+        MeshRuntime runtime = mesh_runtime_at(film, tick);
         for (int i = 0; i < MAX_SLOTS; i++) {
             if (use_film && !cam.on && i == eye_slot)
                 continue;
@@ -1959,7 +2036,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
              * Sprites from that bank are not drawn. */
             if (shape == 0 || (shape >> 8) == GAME_RES_BANK)
                 continue;
-            const Mesh *mesh = mesh_shape(shape);
+            runtime.object_parameter = model_parameter_at(&film->slots[i], tick);
+            const Mesh *mesh = mesh_shape_at(shape, runtime);
             if (mesh) {
                 for (int p = 0; p < mesh->verts; p++) {
                     if (nverts >= vert_cap) {
