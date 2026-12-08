@@ -235,12 +235,12 @@ of the terrain, the scenery, and the models. The sky, the title, and
 the HUD stay filled. F, or the gamepad Back button, toggles a free
 camera that starts on the current view. The mouse and the right stick
 look around. WASD and the left stick move along that view and strafe.
-Shift, or X, moves faster. While that camera is on, W moves forward
-and does not toggle the wireframe, a click on the timeline does not
-seek, and title cards stay off. The picture keeps the zoom from
-the moment it was turned on. B holds palette brightness at full,
-including fades that are not under a title. The HUD says BRIGHT.
-Press B again to follow the film.
+LT lowers the camera and RT raises it. Shift, or X, moves faster. While
+that camera is on, W moves forward and does not toggle the wireframe, a
+click on the timeline does not seek, and title cards stay off. The
+picture keeps the zoom from the moment it was turned on. B holds
+palette brightness at full, including fades that are not under a title.
+The HUD says BRIGHT. Press B again to follow the film.
 --frame N is a tick index, not a VGA frame.
 
 --frame N FILE.bmp draws frame N at 640×480 and exits. The option can

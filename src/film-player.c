@@ -1668,8 +1668,9 @@ static void draw_sky(const float *view, float fovy, float aspect)
 
 /* Cruise is 200 ft/s. Shift and X multiply it. The mouse and the
  * right stick look. WASD and the left stick move along the view and
- * strafe. Arrows and the d-pad seek the film. The shoulders step
- * one frame. Yaw 0 pitch 0 looks along +Z. */
+ * strafe. LT lowers and RT raises, in world up. Arrows and the d-pad
+ * seek the film. The shoulders step one frame. Yaw 0 pitch 0 looks
+ * along +Z. */
 #define FREE_SPEED 200.f
 #define FREE_FAST 8.f
 #define FREE_MOUSE 0.0022f
@@ -1759,7 +1760,7 @@ static void free_seed(FreeCam *cam, const float *view, float hx, float hy, float
 
 static void free_move(FreeCam *cam, SDL_Gamepad *pad, float dt)
 {
-    float forward = 0, strafe = 0;
+    float forward = 0, strafe = 0, lift = 0;
     const bool *keys = SDL_GetKeyboardState(NULL);
     if (keys[SDL_SCANCODE_W])
         forward += 1.f;
@@ -1776,6 +1777,9 @@ static void free_move(FreeCam *cam, SDL_Gamepad *pad, float dt)
         strafe += stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX));
         look_x = stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX));
         look_y = stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY));
+        /* Triggers rest at 0 and run to 32767. LT lowers, RT raises. */
+        lift += stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+        lift -= stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
         if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST))
             fast = 1;
     }
@@ -1796,7 +1800,7 @@ static void free_move(FreeCam *cam, SDL_Gamepad *pad, float dt)
     free_forward(cam->yaw, cam->pitch, &fx, &fy, &fz);
     float step = FREE_SPEED * (fast ? FREE_FAST : 1.f) * dt;
     cam->x += (forward * fx + strafe * cosf(cam->yaw)) * step;
-    cam->y += forward * fy * step;
+    cam->y += (forward * fy + lift) * step;
     cam->z += (forward * fz - strafe * sinf(cam->yaw)) * step;
 }
 
@@ -2704,6 +2708,7 @@ static void print_help(void)
          "models. The sky, titles, and the HUD stay filled.\n"
          "F, or the gamepad Back button, toggles a free camera. The mouse\n"
          "and the right stick look around. WASD and the left stick move.\n"
+         "LT lowers and RT raises.\n"
          "While that camera is on, W moves forward and does not toggle\n"
          "the wireframe, and title cards stay off.\n"
          "B holds palette brightness at full, including fades that are\n"
