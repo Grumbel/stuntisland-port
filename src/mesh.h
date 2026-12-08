@@ -20,6 +20,18 @@ typedef struct {
  * the counts sum to verts. */
 enum { MESH_PAINTER_RANKS = 4 };
 
+/* One entry per vertex, parallel to xyzrgb. shift 0 keeps the color
+ * already stored there. Otherwise nx, ny, nz are the object-space
+ * normal in the same Y-up space as the position, at 1.15 scale, and
+ * base is the dark palette index. shift is the arithmetic shift
+ * opcode 40 (1) or opcode 78 (2) applies to the shade word. NULL
+ * when the mesh has no shaded polygon. */
+typedef struct {
+    int16_t nx, ny, nz;
+    uint8_t base;
+    uint8_t shift;
+} MeshLight;
+
 typedef struct {
     float *xyzrgb;
     int verts;
@@ -28,6 +40,7 @@ typedef struct {
     int line_verts;
     MeshBillboard *billboards;
     int billboard_count;
+    MeshLight *light;
 } Mesh;
 
 typedef struct {

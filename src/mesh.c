@@ -178,13 +178,18 @@ typedef struct {
     int poly_n;
     int poly_cap;
     int *hash_head;
+    /* Opcode 38 normals, addressed by the byte offset a shaded
+     * polygon stores. The entries are file space, Y down. */
+    int16_t *normal_x, *normal_y, *normal_z;
+    uint8_t *normal_set;
+    MeshLight *light;
 } Walk;
 
 /* The interpreter paints in program order. Two polygons on the same
  * plane used to overwrite each other. A depth buffer flickers unless
  * the later one is pulled forward. Rank is how many earlier polygons
  * this one lies on, capped so the pull stays a few depth steps. */
-enum { PAINTER_VERTS = 32, PAINTER_HASH = 1024 };
+enum { PAINTER_VERTS = 32, PAINTER_HASH = 1024, NORMAL_SLOTS = 32768 };
 
 typedef struct {
     int16_t x, y, z;
@@ -492,6 +497,27 @@ static void painter_bucket(Walk *w)
     }
     free(w->out);
     w->out = buf;
+    if (!w->light)
+        return;
+    MeshLight *lit = malloc((size_t)w->verts * sizeof(MeshLight));
+    if (!lit) {
+        free(w->light);
+        w->light = NULL;
+        return;
+    }
+    start = 0;
+    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+        cursor[rank] = start;
+        start += counts[rank];
+    }
+    for (int i = 0; i < w->verts; i++) {
+        unsigned rank = w->ranks[i];
+        if (rank >= MESH_PAINTER_RANKS)
+            rank = MESH_PAINTER_RANKS - 1;
+        lit[cursor[rank]++] = w->light[i];
+    }
+    free(w->light);
+    w->light = lit;
 }
 
 static int model_parameter(Walk *w, int selector, uint16_t *value)
@@ -541,7 +567,21 @@ static void rotate_matrix(Matrix *rotation, int opcode, uint16_t angle)
     }
 }
 
-static void emit(Walk *w, int color, const int *xyz, int n)
+static int16_t clamp_normal(float value)
+{
+    int n = (int)lroundf(value);
+    if (n > 32767)
+        return 32767;
+    if (n < -32768)
+        return -32768;
+    return (int16_t)n;
+}
+
+/* Opcode 38 normals are in the frame of the current model matrix.
+ * Vertices are already multiplied by that matrix, so the normal is too.
+ * The film pose rotates them again at draw time. */
+static void emit(Walk *w, int color, const int *xyz, int n,
+                 const int *shade_at, int shift, const Matrix *rotation)
 {
     int unique = 0;
     int prevx = xyz[0], prevy = xyz[1], prevz = xyz[2];
@@ -565,9 +605,10 @@ static void emit(Walk *w, int color, const int *xyz, int n)
     for (int i = 1; i < n - 1; i++) {
         const int tri[3] = {0, i, i + 1};
         for (int k = 0; k < 3; k++) {
-            int x = xyz[tri[k] * 3];
-            int y = xyz[tri[k] * 3 + 1];
-            int z = xyz[tri[k] * 3 + 2];
+            int corner = tri[k];
+            int x = xyz[corner * 3];
+            int y = xyz[corner * 3 + 1];
+            int z = xyz[corner * 3 + 2];
             float *v = &w->out[w->verts * 6];
             v[0] = (float)x * w->unit;
             v[1] = (float)-y * w->unit;
@@ -575,6 +616,33 @@ static void emit(Walk *w, int color, const int *xyz, int n)
             v[3] = r;
             v[4] = g;
             v[5] = b;
+            if (w->light) {
+                MeshLight lit = {0};
+                int at = shade_at ? shade_at[corner] : -1;
+                if (shift && at >= 0 && at < NORMAL_SLOTS && w->normal_set &&
+                    w->normal_set[at]) {
+                    float fx = w->normal_x[at];
+                    float fy = w->normal_y[at];
+                    float fz = w->normal_z[at];
+                    if (rotation) {
+                        const float (*m)[3] = rotation->m;
+                        float x = fx, y = fy, z = fz;
+                        fx = m[0][0] * x + m[0][1] * y + m[0][2] * z;
+                        fy = m[1][0] * x + m[1][1] * y + m[1][2] * z;
+                        fz = m[2][0] * x + m[2][1] * y + m[2][2] * z;
+                    }
+                    /* File +Y is down. The mesh stores Y up. -32768 has no positive pair. */
+                    int up = -(int)clamp_normal(fy);
+                    if (up > 32767)
+                        up = 32767;
+                    lit.nx = clamp_normal(fx);
+                    lit.ny = (int16_t)up;
+                    lit.nz = clamp_normal(fz);
+                    lit.base = (uint8_t)(color & 255);
+                    lit.shift = (uint8_t)shift;
+                }
+                w->light[w->verts] = lit;
+            }
             if (w->ranks)
                 w->ranks[w->verts] = (uint8_t)rank;
             w->verts++;
@@ -694,7 +762,7 @@ static void disc(Walk *w, int cx, int cy, int cz, int ax, int ay, int az,
 {
     if (radius < 1) {
         int p[3] = {cx, cy, cz};
-        emit(w, color, p, 1);
+        emit(w, color, p, 1, NULL, 0, NULL);
         return;
     }
     float fx = (float)ax, fy = (float)ay, fz = (float)az;
@@ -729,7 +797,7 @@ static void disc(Walk *w, int cx, int cy, int cz, int ax, int ay, int az,
         pts[i * 3 + 1] = (int)lroundf((float)cy + (float)radius * (c * uy + s * vy));
         pts[i * 3 + 2] = (int)lroundf((float)cz + (float)radius * (c * uz + s * vz));
     }
-    emit(w, color, pts, 32);
+    emit(w, color, pts, 32, NULL, 0, NULL);
 }
 
 static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
@@ -928,14 +996,28 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
                 pts[i * 3 + 2] = i16(z + xf.tz);
             }
             int face = w->color;
+            int shade_at[24];
+            int shift = 0;
             if (opcode == 40 || opcode == 78) {
                 int header = word_at(w->data, w->size, ip);
                 if (header < 0)
                     return xf;
                 face = header >> 8;
-                ip += 2 + 2 * (header & 15);
+                int extra = header & 15;
+                ip += 2;
+                if ((size_t)ip + (size_t)extra * 2 > w->size)
+                    return xf;
+                for (int s = 0; s < extra && s < 24; s++) {
+                    shade_at[s] = word_at(w->data, w->size, ip);
+                    ip += 2;
+                }
+                /* On every shipped polygon the low nibble equals the
+                 * vertex count, and each word indexes opcode 38. */
+                if (extra == count)
+                    shift = opcode == 78 ? 2 : 1;
             }
-            emit(w, face & 255, pts, count);
+            emit(w, face & 255, pts, count, shift ? shade_at : NULL, shift,
+                 &xf.rotation);
             continue;
         }
         if (opcode == 28 || opcode == 81) {
@@ -954,13 +1036,13 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
                 disc(w, x, y, z, 0, 0, 1, rr, w->color);
             } else if (rr < 1) {
                 int p[3] = {x, y, z};
-                emit(w, w->color, p, 1);
+                emit(w, w->color, p, 1, NULL, 0, NULL);
             } else {
                 int q[12] = {
                     x - rr, y - rr, z, x + rr, y - rr, z,
                     x + rr, y + rr, z, x - rr, y + rr, z,
                 };
-                emit(w, w->color, q, 4);
+                emit(w, w->color, q, 4, NULL, 0, NULL);
             }
             continue;
         }
@@ -997,7 +1079,30 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             ip += 4;
             continue;
         }
-        if (opcode == 48 || opcode == 49 || opcode == 50 || opcode == 38 ||
+        if (opcode == 38) {
+            int dest = word_at(w->data, w->size, ip);
+            int count = word_at(w->data, w->size, ip + 2);
+            ip += 4;
+            if (dest < 0 || count < 0 || count > 800)
+                return xf;
+            for (int s = 0; s < count; s++) {
+                int x = word_at(w->data, w->size, ip);
+                int y = word_at(w->data, w->size, ip + 2);
+                int z = word_at(w->data, w->size, ip + 4);
+                ip += 6;
+                if (x < 0 || y < 0 || z < 0)
+                    return xf;
+                int at = dest + 2 * s;
+                if (at < 0 || at >= NORMAL_SLOTS || !w->normal_set)
+                    continue;
+                w->normal_x[at] = (int16_t)i16(x);
+                w->normal_y[at] = (int16_t)i16(y);
+                w->normal_z[at] = (int16_t)i16(z);
+                w->normal_set[at] = 1;
+            }
+            continue;
+        }
+        if (opcode == 48 || opcode == 49 || opcode == 50 ||
             opcode == 34 || opcode == 39) {
             int count = word_at(w->data, w->size, ip + 2);
             if (count < 0 || count > 800)
@@ -1161,7 +1266,7 @@ static Xform walk(Walk *w, int ip, int bx, int dx, int bp, Xform xf)
             int x, y, z;
             slot_get(w, slot, &x, &y, &z);
             int p[3] = {i16(x + xf.tx), i16(y + xf.ty), i16(z + xf.tz)};
-            emit(w, w->ink, p, 1);
+            emit(w, w->ink, p, 1, NULL, 0, NULL);
             continue;
         }
         return xf;
@@ -1183,10 +1288,21 @@ static int decode(const uint8_t *data, size_t size, const MeshRuntime *runtime,
     w.seen = calloc(SEEN_MAX, sizeof(Seen));
     w.cap = 120000;
     w.out = malloc((size_t)w.cap * 6 * sizeof(float));
-    if (!w.slots || !w.seen || !w.out) {
+    w.light = calloc((size_t)w.cap, sizeof(MeshLight));
+    w.normal_x = calloc(NORMAL_SLOTS, sizeof(int16_t));
+    w.normal_y = calloc(NORMAL_SLOTS, sizeof(int16_t));
+    w.normal_z = calloc(NORMAL_SLOTS, sizeof(int16_t));
+    w.normal_set = calloc(NORMAL_SLOTS, 1);
+    if (!w.slots || !w.seen || !w.out || !w.light || !w.normal_x || !w.normal_y ||
+        !w.normal_z || !w.normal_set) {
         free(w.slots);
         free(w.seen);
         free(w.out);
+        free(w.light);
+        free(w.normal_x);
+        free(w.normal_y);
+        free(w.normal_z);
+        free(w.normal_set);
         return 0;
     }
     painter_prepare(&w);
@@ -1194,10 +1310,15 @@ static int decode(const uint8_t *data, size_t size, const MeshRuntime *runtime,
     walk(&w, 0x0a, 0, 0, 0, xf);
     free(w.slots);
     free(w.seen);
+    free(w.normal_x);
+    free(w.normal_y);
+    free(w.normal_z);
+    free(w.normal_set);
     *dependencies = w.runtime_dependencies;
     *mesh = w.effects;
     if (!w.verts) {
         free(w.out);
+        free(w.light);
         painter_free(&w);
         return 1;
     }
@@ -1206,6 +1327,21 @@ static int decode(const uint8_t *data, size_t size, const MeshRuntime *runtime,
     mesh->xyzrgb = trimmed ? trimmed : w.out;
     mesh->verts = w.verts;
     memcpy(mesh->rank_verts, w.rank_verts, sizeof mesh->rank_verts);
+    int lit = 0;
+    if (w.light) {
+        for (int i = 0; i < w.verts; i++) {
+            if (w.light[i].shift) {
+                lit = 1;
+                break;
+            }
+        }
+    }
+    if (lit) {
+        MeshLight *trimmed_light = realloc(w.light, (size_t)w.verts * sizeof(MeshLight));
+        mesh->light = trimmed_light ? trimmed_light : w.light;
+    } else {
+        free(w.light);
+    }
     painter_free(&w);
     return 1;
 }
@@ -1427,6 +1563,7 @@ const Mesh *mesh_shape_at(unsigned shape, MeshRuntime runtime)
         free(slot->animated.xyzrgb);
         free(slot->animated.line_xyzrgb);
         free(slot->animated.billboards);
+        free(slot->animated.light);
         slot->animated = mesh;
         slot->animated_dependencies = dependencies;
         slot->runtime = runtime;

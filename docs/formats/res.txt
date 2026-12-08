@@ -59,9 +59,11 @@ translation. Opcode 16 reads one slot and adds its vector to the
 translation. Opcodes 26 and
 27 draw a flat polygon: a count, then that many slot words. Opcodes
 40 and 78 are the shaded form of that list, followed by one word whose
-high byte is the base color and whose low nibble is how many further
-words to skip. Opcode 45 returns, 46 is a relative jump, and 47 is a
-relative call. Opcodes 42 and 43 read one slot word and then a
+high byte is the base color and whose low nibble counts further words,
+one per vertex. Each of those words is a byte offset into the normal
+table opcode 38 fills: a byte offset, a count, and that many int16
+normals. The light math is in docs/REVERSE_ENGINEERING.md.
+Opcode 45 returns, 46 is a relative jump, and 47 is a relative call. Opcodes 42 and 43 read one slot word and then a
 relative displacement. Opcode 88 reads two words and then the
 displacement. Relative displacements are signed byte offsets from
 the address of the displacement word. Each test chooses a path.

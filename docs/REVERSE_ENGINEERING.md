@@ -517,6 +517,69 @@ At 4×, the renderer computes each band line in floating point,
 classifies every pixel by its signed distance along the normal, and
 fills the pixels between consecutive lines.
 
+#### Time of day and lighting
+
+The clock is not stored in a `.FLM` or `.TKE`. Those files are poses,
+camera cuts, zoom channels, and the brightness and saturation fades
+on channels 14 and 15. The time of day belongs to the scene: byte
+`0x2E` of the `.SET` header, and event action 4, whose low 16 bits
+are a fraction of a day counted from noon. `SETS/TOD.SET` is the
+built-in demonstration. Its 27 events step that fraction by about
+ten minutes. Most contest sets store 45 in the header byte.
+`TAKEOFF` stores 130, `OBSTACLE` stores 164, and `TOD` and
+`CITYRDAR` store 216.
+
+The running scene keeps the sun angle as a word at record offset
+`0x98`. `64b0` loads that word into `DX` and the words at `+0x9a`
+and `+0x9c` into `CX` and `AX`, then calls `6599`. `6599` returns
+immediately when those three high bytes match the previous call.
+Otherwise it rebuilds the 15-color sky ramp at `9656` and blends a
+scene palette from one of the two source tables at `32ca` and
+`32d0`, chosen by the high byte of the sun angle. The band indexes
+drawn by `0a05` stay `0xe0` through `0xee`. What changes is the DAC
+color of those indexes, plus the sun disc in `0xef`.
+
+`6511` then calls `6f33` with the same sun angle. `6f33` subtracts
+`0x4000` and calls `1f59:05d2` with that angle in `BP` and the fixed
+angle `0x071c` in `BX`. `05d2` looks both angles up in the sine
+table at `19aa` and the cosine table at `21aa` and returns a 1.15
+direction. The caller stores it at `b93a` and stores the negated
+vector at renderer `8078`, which is the direction `0e4e` draws the
+sun disc along. Every model draw passes `b93a` through to the
+interpreter unchanged. `0ec0` copies `AX`, `BX`, and `DX` to the
+light at `8072`. It does not rotate that vector into the object.
+
+Shipped resources already contain opcode 38, which is the baked
+form of opcode 34. The operands are a byte offset, a count, and
+that many int16 x, y, z normals in 1.15. The handler dots each
+normal with the light, keeps the high word, clamps it to
+`-0x3fff..0x3fff`, negates it, and stores the word at
+`7468 + offset`. A negative dot, the side facing the sun, becomes
+a positive shade.
+
+Gouraud is on in this build. The option byte at `DS:2fed` is
+`0xff`, which leaves renderer `806b` set and the bias byte at
+`812e` clear. Opcodes 40 and 78 read one extra word per vertex
+after the base-color word. The low nibble of that word is the
+count, and on every shipped polygon it equals the vertex count.
+Each extra word is a byte offset into the `7468` table. Opcode 40
+shifts the shade arithmetic-right by 1. Opcode 78 shifts it by 2.
+A negative result is replaced with 0, then the high byte is added
+to the base color. In the 240-color scene table a higher index is
+the brighter step of the same ramp, so the base color is the
+unlit end.
+
+`stunt-film` does not read the set clock, does not rebuild the sky
+ramp, and does not draw the sun disc. It does light opcode 40 and
+78 faces. The sun stands in for the angle-0 overhead case: in the
+viewer's Y-up space the direction is `(0, -32767, 0)`, the file
+vector `(0, 32767, 0)` with Y flipped. A model's own matrix is
+applied first, the same matrix that places its vertices. The
+film pose then rotates the normal, so pitch and roll move the
+bright side. The game dots the stored normals with one world
+vector and does not rotate that vector per object. Island terrain and
+the scenery hung on the world tree are still unlit.
+
 #### Results
 
 Over 3,030 intro flips, a prototype of the renderer drew about 149,000 flat

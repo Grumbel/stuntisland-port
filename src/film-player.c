@@ -2037,8 +2037,47 @@ static void painter_offset(int model, int rank)
     glPolygonOffset(-(float)(1 + rank), -(float)steps);
 }
 
+/* Opcode 38 keeps the high word of normal · light, clamps it, and
+ * negates it. A negative dot is the side facing the sun and becomes
+ * a positive shade. Opcode 40 then shifts by 1 and opcode 78 by 2.
+ * The high byte of a positive result is added to the base index.
+ * The sun stands in for the overhead case of 6f33: file (0, 32767, 0)
+ * with Y flipped up, so the direction points down and the tops light. */
+static int shade_index(int nx, int ny, int nz, int shift, int base)
+{
+    const int lx = 0, ly = -32767, lz = 0;
+    int64_t dot = (int64_t)nx * lx + (int64_t)ny * ly + (int64_t)nz * lz;
+    int hi = (int)(dot >> 16);
+    if (hi > 0x3fff)
+        hi = 0x3fff;
+    if (hi < -0x3fff)
+        hi = -0x3fff;
+    int shade = -hi;
+    if (shift > 0)
+        shade >>= shift;
+    if (shade < 0)
+        shade = 0;
+    int index = base + (shade >> 8);
+    if (index > 239)
+        index = 239;
+    if (index < 0)
+        index = 0;
+    return index;
+}
+
+static int clamp_i16(float value)
+{
+    int n = (int)lroundf(value);
+    if (n > 32767)
+        return 32767;
+    if (n < -32768)
+        return -32768;
+    return n;
+}
+
 static void append_object_vertices(float **buffer, int *count, int *capacity,
                                    const float *source, int vertices,
+                                   const MeshLight *light,
                                    float yaw, float pitch, float roll,
                                    float ox, float oy, float oz)
 {
@@ -2062,6 +2101,18 @@ static void append_object_vertices(float **buffer, int *count, int *capacity,
         v[1] += oy;
         v[2] += oz;
         memcpy(v + 3, s + 3, 3 * sizeof(float));
+        if (!light || !light[p].shift)
+            continue;
+        float nx, ny, nz;
+        rotate_point(yaw, pitch, roll, light[p].nx, light[p].ny, light[p].nz,
+                     &nx, &ny, &nz);
+        float rgb[3];
+        if (mesh_color(shade_index(clamp_i16(nx), clamp_i16(ny), clamp_i16(nz),
+                                   light[p].shift, light[p].base), rgb)) {
+            v[3] = rgb[0];
+            v[4] = rgb[1];
+            v[5] = rgb[2];
+        }
     }
     *count += vertices;
 }
@@ -2375,11 +2426,12 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                     if (n)
                         append_object_vertices(&obj_verts[rank], &obj_count[rank],
                                                &obj_cap[rank], mesh->xyzrgb + begin * 6, n,
+                                               mesh->light ? mesh->light + begin : NULL,
                                                yaw, pitch, roll, ox, oy, oz);
                     begin += n;
                 }
                 append_object_vertices(&lines, &nlines, &line_cap, mesh->line_xyzrgb,
-                                       mesh->line_verts, yaw, pitch, roll, ox, oy, oz);
+                                       mesh->line_verts, NULL, yaw, pitch, roll, ox, oy, oz);
                 if (billboard_count + mesh->billboard_count > billboard_cap) {
                     int next = billboard_cap * 2 + mesh->billboard_count;
                     MeshBillboard *grown = realloc(billboards, (size_t)next * sizeof *grown);
