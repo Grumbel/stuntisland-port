@@ -215,12 +215,13 @@ to that ink.
 Film audio playback is still unsupported.
 Playback advances the film clock at 50 ticks per second. Left and
 Right seek two seconds, and the d-pad seeks the same way, including
-while the free camera is on. Comma and period step one tick, the
-unit the HUD calls a frame, and pause so the picture stays there. F, or the gamepad Back button, toggles
-a free camera that starts on the current view. The mouse and the
-right stick look around. WASD and the left stick move along that
-view and strafe. Shift, or the left shoulder, moves faster. While
-that camera is on, a click on the timeline does not seek, and the
+while the free camera is on. Comma and period, and LB and RB, step
+one tick, the unit the HUD calls a frame, and pause so the picture
+stays there. Space, or A, pauses and resumes. F, or the gamepad
+Back button, toggles a free camera that starts on the current view.
+The mouse and the right stick look around. WASD and the left stick
+move along that view and strafe. Shift moves faster. While that
+camera is on, a click on the timeline does not seek, and the
 picture keeps the zoom from the moment it was turned on.
 --frame N is a tick index, not a VGA frame.
 

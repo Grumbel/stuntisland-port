@@ -1620,10 +1620,10 @@ static void draw_sky(const float *view, float fovy, float aspect)
     draw_span(nx, ny, -1e8f, line_t[nlines - 1], ground);
 }
 
-/* Cruise is 200 ft/s. Shift and the left shoulder multiply it.
- * Mouse and the right stick look. WASD and the left stick move
- * along the view and strafe. Arrows and the d-pad seek the film.
- * Yaw 0 pitch 0 looks along +Z. */
+/* Cruise is 200 ft/s. Shift multiplies it. The mouse and the right
+ * stick look. WASD and the left stick move along the view and
+ * strafe. Arrows and the d-pad seek the film. The shoulders step
+ * one frame. Yaw 0 pitch 0 looks along +Z. */
 #define FREE_SPEED 200.f
 #define FREE_FAST 8.f
 #define FREE_MOUSE 0.0022f
@@ -1730,8 +1730,6 @@ static void free_move(FreeCam *cam, SDL_Gamepad *pad, float dt)
         strafe += stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX));
         look_x = stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX));
         look_y = stick_unit(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY));
-        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER))
-            fast = 1;
     }
     float mag = sqrtf(forward * forward + strafe * strafe);
     if (mag > 1.f) {
@@ -1788,6 +1786,34 @@ static void seek_pad(SDL_Gamepad *pad, double *film_time, double dt,
     *until -= dt;
     if (*until <= 0) {
         *film_time += (double)dir * TICK_HZ * 2.0;
+        *until = 0.12;
+    }
+}
+
+/* LB and RB step one frame, then repeat while held. */
+static void step_pad(SDL_Gamepad *pad, double *film_time, double dt,
+                     int *held, double *until, int *paused)
+{
+    int dir = 0;
+    if (pad) {
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER))
+            dir++;
+        if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER))
+            dir--;
+    }
+    if (dir == 0) {
+        *held = 0;
+        return;
+    }
+    if (dir != *held) {
+        *held = dir;
+        *until = 0.40;
+        step_frame(film_time, dir, paused);
+        return;
+    }
+    *until -= dt;
+    if (*until <= 0) {
+        step_frame(film_time, dir, paused);
         *until = 0.12;
     }
 }
@@ -1981,6 +2007,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     int paused = 0;
     int pad_seek = 0;
     double pad_seek_until = 0;
+    int pad_step = 0;
+    double pad_step_until = 0;
     int film_cam = 1;
     int capture_i = 0;
     FreeCam cam = {0};
@@ -2045,9 +2073,11 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             } else if (event.type == SDL_EVENT_GAMEPAD_ADDED && !pad) {
                 open_gamepad(&pad);
             } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && pad &&
-                       event.gbutton.which == SDL_GetGamepadID(pad) &&
-                       event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
-                free_set(window, &cam, !cam.on);
+                       event.gbutton.which == SDL_GetGamepadID(pad)) {
+                if (event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK)
+                    free_set(window, &cam, !cam.on);
+                if (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH)
+                    paused = !paused;
             }
             if (!cam.on && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
                 event.button.button == SDL_BUTTON_LEFT && film->frames > 0) {
@@ -2073,7 +2103,9 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             Uint64 now = SDL_GetTicks();
             dt = (double)(now - last) / 1000.0;
             last = now;
-            seek_pad(pad, &film_time, dt > 0.1 ? 0.1 : dt, &pad_seek, &pad_seek_until);
+            double pad_dt = dt > 0.1 ? 0.1 : dt;
+            seek_pad(pad, &film_time, pad_dt, &pad_seek, &pad_seek_until);
+            step_pad(pad, &film_time, pad_dt, &pad_step, &pad_step_until, &paused);
             if (!paused)
                 film_time += dt * TICK_HZ;
             if (film_time < 0)
@@ -2429,14 +2461,15 @@ static void print_help(void)
          "  --game GAME      Same as the GAME argument.\n"
          "  --               Treat all remaining arguments as paths.\n"
          "\n"
-         "Space pauses. Left and Right seek two seconds. Comma and period\n"
-         "step one frame and pause. C toggles the film camera.\n"
-         "Tab follows the next object. Click the timeline to seek.\n"
+         "Space, or A, pauses. Left and Right seek two seconds. Comma and\n"
+         "period, or LB and RB, step one frame and pause. C toggles the\n"
+         "film camera. Tab follows the next object. Click the timeline\n"
+         "to seek.\n"
          "F, or the gamepad Back button, toggles a free camera. The mouse\n"
          "and the right stick look around. WASD and the left stick move.\n"
-         "Shift, or the left shoulder, moves faster. The d-pad seeks the\n"
-         "same two seconds as Left and Right, including while that camera\n"
-         "is on. A click on the timeline does not seek while it is on.");
+         "Shift moves faster. The d-pad seeks the same two seconds as\n"
+         "Left and Right, including while that camera is on. A click on\n"
+         "the timeline does not seek while it is on.");
 }
 
 static void use_software_mesa(void)
