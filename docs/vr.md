@@ -1,0 +1,90 @@
+# 3D and VR in stunt-film
+
+`stunt-film` can draw a film for two eyes: on the desktop with
+`--stereo`, or on a headset with `--vr`. The game's own renderer is
+not involved. The film player draws the island and the models
+itself, so the second eye needs no help from `STUNT.EXE`.
+
+## Desktop stereo
+
+```sh
+nix run .#film-player -- --stereo anaglyph ../StuntIsl/VAULT/PLANES.FLM ../StuntIsl
+```
+
+| Mode | Picture |
+| --- | --- |
+| `anaglyph` | Red for the left eye, cyan for the right, for red and cyan glasses. |
+| `sbs` | Left eye on the left half, for 3D displays and parallel viewing. |
+| `cross` | Left eye on the right half, for cross-eyed viewing. |
+
+The two eyes sit `--eye-distance` feet apart (5 by default) on the
+camera's x axis. Their frustums are sheared, not turned, so that they
+meet at `--convergence` feet (150 by default). Something at that
+distance shows in the plane of the screen, and anything nearer stands
+out of it. A human eye distance is about 0.2 feet. The island is miles
+across and the chase camera sits 140 feet behind the plane, so a wider
+base is needed to see depth there.
+
+The 3 key cycles the modes, PageUp and PageDown change the eye
+distance, and Home and End change the convergence. Titles are drawn
+once per half in the side-by-side modes, and once in the plane of the
+screen for anaglyph.
+
+## VR
+
+```sh
+nix run .#film-player -- --vr ../StuntIsl/VAULT/PLANES.FLM ../StuntIsl
+```
+
+`--vr` needs a running OpenXR runtime: SteamVR, Monado, or WiVRn. It
+creates a desktop OpenGL context on X11 (the OpenXR OpenGL binding
+takes GLX, or EGL through `XR_MNDX_egl_enable`), so SDL is told to use
+the x11 driver unless `SDL_VIDEO_DRIVER` says otherwise. Each eye is
+drawn into a framebuffer of its own at the runtime's recommended size
+and copied into the runtime's swapchain. The window shows the middle of
+the left eye.
+
+The film's camera becomes the seat. The head looks around from there,
+and the headset's field of view replaces the shot's zoom.
+
+| Key | Action |
+| --- | --- |
+| R, gamepad Y | Center the view where the head looks now. |
+| H | Let the film's camera pitch and roll the view. It is level by default, which is easier on the stomach. |
+| PageUp, PageDown | Grow and shrink the world. At 1 the island is life size; smaller makes it a model on a table with more depth. |
+
+Title cards show on a panel 2.5 metres ahead, and the HUD and the
+debug menu join them while the film is paused or the menu is open.
+The window still takes the mouse and the keyboard.
+
+### NixOS and SteamVR
+
+SteamVR's `vrclient` is built for other distributions. It loads
+`libuuid`, `libEGL`, `libGL`, and the Vulkan loader by name, and fails
+inside `xrCreateInstance` without them. The Nix package adds them to the
+binary's RUNPATH, and `vr_preload` opens them before the runtime does.
+For a build outside Nix, set `LD_LIBRARY_PATH` to those libraries'
+directories. SteamVR writes the reason for a failure to Steam's
+`logs/xrclient_*.txt`.
+
+### Testing without a headset
+
+`STUNT_VR_SIM=1` replaces the runtime with a simulated headset: two
+square 800×800 eyes, 100 degrees across, 64 mm apart, looking straight
+ahead. The window shows both eyes side by side, and `--frame` works:
+
+```sh
+STUNT_VR_SIM=1 nix run .#film-player -- --vr --frame 900 /tmp/vr.bmp \
+  ../StuntIsl/VAULT/PLANES.FLM ../StuntIsl
+```
+
+Monado's null compositor runs the real OpenXR path with no headset
+and no display. Its IPC socket lives in `XDG_RUNTIME_DIR`, which must
+be a short path, and it wants a stdin it can poll:
+
+```sh
+monado=$(nix build --no-link --print-out-paths nixpkgs#monado)
+sleep 60 | XRT_COMPOSITOR_NULL=1 $monado/bin/monado-service &
+XR_RUNTIME_JSON=$monado/share/openxr/1/openxr_monado.json \
+  nix run .#film-player -- --vr ../StuntIsl/VAULT/PLANES.FLM ../StuntIsl
+```

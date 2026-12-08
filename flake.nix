@@ -100,9 +100,17 @@ HELP
           };
           frame-viewer = mkNative "stunt-frame-viewer" "frame-viewer.c video.c"
             [ pkgs.sdl3 ] "sdl3";
-          film-player = (mkNative "stunt-film" "film-player.c film-audio.c mesh.c island.c mz.c signature.c"
-            [ pkgs.sdl3 pkgs.libglvnd pkgs.unicorn pkgs.fluidsynth ] "sdl3 glesv2 unicorn fluidsynth").overrideAttrs (old: {
+          film-player = (mkNative "stunt-film" "film-player.c film-audio.c mesh.c island.c mz.c signature.c vr.c"
+            [ pkgs.sdl3 pkgs.libglvnd pkgs.unicorn pkgs.fluidsynth pkgs.openxr-loader ]
+            "sdl3 glesv2 unicorn fluidsynth openxr").overrideAttrs (old: {
               nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.makeWrapper ];
+              # --vr with SteamVR: its runtime loads these by name and does
+              # not know the store. src/vr.c loads them first from this
+              # RUNPATH. wrapProgram renamed the binary.
+              postFixup = (old.postFixup or "") + ''
+                patchelf --add-rpath ${pkgs.lib.makeLibraryPath [ pkgs.libuuid pkgs.libglvnd pkgs.vulkan-loader ]} \
+                  "$out/bin/.stunt-film-wrapped"
+              '';
               postInstall = ''
                 wrapProgram "$out/bin/stunt-film" \
                   --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.innoextract pkgs.coreutils pkgs.xvfb-run ]} \

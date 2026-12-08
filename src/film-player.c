@@ -13,6 +13,7 @@
 #include "film-audio.h"
 #include "island.h"
 #include "mesh.h"
+#include "vr.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -872,8 +873,11 @@ static int dump_film(const Film *film, unsigned flags)
 
 /* Island vertices stay in absolute feet. mediump would lose the
  * fraction at that magnitude, so the position math is highp. Objects
- * and the sky pass a zero eye and are already in camera space. */
+ * and the sky pass a zero eye and are already in camera space. The
+ * version line lets a desktop OpenGL context, which VR needs, take
+ * the same GLSL ES source. */
 static const char *vertex_src =
+    "#version 100\n"
     "precision highp float;\n"
     "attribute vec3 a_pos;\n"
     "attribute vec3 a_color;\n"
@@ -891,6 +895,7 @@ static const char *vertex_src =
  * channels 14 and 15, divided by 64. Both 0x40 reproduce the color.
  * Brightness 0 is black. The title is index 255 and skips this. */
 static const char *fragment_src =
+    "#version 100\n"
     "precision mediump float;\n"
     "varying mediump vec3 v_color;\n"
     "uniform mediump float u_sat;\n"
@@ -937,6 +942,31 @@ static void perspective(float *m, float fovy, float aspect, float near, float fa
     float f = 1.f / tanf(fovy * 0.5f);
     m[0] = f / aspect;
     m[5] = f;
+    m[10] = (far + near) / (near - far);
+    m[11] = -1.f;
+    m[14] = (2.f * far * near) / (near - far);
+}
+
+/* An off-axis frustum from the tangents of its half angles. Left and
+ * down are negative. */
+typedef struct {
+    float left, right, down, up;
+} Fov;
+
+static Fov symmetric_fov(float fovy, float aspect)
+{
+    float t = tanf(fovy * 0.5f);
+    Fov fov = {-t * aspect, t * aspect, -t, t};
+    return fov;
+}
+
+static void frustum(float *m, Fov fov, float near, float far)
+{
+    memset(m, 0, 16 * sizeof *m);
+    m[0] = 2.f / (fov.right - fov.left);
+    m[5] = 2.f / (fov.up - fov.down);
+    m[8] = (fov.right + fov.left) / (fov.right - fov.left);
+    m[9] = (fov.up + fov.down) / (fov.up - fov.down);
     m[10] = (far + near) / (near - far);
     m[11] = -1.f;
     m[14] = (2.f * far * near) / (near - far);
@@ -1969,7 +1999,7 @@ static int sky_front(int x, int yd, int z, int fx15, int fy15, int fz15)
 }
 
 static int project_t(float rx, float ry, float rz, float ux, float uy, float uz,
-                     float fx, float fy, float fz, float focal, float aspect,
+                     float fx, float fy, float fz, Fov fov,
                      float nx, float ny, int x, int yd, int z, float *t)
 {
     float dx = (float)x;
@@ -1980,7 +2010,9 @@ static int project_t(float rx, float ry, float rz, float ux, float uy, float uz,
         return 0;
     float cam_x = rx * dx + ry * dy + rz * dz;
     float cam_y = ux * dx + uy * dy + uz * dz;
-    *t = nx * ((focal / aspect) * cam_x / cam_z) + ny * (focal * cam_y / cam_z);
+    float sx = (2.f * cam_x / cam_z - (fov.right + fov.left)) / (fov.right - fov.left);
+    float sy = (2.f * cam_y / cam_z - (fov.up + fov.down)) / (fov.up - fov.down);
+    *t = nx * sx + ny * sy;
     return 1;
 }
 
@@ -1989,20 +2021,19 @@ static int project_t(float rx, float ry, float rz, float ux, float uy, float uz,
  * eye before the count reaches 0. A view with no horizon is flat
  * 0xD0 looking down and flat 0xE0 looking up. The sun follows the
  * time of day and is not drawn. */
-static void draw_sky(const float *view, float fovy, float aspect)
+static void draw_sky(const float *view, Fov fov)
 {
-    if (aspect < 1e-4f)
-        aspect = 1.f;
     float rx = view[0], ry = view[4], rz = view[8];
     float ux = view[1], uy = view[5], uz = view[9];
     float fx = -view[2], fy = -view[6], fz = -view[10];
-    float focal = 1.f / tanf(fovy * 0.5f);
-    /* A level ray through NDC (sx, sy) has camera direction
-     * (sx * aspect / focal, sy / focal, 1), so world Y is zero on
-     * aspect*ry*sx + uy*sy = -focal*fy. The projected up vector is
-     * short by aspect squared and tilts the bands off the island. */
-    float nx = aspect * ry;
-    float ny = uy;
+    /* A ray through NDC (sx, sy) has camera direction (cx + hx*sx,
+     * cy + hy*sy, 1), where hx and hy are half the frustum's width and
+     * height at unit distance and cx, cy its center. World Y is level
+     * on the line hx*ry*sx + hy*uy*sy = const. The projected up vector
+     * is short by the aspect squared and tilts the bands off the
+     * island. */
+    float nx = (fov.right - fov.left) * 0.5f * ry;
+    float ny = (fov.up - fov.down) * 0.5f * uy;
     float nlen = sqrtf(nx * nx + ny * ny);
     if (nlen < 1e-3f) {
         draw_span(0.f, 1.f, -1e8f, 1e8f, fy > 0.f ? SKY_ZENITH_COLOR : OCEAN_COLOR);
@@ -2033,7 +2064,7 @@ static void draw_sky(const float *view, float fovy, float aspect)
         z += step_z;
         float t = 0.f;
         int front = sky_front(x, yd, z, fx15, fy15, fz15) &&
-                    project_t(rx, ry, rz, ux, uy, uz, fx, fy, fz, focal, aspect,
+                    project_t(rx, ry, rz, ux, uy, uz, fx, fy, fz, fov,
                               nx, ny, x, yd, z, &t);
         if (!front) {
             if (!succeeded) {
@@ -2936,17 +2967,23 @@ typedef struct {
 } Gl;
 
 /* 3 means the GL context could not be created, so the caller may
- * retry under Xvfb. A capture uses a fixed 640x480 window. */
-static int gl_open(Gl *gl, const char *title, int capturing)
+ * retry under Xvfb. A capture uses a fixed 640x480 window. OpenXR
+ * runtimes take desktop OpenGL, not GLES. A compatibility context
+ * runs the same GLES2 calls and client-side vertex arrays. */
+static int gl_open(Gl *gl, const char *title, int capturing, int desktop)
 {
     memset(gl, 0, sizeof *gl);
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "%s\n", SDL_GetError());
         return 3;
     }
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    if (desktop) {
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
+    } else {
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    }
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     int window_w = capturing ? 640 : 960;
     int window_h = capturing ? 480 : 540;
@@ -3008,13 +3045,14 @@ static void gl_close(Gl *gl)
 
 /* Terrain first, then scenery, so a model wins a tie with the ground.
  * 7986 draws a patch only on the front of its plane, and that depends
- * on the camera. The eye is absolute feet; this leaves u_eye there. */
+ * on the camera. The eye is absolute feet; this leaves u_eye there.
+ * The caller picks the scenery around the eye with island_select
+ * first, once for all the eyes of a frame. */
 static void draw_island(const Gl *gl, const float *view, float eye_x, float eye_y,
                         float eye_z, int wire, GLuint textures[256],
                         const float *shadow, int shadow_count)
 {
     const int model_steps = island_terrain_ranks();
-    island_select(eye_x, eye_y, eye_z);
     glUniform3f(gl->eye, eye_x, eye_y, eye_z);
     for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
         int ground_n = 0;
@@ -3080,22 +3118,344 @@ static void menu_close(SDL_Window *window, FreeCam *cam)
     cam->mouse_dy = 0;
 }
 
+/* Stereo 3D. The desktop modes draw two eyes side by side on the
+ * camera's x axis, with the frustums sheared so that they meet at the
+ * convergence distance, which is where the picture lies in the plane
+ * of the screen. */
+enum {
+    STEREO_OFF,
+    STEREO_ANAGLYPH,
+    STEREO_SIDE_BY_SIDE,
+    STEREO_CROSS,
+    STEREO_MODES,
+};
+
+static const char *const stereo_name[STEREO_MODES] = {"off", "anaglyph", "sbs", "cross"};
+
+typedef struct {
+    int stereo;
+    float eye_distance; /* feet */
+    float convergence;  /* feet */
+    int vr;             /* 1 for a headset, 2 for the simulated one */
+} View3d;
+
+#define EYE_DISTANCE_DEFAULT 5.f
+#define CONVERGENCE_DEFAULT 150.f
+#define FEET_PER_METRE 3.28084f
+
+/* One eye relative to the camera of the shot. rot is eye to camera,
+ * row-major, so column i is the eye's axis i. pos is in feet. */
+typedef struct {
+    float rot[9];
+    float pos[3];
+    Fov fov;
+} StereoEye;
+
+/* The eye's view: the inverse of the eye's pose in the camera, after
+ * the camera's own view. */
+static void eye_view(float *out, const StereoEye *e, const float *camera)
+{
+    float m[16];
+    memset(m, 0, sizeof m);
+    for (int j = 0; j < 3; j++)
+        for (int i = 0; i < 3; i++)
+            m[j * 4 + i] = e->rot[i * 3 + j];
+    for (int i = 0; i < 3; i++) {
+        float t = 0.f;
+        for (int j = 0; j < 3; j++)
+            t += e->rot[j * 3 + i] * e->pos[j];
+        m[12 + i] = -t;
+    }
+    m[15] = 1.f;
+    multiply(out, m, camera);
+}
+
+/* The camera turned about the vertical only, at the same place. A
+ * headset turns the view with the head, and a roll or pitch of the
+ * film's camera on top of that tilts the horizon in front of the eyes. */
+static void level_view(float *view)
+{
+    float c[3], f[3], u[3];
+    for (int k = 0; k < 3; k++) {
+        c[k] = -(view[k * 4] * view[12] + view[k * 4 + 1] * view[13] +
+                 view[k * 4 + 2] * view[14]);
+        f[k] = -view[k * 4 + 2];
+        u[k] = view[k * 4 + 1];
+    }
+    float dx = f[0], dz = f[2];
+    if (dx * dx + dz * dz < 1e-6f) {
+        /* Straight up or down: the camera's up points along the way it
+         * flies when it looks down, and against it when it looks up. */
+        float sign = f[1] < 0.f ? 1.f : -1.f;
+        dx = u[0] * sign;
+        dz = u[2] * sign;
+    }
+    if (dx * dx + dz * dz < 1e-12f)
+        dz = -1.f;
+    /* The film's cameras see the game's left-handed world through a
+     * mirrored basis, and look() makes a proper one. Keep the side the
+     * view had. */
+    float r[3] = {view[0], view[4], view[8]};
+    float det = r[0] * (u[1] * f[2] - u[2] * f[1]) - r[1] * (u[0] * f[2] - u[2] * f[0]) +
+                r[2] * (u[0] * f[1] - u[1] * f[0]);
+    look(view, c[0], c[1], c[2], c[0] + dx, c[1], c[2] + dz);
+    /* det is right . (up x forward). A proper view has it -1. */
+    if (det > 0.f) {
+        view[0] = -view[0];
+        view[4] = -view[4];
+        view[8] = -view[8];
+        view[12] = -view[12];
+    }
+}
+
+typedef struct {
+    float sat, bri;
+    int wire;
+    int island;
+    float eye_w[3];
+    float *const *obj_verts;
+    const int *obj_count;
+    const float *line_tris;
+    int nline_tris;
+    const float *shadow;
+    int shadow_count;
+    const MeshBillboard *billboards;
+    int billboard_count;
+    const MeshCircle *circles;
+    int circle_count;
+    GLuint *textures;
+} Scene;
+
+/* The ocean, the sky, the island, and the objects, seen through view
+ * on the rectangle (x, y, w, h) of the bound framebuffer. */
+static void draw_scene(const Gl *gl, const Scene *sc, const float *view, Fov fov,
+                       int x, int y, int w, int h)
+{
+    glViewport(x, y, w, h);
+    glScissor(x, y, w, h);
+    glEnable(GL_SCISSOR_TEST);
+    float bg[3];
+    index_rgb(OCEAN_COLOR, bg);
+    grade_rgb(bg, sc->sat, sc->bri);
+    glClearColor(bg[0], bg[1], bg[2], 1.f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUseProgram(gl->program);
+    glUniform1f(gl->sat, sc->sat);
+    glUniform1f(gl->bri, sc->bri);
+    glUniform1f(gl->bias, 0.f);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDepthMask(GL_FALSE);
+    float ident[16];
+    memset(ident, 0, sizeof ident);
+    ident[0] = ident[5] = ident[10] = ident[15] = 1.f;
+    glUniformMatrix4fv(gl->mvp, 1, GL_FALSE, ident);
+    glUniform3f(gl->eye, 0.f, 0.f, 0.f);
+    draw_sky(view, fov);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_DEPTH_TEST);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    /* Equal depths already go to the later draw. Polygon offset
+     * does the same for a near tie, which is where the runway and
+     * a coplanar marking flicker. */
+    glDepthFunc(GL_LEQUAL);
+    const int model_steps = island_terrain_ranks();
+    float proj[16], mvp[16];
+    frustum(proj, fov, 1.f, 800000.f);
+    multiply(mvp, proj, view);
+    glUniformMatrix4fv(gl->mvp, 1, GL_FALSE, mvp);
+    if (sc->wire)
+        glDisable(GL_POLYGON_OFFSET_FILL);
+    if (sc->island) {
+        draw_island(gl, view, sc->eye_w[0], sc->eye_w[1], sc->eye_w[2], sc->wire,
+                    sc->textures, sc->shadow, sc->shadow_count);
+        glUniform3f(gl->eye, 0.f, 0.f, 0.f);
+    }
+    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+        if (!sc->obj_count[rank])
+            continue;
+        draw_layered(sc->obj_verts[rank], sc->obj_count[rank], model_steps + rank, sc->wire,
+                     0.f, 0.f, 0.f);
+    }
+    if (sc->nline_tris) {
+        glUniform1f(gl->bias, (float)(model_steps + 1) * DEPTH_STEP);
+        draw_wide_lines(sc->line_tris, sc->nline_tris);
+        glUniform1f(gl->bias, 0.f);
+    }
+    if (!sc->wire)
+        painter_offset(model_steps);
+    draw_circles(sc->circles, sc->circle_count, view, sc->wire);
+    glUniform1i(gl->textured, sc->wire ? 0 : 1);
+    draw_billboards(sc->billboards, sc->billboard_count, view, sc->textures, sc->wire);
+    glUniform1i(gl->textured, 0);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glUniform3f(gl->eye, 0.f, 0.f, 0.f);
+    /* Index 255 is outside the graded 240-color table. */
+    glUniform1f(gl->sat, 1.f);
+    glUniform1f(gl->bri, 1.f);
+}
+
+static void draw_tris(const float *verts, int n)
+{
+    if (n <= 0)
+        return;
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), verts + 3);
+    glDrawArrays(GL_TRIANGLES, 0, n);
+}
+
+/* The timeline with its shot marks and the label, laid out for a w
+ * pixel wide window from the bottom. */
+static int build_hud(float *hud, int cap, const Film *film, double film_time, const char *label,
+                     float w)
+{
+    int nhud = 0;
+    float bar_w = w - 24.f;
+    if (bar_w < 1.f)
+        bar_w = 1.f;
+    nhud = push_quad(hud, nhud, cap, 12, 10, bar_w, 8, 0.08f, 0.08f, 0.08f);
+    float played = film->frames > 0 ? (float)(film_time / film->frames) : 0;
+    if (played < 0)
+        played = 0;
+    if (played > 1)
+        played = 1;
+    nhud = push_quad(hud, nhud, cap, 12, 10, bar_w * played, 8, 0.95f, 0.85f, 0.35f);
+    int mark = -2;
+    for (int s = 0; s < film->shot_count; s++) {
+        if (film->shots[s].camera == mark)
+            continue;
+        mark = film->shots[s].camera;
+        float x = 12.f;
+        if (film->frames > 0)
+            x += bar_w * ((float)film->shots[s].time / (float)film->frames);
+        nhud = push_quad(hud, nhud, cap, x, 8, 2, 12, 1.f, 1.f, 1.f);
+    }
+    return push_text(hud, nhud, cap, 12, 26, label);
+}
+
+/* The title card on the rectangle (x, y, w, h) of the window. */
+static void draw_title(const Gl *gl, const Film *film, double film_time, int x, int y, int w,
+                       int h)
+{
+    glViewport(x, y, w, h);
+    float m[16];
+    ortho(m, (float)w, (float)h);
+    glUniformMatrix4fv(gl->mvp, 1, GL_FALSE, m);
+    draw_tris(title_verts, build_title(film, film_time, w, h));
+}
+
+/* The rectangle of the window that an eye of a desktop stereo mode
+ * draws on, before the 4:3 frame. Anaglyph eyes share the window. */
+static void stereo_region(int stereo, int eye, int w, int h, int *rx, int *ry, int *rw, int *rh)
+{
+    *rx = 0;
+    *ry = 0;
+    *rw = w;
+    *rh = h;
+    if (stereo == STEREO_SIDE_BY_SIDE || stereo == STEREO_CROSS) {
+        int half = w / 2;
+        int right = stereo == STEREO_CROSS ? eye == 0 : eye == 1;
+        *rx = right ? w - half : 0;
+        *rw = half > 0 ? half : 1;
+    }
+}
+
+static void fit43(int aspect43, int *x, int *y, int *w, int *h)
+{
+    if (!aspect43)
+        return;
+    Frame43 f = frame43(*w, *h);
+    int ox = (int)lroundf(f.ox), oy = (int)lroundf(f.oy);
+    *x += ox;
+    *y += oy;
+    *w -= 2 * ox;
+    *h -= 2 * oy;
+    if (*w < 1)
+        *w = 1;
+    if (*h < 1)
+        *h = 1;
+}
+
+/* The panel in front of a headset that carries the titles, the HUD,
+ * and the menu: a virtual 1024x768 window, 3.2 metres wide, 2.5 metres
+ * ahead at eye level. */
+enum { PANEL_W = 1024, PANEL_H = 768 };
+#define PANEL_WIDTH_M 3.2f
+#define PANEL_DISTANCE_M 2.5f
+
+static void panel_mvp(float *out, const VrEye *xr)
+{
+    StereoEye e;
+    memcpy(e.rot, xr->rot, sizeof e.rot);
+    memcpy(e.pos, xr->pos, sizeof e.pos);
+    e.fov = (Fov){xr->tan_left, xr->tan_right, xr->tan_down, xr->tan_up};
+    float seat[16], ident[16], proj[16], pv[16];
+    memset(ident, 0, sizeof ident);
+    ident[0] = ident[5] = ident[10] = ident[15] = 1.f;
+    eye_view(seat, &e, ident);
+    frustum(proj, e.fov, 0.05f, 100.f);
+    multiply(pv, proj, seat);
+    float k = PANEL_WIDTH_M / (float)PANEL_W;
+    float panel[16];
+    memset(panel, 0, sizeof panel);
+    panel[0] = k;
+    panel[5] = k;
+    panel[10] = 1.f;
+    panel[12] = -0.5f * PANEL_W * k;
+    panel[13] = -0.5f * PANEL_H * k;
+    panel[14] = -PANEL_DISTANCE_M;
+    panel[15] = 1.f;
+    multiply(out, pv, panel);
+}
+
+static void stereo_label(char *label, size_t size, const View3d *v3d, int vr_live,
+                         float vr_scale, int vr_level)
+{
+    size_t used = strlen(label);
+    if (vr_live) {
+        snprintf(label + used, size - used, "  VR SCALE %.2f%s", (double)vr_scale,
+                 vr_level ? "" : " TILT");
+    } else if (v3d->stereo != STEREO_OFF) {
+        snprintf(label + used, size - used, "  3D %s %.1f/%.0f", stereo_name[v3d->stereo],
+                 (double)v3d->eye_distance, (double)v3d->convergence);
+    }
+}
+
 static int play(Film *film, const int *capture_frame, const char *const *capture_path,
-                int capture_n)
+                int capture_n, View3d v3d)
 {
     int capturing = capture_n > 0;
     Gl gl;
-    int opened = gl_open(&gl, film->title[0] ? film->title : "stunt-film", capturing);
+    if (v3d.vr == 1) {
+        vr_preload();
+        /* OpenXR's OpenGL binding wants GLX or EGL on X11. SDL would
+         * pick Wayland where it can. */
+        const char *driver = getenv("SDL_VIDEO_DRIVER");
+        if (!driver || !driver[0])
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
+    }
+    int opened = gl_open(&gl, film->title[0] ? film->title : "stunt-film", capturing,
+                         v3d.vr != 0);
     if (opened)
         return opened;
+    Vr *vr = NULL;
+    if (v3d.vr) {
+        vr = vr_open(film->title[0] ? film->title : "stunt-film", v3d.vr == 2);
+        if (!vr) {
+            gl_close(&gl);
+            return 1;
+        }
+        fprintf(stderr, "stunt-film: VR: %s\n", vr_description(vr));
+        /* xrWaitFrame paces the frames. */
+        if (!capturing)
+            SDL_GL_SetSwapInterval(0);
+    }
     SDL_Window *window = gl.window;
-    GLuint program = gl.program;
     GLint mvp_loc = gl.mvp;
-    GLint eye_loc = gl.eye;
-    GLint bias_loc = gl.bias;
-    GLint sat_loc = gl.sat;
-    GLint bri_loc = gl.bri;
-    GLint textured_loc = gl.textured;
     GLuint textures[256] = {0};
     MeshBillboard *billboards = NULL;
     int billboard_cap = 0;
@@ -3125,6 +3485,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     int wire = 0;
     int aspect43 = 0;
     int full_bright = 0;
+    float vr_scale = 1.f;
+    int vr_level = 1;
     Menu menu = {.value = {[MENU_ASPECT] = &aspect43, [MENU_WIRE] = &wire}};
     int capture_i = 0;
     FreeCam cam = {0};
@@ -3195,6 +3557,24 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                     wire = !wire;
                 if (event.key.key == SDLK_B && !event.key.repeat)
                     full_bright = !full_bright;
+                if (event.key.key == SDLK_3 && !event.key.repeat && !vr)
+                    v3d.stereo = (v3d.stereo + 1) % STEREO_MODES;
+                if (event.key.key == SDLK_PAGEUP || event.key.key == SDLK_PAGEDOWN) {
+                    float k = event.key.key == SDLK_PAGEUP ? 1.25f : 0.8f;
+                    if (vr) {
+                        vr_scale = fminf(fmaxf(vr_scale * k, 1.f / 1024.f), 64.f);
+                    } else {
+                        v3d.eye_distance = fminf(fmaxf(v3d.eye_distance * k, 0.01f), 10000.f);
+                    }
+                }
+                if ((event.key.key == SDLK_HOME || event.key.key == SDLK_END) && !vr) {
+                    float k = event.key.key == SDLK_END ? 1.25f : 0.8f;
+                    v3d.convergence = fminf(fmaxf(v3d.convergence * k, 1.f), 1000000.f);
+                }
+                if (event.key.key == SDLK_R && !event.key.repeat && vr)
+                    vr_recenter(vr);
+                if (event.key.key == SDLK_H && !event.key.repeat && vr)
+                    vr_level = !vr_level;
                 if (event.key.key == SDLK_TAB) {
                     for (int n = 1; n <= MAX_SLOTS; n++) {
                         int i = (chase + n) % MAX_SLOTS;
@@ -3230,6 +3610,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                     free_set(window, &cam, !cam.on);
                 if (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH)
                     paused = !paused;
+                if (event.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH && vr)
+                    vr_recenter(vr);
             }
             if (!cam.on && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
                 event.button.button == SDL_BUTTON_LEFT && film->frames > 0) {
@@ -3271,6 +3653,18 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                               !paused && (film->frames <= 0 || film_time < film->frames));
         }
 
+
+        int vr_state = VR_IDLE;
+        VrEye xr[2];
+        if (vr) {
+            vr_state = vr_begin_frame(vr, xr);
+            if (vr_exit_requested(vr))
+                running = 0;
+            if (!vr_paced(vr) && !capturing && vr_state != VR_RENDER)
+                SDL_Delay(10);
+        }
+        int vr_live = vr_state == VR_RENDER;
+
         Shot shot = shot_at(film, film_time);
         int eye_slot = chase;
         int use_film = 0;
@@ -3286,37 +3680,20 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             use_film = 0;
         int w = 1, h = 1;
         SDL_GetWindowSizeInPixels(window, &w, &h);
-        /* 4:3 draws the scene on the largest 4:3 frame in the window,
-         * the shape of the game's screen, with black bars beside it. */
-        int vx = 0, vy = 0, vw = w, vh = h;
-        if (aspect43) {
-            Frame43 f43 = frame43(w, h);
-            vx = (int)lroundf(f43.ox);
-            vy = (int)lroundf(f43.oy);
-            vw = w - 2 * vx;
-            vh = h - 2 * vy;
-            if (vw < 1)
-                vw = 1;
-            if (vh < 1)
-                vh = 1;
-            glViewport(0, 0, w, h);
-            glClearColor(0.f, 0.f, 0.f, 1.f);
-            glClear(GL_COLOR_BUFFER_BIT);
-            glScissor(vx, vy, vw, vh);
-            glEnable(GL_SCISSOR_TEST);
-        }
-        glViewport(vx, vy, vw, vh);
+        /* The window rectangle of the first eye sets the aspect and the
+         * pixel size. 4:3 draws the scene on the largest 4:3 frame in
+         * that rectangle, the shape of the game's screen, with black
+         * bars beside it. */
+        int stereo = vr ? STEREO_OFF : v3d.stereo;
+        int vx, vy, vw, vh;
+        stereo_region(stereo, 0, w, h, &vx, &vy, &vw, &vh);
+        fit43(aspect43, &vx, &vy, &vw, &vh);
         float sat = 1.f, bri = 1.f;
         grade_at(film, film_time, &sat, &bri);
         /* B holds channel 14 at full. That covers the title plate and
          * every other brightness fade. Saturation still follows the film. */
         if (full_bright)
             bri = 1.f;
-        float bg[3];
-        index_rgb(OCEAN_COLOR, bg);
-        grade_rgb(bg, sat, bri);
-        glClearColor(bg[0], bg[1], bg[2], 1.f);
-        glClear(GL_COLOR_BUFFER_BIT);
 
         float eye_x = -80, eye_y = 40, eye_z = -120;
         float at_x = 0, at_y = 0, at_z = 0;
@@ -3353,10 +3730,13 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 free_move(&cam, pad, step_dt);
             free_view(&cam, aspect, view, &fovy);
         }
-        float proj[16], mvp[16];
-        perspective(proj, fovy, aspect, 1.f, 800000.f);
-        multiply(mvp, proj, view);
-        const float pixel = 2.f * tanf(fovy * 0.5f) / (float)vh;
+        /* The headset sets the field of view, and the head turns the
+         * camera. */
+        if (vr_live && vr_level)
+            level_view(view);
+        float pixel = 2.f * tanf(fovy * 0.5f) / (float)vh;
+        if (vr_live)
+            pixel = (xr[0].tan_up - xr[0].tan_down) / (float)xr[0].height;
 
         static float *obj_verts[MESH_PAINTER_RANKS];
         static int obj_count[MESH_PAINTER_RANKS];
@@ -3510,127 +3890,36 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 }
             }
         }
-        glUseProgram(program);
-        glUniform1f(sat_loc, sat);
-        glUniform1f(bri_loc, bri);
-        glUniform1f(bias_loc, 0.f);
-        glEnableVertexAttribArray(0);
-        glEnableVertexAttribArray(1);
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_POLYGON_OFFSET_FILL);
-        glDepthMask(GL_FALSE);
-        float ident[16];
-        memset(ident, 0, sizeof ident);
-        ident[0] = ident[5] = ident[10] = ident[15] = 1.f;
-        glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, ident);
-        glUniform3f(eye_loc, 0.f, 0.f, 0.f);
-        draw_sky(view, fovy, aspect);
-        glDepthMask(GL_TRUE);
-        glEnable(GL_DEPTH_TEST);
-        glClear(GL_DEPTH_BUFFER_BIT);
-        /* Equal depths already go to the later draw. Polygon offset
-         * does the same for a near tie, which is where the runway and
-         * a coplanar marking flicker. */
-        glDepthFunc(GL_LEQUAL);
-        const int model_steps = island_terrain_ranks();
-        glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, mvp);
-        glUniform3f(eye_loc, 0.f, 0.f, 0.f);
-        if (wire)
-            glDisable(GL_POLYGON_OFFSET_FILL);
-        if (hero.has_pos || cam.on) {
-            float eye_wx = cam.on ? cam.x : hero.x;
-            float eye_wy = cam.on ? cam.y : hero.y;
-            float eye_wz = cam.on ? cam.z : hero.z;
-            draw_island(&gl, view, eye_wx, eye_wy, eye_wz, wire, textures,
-                        shadow_verts, shadow_count);
-            glUniform3f(eye_loc, 0.f, 0.f, 0.f);
-        }
-        for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
-            if (!obj_count[rank])
-                continue;
-            draw_layered(obj_verts[rank], obj_count[rank], model_steps + rank, wire,
-                         0.f, 0.f, 0.f);
-        }
         append_wide_lines(&line_tris, &nline_tris, &line_tri_cap, lines, nlines, pixel, 0.f);
-        if (nline_tris) {
-            glUniform1f(bias_loc, (float)(model_steps + 1) * DEPTH_STEP);
-            draw_wide_lines(line_tris, nline_tris);
-            glUniform1f(bias_loc, 0.f);
-        }
 
-        if (!wire)
-            painter_offset(model_steps);
-        draw_circles(circles, circle_count, view, wire);
-        glUniform1i(textured_loc, wire ? 0 : 1);
-        draw_billboards(billboards, billboard_count, view, textures, wire);
-        glUniform1i(textured_loc, 0);
-        glDisable(GL_POLYGON_OFFSET_FILL);
-        glDisable(GL_DEPTH_TEST);
-        glUniform3f(eye_loc, 0.f, 0.f, 0.f);
-        /* Index 255 is outside the graded 240-color table. */
-        glUniform1f(sat_loc, 1.f);
-        glUniform1f(bri_loc, 1.f);
-        glViewport(0, 0, w, h);
-        glDisable(GL_SCISSOR_TEST);
-        if (!cam.on) {
-            float title_m[16];
-            ortho(title_m, (float)w, (float)h);
-            glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, title_m);
-            int ntitle = build_title(film, film_time, w, h);
-            if (ntitle) {
-                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), title_verts);
-                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), title_verts + 3);
-                glDrawArrays(GL_TRIANGLES, 0, ntitle);
-            }
-        }
+        Scene scene = {
+            .sat = sat,
+            .bri = bri,
+            .wire = wire,
+            .island = hero.has_pos || cam.on,
+            .eye_w = {cam.on ? cam.x : hero.x, cam.on ? cam.y : hero.y,
+                      cam.on ? cam.z : hero.z},
+            .obj_verts = obj_verts,
+            .obj_count = obj_count,
+            .line_tris = line_tris,
+            .nline_tris = nline_tris,
+            .shadow = shadow_verts,
+            .shadow_count = shadow_count,
+            .billboards = billboards,
+            .billboard_count = billboard_count,
+            .circles = circles,
+            .circle_count = circle_count,
+            .textures = textures,
+        };
+        if (scene.island)
+            island_select(scene.eye_w[0], scene.eye_w[1], scene.eye_w[2]);
 
-        if (capturing) {
-            glFinish();
-            int frame = (int)film_time;
-            if (save_bmp(capture_path[capture_i], w, h)) {
-                free(billboards);
-                free(circles);
-                gl_close(&gl);
-                return 1;
-            }
-            fprintf(stderr, "frame %d camera %d zoom %d -> %s\n",
-                    frame, shot.camera, shot.zoom, capture_path[capture_i]);
-            if (++capture_i >= capture_n)
-                break;
-            continue;
-        }
-
-        float hud_m[16];
-        ortho(hud_m, (float)w, (float)h);
-        glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, hud_m);
-        float hud[4096 * 6];
-        int nhud = 0;
-        float bar_w = (float)w - 24.f;
-        if (bar_w < 1.f)
-            bar_w = 1.f;
-        nhud = push_quad(hud, nhud, 4096, 12, 10, bar_w, 8, 0.08f, 0.08f, 0.08f);
-        float played = film->frames > 0 ? (float)(film_time / film->frames) : 0;
-        if (played < 0)
-            played = 0;
-        if (played > 1)
-            played = 1;
-        nhud = push_quad(hud, nhud, 4096, 12, 10, bar_w * played, 8, 0.95f, 0.85f, 0.35f);
-        int mark = -2;
-        for (int s = 0; s < film->shot_count; s++) {
-            if (film->shots[s].camera == mark)
-                continue;
-            mark = film->shots[s].camera;
-            float x = 12.f;
-            if (film->frames > 0)
-                x += bar_w * ((float)film->shots[s].time / (float)film->frames);
-            nhud = push_quad(hud, nhud, 4096, x, 8, 2, 12, 1.f, 1.f, 1.f);
-        }
         int frame = (int)film_time;
         if (frame < 0)
             frame = 0;
         if (film->frames > 0 && frame > film->frames)
             frame = film->frames;
-        char label[64];
+        char label[96];
         if (cam.on)
             snprintf(label, sizeof label, "FRAME %d / %d  FREE",
                      frame, film->frames);
@@ -3651,18 +3940,104 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             size_t used = strlen(label);
             snprintf(label + used, sizeof label - used, "  BRIGHT");
         }
-        nhud = push_text(hud, nhud, 4096, 12, 26, label);
-        if (nhud) {
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), hud);
-            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), hud + 3);
-            glDrawArrays(GL_TRIANGLES, 0, nhud);
+        stereo_label(label, sizeof label, &v3d, vr_live, vr_scale, vr_level);
+        static float hud[4096 * 6];
+
+        if (vr_live) {
+            for (int e = 0; e < 2; e++) {
+                StereoEye se;
+                memcpy(se.rot, xr[e].rot, sizeof se.rot);
+                for (int k = 0; k < 3; k++)
+                    se.pos[k] = xr[e].pos[k] * FEET_PER_METRE / vr_scale;
+                se.fov = (Fov){xr[e].tan_left, xr[e].tan_right, xr[e].tan_down, xr[e].tan_up};
+                float ev[16];
+                eye_view(ev, &se, view);
+                vr_bind_eye(vr, e);
+                draw_scene(&gl, &scene, ev, se.fov, 0, 0, xr[e].width, xr[e].height);
+                /* The titles, and the HUD and the menu while they are
+                 * wanted, on a panel ahead of the seat. */
+                float pm[16];
+                panel_mvp(pm, &xr[e]);
+                glViewport(0, 0, xr[e].width, xr[e].height);
+                glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, pm);
+                if (!cam.on)
+                    draw_tris(title_verts, build_title(film, film_time, PANEL_W, PANEL_H));
+                if (paused || menu.open)
+                    draw_tris(hud, build_hud(hud, 4096, film, film_time, label, PANEL_W));
+                draw_tris(title_verts, build_menu(&menu, PANEL_W, PANEL_H));
+            }
+            vr_end_frame(vr);
+            glViewport(0, 0, w, h);
+            glClearColor(0.f, 0.f, 0.f, 1.f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            vr_mirror(vr, 0, 0, w, h);
+        } else {
+            if (aspect43 || stereo == STEREO_SIDE_BY_SIDE || stereo == STEREO_CROSS) {
+                glViewport(0, 0, w, h);
+                glClearColor(0.f, 0.f, 0.f, 1.f);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
+            int eyes = stereo == STEREO_OFF ? 1 : 2;
+            for (int e = 0; e < eyes; e++) {
+                int rx, ry, rw, rh;
+                stereo_region(stereo, e, w, h, &rx, &ry, &rw, &rh);
+                fit43(aspect43, &rx, &ry, &rw, &rh);
+                StereoEye se = {.rot = {1, 0, 0, 0, 1, 0, 0, 0, 1}};
+                se.fov = symmetric_fov(fovy, (float)rw / (float)rh);
+                float ev[16];
+                memcpy(ev, view, sizeof ev);
+                if (eyes == 2) {
+                    /* The left eye looks a little to the right and the
+                     * right eye to the left, so that both see the
+                     * convergence distance in the same place. */
+                    float side = e == 0 ? -1.f : 1.f;
+                    float shift = 0.5f * v3d.eye_distance / v3d.convergence;
+                    se.pos[0] = side * 0.5f * v3d.eye_distance;
+                    se.fov.left -= side * shift;
+                    se.fov.right -= side * shift;
+                    eye_view(ev, &se, view);
+                }
+                if (stereo == STEREO_ANAGLYPH) {
+                    if (e == 0)
+                        glColorMask(GL_TRUE, GL_FALSE, GL_FALSE, GL_TRUE);
+                    else
+                        glColorMask(GL_FALSE, GL_TRUE, GL_TRUE, GL_TRUE);
+                }
+                draw_scene(&gl, &scene, ev, se.fov, rx, ry, rw, rh);
+                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                if (stereo == STEREO_SIDE_BY_SIDE || stereo == STEREO_CROSS) {
+                    int tx, ty, tw, th;
+                    stereo_region(stereo, e, w, h, &tx, &ty, &tw, &th);
+                    if (!cam.on)
+                        draw_title(&gl, film, film_time, tx, ty, tw, th);
+                }
+            }
+            if (!cam.on && stereo != STEREO_SIDE_BY_SIDE && stereo != STEREO_CROSS)
+                draw_title(&gl, film, film_time, 0, 0, w, h);
         }
-        int nmenu = build_menu(&menu, w, h);
-        if (nmenu) {
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), title_verts);
-            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), title_verts + 3);
-            glDrawArrays(GL_TRIANGLES, 0, nmenu);
+        glViewport(0, 0, w, h);
+
+        if (capturing) {
+            glFinish();
+            if (save_bmp(capture_path[capture_i], w, h)) {
+                free(billboards);
+                free(circles);
+                vr_close(vr);
+                gl_close(&gl);
+                return 1;
+            }
+            fprintf(stderr, "frame %d camera %d zoom %d -> %s\n",
+                    frame, shot.camera, shot.zoom, capture_path[capture_i]);
+            if (++capture_i >= capture_n)
+                break;
+            continue;
         }
+
+        float hud_m[16];
+        ortho(hud_m, (float)w, (float)h);
+        glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, hud_m);
+        draw_tris(hud, build_hud(hud, 4096, film, film_time, label, (float)w));
+        draw_tris(title_verts, build_menu(&menu, w, h));
         SDL_GL_SwapWindow(window);
     }
     film_audio_close(audio);
@@ -3671,6 +4046,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     free(billboards);
     free(circles);
     glDeleteTextures(256, textures);
+    vr_close(vr);
     gl_close(&gl);
     return 0;
 }
@@ -3909,7 +4285,7 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
     }
     int capturing = shot_path != NULL;
     Gl gl;
-    int opened = gl_open(&gl, "stunt-film models", capturing);
+    int opened = gl_open(&gl, "stunt-film models", capturing, 0);
     if (opened) {
         free(list.ids);
         free(list.places);
@@ -4130,7 +4506,7 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
         float ident[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
         glUniformMatrix4fv(gl.mvp, 1, GL_FALSE, ident);
         glUniform3f(gl.eye, 0.f, 0.f, 0.f);
-        draw_sky(view, fovy, aspect);
+        draw_sky(view, symmetric_fov(fovy, aspect));
         glDepthMask(GL_TRUE);
         glEnable(GL_DEPTH_TEST);
         glClear(GL_DEPTH_BUFFER_BIT);
@@ -4144,6 +4520,7 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
         int nlines = 0;
         float rel[3] = {-eye[0], -eye[1], -eye[2]};
         if (list.place >= 0) {
+            island_select(eye[0], eye[1], eye[2]);
             draw_island(&gl, view, eye[0], eye[1], eye[2], wire, textures, NULL, 0);
             glUniform3f(gl.eye, 0.f, 0.f, 0.f);
             if (box) {
@@ -4327,6 +4704,22 @@ static void print_help(void)
          "  --place N        Show the model at its Nth island placement.\n"
          "  --orbit Y,P,D    Orbit yaw and pitch in degrees, and distance.\n"
          "  --steps          Tint each painter step in its own hue.\n"
+         "  --stereo MODE    Draw the film in 3D: anaglyph (red and cyan\n"
+         "                   glasses), sbs (left eye on the left, for 3D\n"
+         "                   displays and parallel viewing), cross (left\n"
+         "                   eye on the right, for cross-eyed viewing), or\n"
+         "                   off. The 3 key cycles the modes.\n"
+         "  --eye-distance FEET\n"
+         "                   Distance between the eyes in 3D, 5 by default.\n"
+         "                   The game's world is large, so a wide base shows\n"
+         "                   depth at a few hundred feet.\n"
+         "  --convergence FEET\n"
+         "                   Distance that lies in the plane of the screen,\n"
+         "                   150 by default. Nearer is in front of it.\n"
+         "  --vr             Show the film on an OpenXR headset (SteamVR,\n"
+         "                   Monado, WiVRn). The window shows the left eye.\n"
+         "                   STUNT_VR_SIM=1 uses a simulated headset, which\n"
+         "                   also works with --frame.\n"
          "  --shot FILE      Draw the viewer into a 640x480 BMP, print the\n"
          "                   HUD lines on stderr, and exit.\n"
          "  --               Treat all remaining arguments as paths.\n"
@@ -4353,6 +4746,12 @@ static void print_help(void)
          "Escape, M, B, Start, or OK closes the menu. Aspect ratio Full\n"
          "fills the window. 4:3 keeps the game's screen shape with black\n"
          "bars. Wireframe matches L.\n"
+         "3 cycles the 3D modes. PageUp and PageDown widen and narrow the\n"
+         "eye distance, and Home and End move the convergence nearer and\n"
+         "farther. In VR, PageUp and PageDown grow and shrink the world,\n"
+         "R or the gamepad Y button centers the view where the head looks,\n"
+         "and H lets the film's camera pitch and roll the view, which is\n"
+         "level by default. The HUD shows on a panel ahead while paused.\n"
          "\n"
          "In the model viewer, PageDown and PageUp, or ] and [, step through\n"
          "the shapes. With Shift they go to the next or previous archive.\n"
@@ -4415,6 +4814,11 @@ int main(int argc, char **argv)
     int capture_n = 0;
     int capture_frame[MAX_CAPTURES];
     const char *capture_path[MAX_CAPTURES];
+    View3d v3d = {
+        .stereo = STEREO_OFF,
+        .eye_distance = EYE_DISTANCE_DEFAULT,
+        .convergence = CONVERGENCE_DEFAULT,
+    };
     bool options = true;
     for (int i = 1; i < argc; i++) {
         const char *argument = argv[i];
@@ -4448,6 +4852,36 @@ int main(int argc, char **argv)
             }
             i++;
             model_place--;
+        } else if (options && strcmp(argument, "--stereo") == 0) {
+            int mode = -1;
+            for (int m = 0; i + 1 < argc && m < STEREO_MODES; m++)
+                if (strcmp(argv[i + 1], stereo_name[m]) == 0)
+                    mode = m;
+            if (mode < 0) {
+                fprintf(stderr, "stunt-film: --stereo needs off, anaglyph, sbs, or cross. "
+                                "See --help.\n");
+                return 2;
+            }
+            i++;
+            v3d.stereo = mode;
+        } else if (options && (strcmp(argument, "--eye-distance") == 0 ||
+                               strcmp(argument, "--convergence") == 0)) {
+            char *end = NULL;
+            float value = i + 1 < argc ? strtof(argv[i + 1], &end) : 0.f;
+            if (i + 1 >= argc || !argv[i + 1][0] || !end || *end || !(value > 0.f) ||
+                value > 1e6f) {
+                fprintf(stderr, "stunt-film: %s needs a distance in feet. See --help.\n",
+                        argument);
+                return 2;
+            }
+            i++;
+            if (argument[2] == 'e')
+                v3d.eye_distance = value;
+            else
+                v3d.convergence = value;
+        } else if (options && strcmp(argument, "--vr") == 0) {
+            const char *sim = getenv("STUNT_VR_SIM");
+            v3d.vr = sim && sim[0] && strcmp(sim, "0") != 0 ? 2 : 1;
         } else if (options && strcmp(argument, "--steps") == 0) {
             tint_steps = 1;
         } else if (options && strcmp(argument, "--orbit") == 0) {
@@ -4514,6 +4948,14 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (v3d.vr && v3d.stereo != STEREO_OFF) {
+        fprintf(stderr, "stunt-film: --vr and --stereo cannot be combined. See --help.\n");
+        return 2;
+    }
+    if (v3d.vr == 1 && capture_n) {
+        fprintf(stderr, "stunt-film: --frame with --vr needs STUNT_VR_SIM=1. See --help.\n");
+        return 2;
+    }
     if (dump && capture_n) {
         fprintf(stderr, "stunt-film: --dump and --frame cannot be combined. See --help.\n");
         return 2;
@@ -4524,7 +4966,7 @@ int main(int argc, char **argv)
         return 2;
     }
     if (models || list) {
-        if (dump || capture_n) {
+        if (dump || capture_n || v3d.vr || v3d.stereo != STEREO_OFF) {
             fprintf(stderr, "stunt-film: --model and --list-models take no film options. "
                             "See --help.\n");
             return 2;
@@ -4616,7 +5058,7 @@ int main(int argc, char **argv)
         }
     }
     int status = dump ? dump_film(&film, flags)
-                      : play(&film, capture_frame, capture_path, capture_n);
+                      : play(&film, capture_frame, capture_path, capture_n, v3d);
     free_film(&film);
     if (status == 3 && fallback)
         return relaunch_xvfb(argc, argv);
