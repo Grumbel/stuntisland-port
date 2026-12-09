@@ -4641,9 +4641,9 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
                 }
                 if (!cam.on) {
                     if (key == SDLK_LEFT)
-                        orbit.yaw -= 0.1f;
-                    if (key == SDLK_RIGHT)
                         orbit.yaw += 0.1f;
+                    if (key == SDLK_RIGHT)
+                        orbit.yaw -= 0.1f;
                     if (key == SDLK_UP)
                         orbit.pitch += 0.1f;
                     if (key == SDLK_DOWN)
@@ -4661,7 +4661,7 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
                     cam.mouse_dx += event.motion.xrel;
                     cam.mouse_dy += event.motion.yrel;
                 } else if (!cam.on && (event.motion.state & SDL_BUTTON_LMASK)) {
-                    orbit.yaw -= event.motion.xrel * 0.008f;
+                    orbit.yaw += event.motion.xrel * 0.008f;
                     orbit.pitch += event.motion.yrel * 0.008f;
                 }
             }
@@ -4704,6 +4704,13 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
             target[2] + orbit.distance * cosf(orbit.yaw) * cosf(orbit.pitch),
         };
         look(view, 0, 0, 0, target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]);
+        /* The game's world is left-handed, and the film views see it
+         * through a mirrored basis (object_basis). look() makes a
+         * proper one, which shows the models mirrored, so flip its
+         * right axis. The yaw controls turn the other way to match. */
+        view[0] = -view[0];
+        view[4] = -view[4];
+        view[8] = -view[8];
         if (cam.on) {
             if (!cam.ready)
                 free_seed(&cam, view, eye[0], eye[1], eye[2], 1, 0, 0, 0, FLIGHT_DEFAULT_ZOOM);
