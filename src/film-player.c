@@ -2893,7 +2893,7 @@ static void draw_stacked(const float *xyzrgb, int count)
 /* A wing is two polygons on one plane, with opposite windings. The
  * side whose winding faces the camera keeps the rank offset. The
  * other sits two depth units farther, so it does not show through.
- * Winding, not a cull mode: both orders occur on the Pitts. ex, ey,
+ * Winding, not a cull mode: both orders occur on the Fokker DR.1. ex, ey,
  * ez are the eye subtracted in the vertex shader. stacked marks the
  * last painter rank (draw_stacked). */
 static void draw_layered(const float *xyzrgb, int count, int steps, int stacked,

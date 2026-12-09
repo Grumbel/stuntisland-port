@@ -68,9 +68,9 @@ The step routine reads command bytes until 0xFF.
             numbers later as keyframes. The initial packet lists every
             slot the film uses. 0x9B's byte is that count. A later
             define replaces the shape from that packet on. INTRO's
-            slot 0 starts as the Pitts (0x7F04). At frame 1216 it
+            slot 0 starts as the Fokker DR.1 (0x7F04). At frame 1216 it
             becomes the Corsair (0x7F19) and slot 10 takes the parked
-            Pitts. Later packets change them again.
+            Fokker. Later packets change them again.
 
 0x40–0x7F   Keyframe for slot (byte & 0x3F). The flags stay as they were.
             The payload is the parts those flags select, in this order:
@@ -189,7 +189,7 @@ keeps that nose as local +Z, the axis the camera looks along. Roll,
 then pitch, then yaw, matches the game's matrix with Y flipped up.
 A model's scale is header byte 6, the shift the interpreter reads
 from ES:8 (the resource is loaded at ES:2). An unrotated file
-coordinate V is V*10/2^shift feet. The Pitts uses shift 14 and is
+coordinate V is V*10/2^shift feet. The Fokker DR.1 (0x7F04) uses shift 14 and is
 about 20 ft across. The Alcatraz convict, shape 0x3B0F, uses shift
 15 and stands about 6 ft above his origin. A shape with no mesh
 stays a wedge.

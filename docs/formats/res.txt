@@ -214,7 +214,7 @@ Selector  Renderer word  Film playback value
 The original game sets the film-wide words at 1000:735d and copies
 the per-object word at 1000:732d. Models can use the speed to choose
 different propeller geometry and the gear angle to rotate or omit
-gear parts. For example, the Pitts (shape 0x7F04) rotates its
+gear parts. For example, the Fokker DR.1 (shape 0x7F04) rotates its
 propeller with opcode 83 and switches geometry when selector 0x12
 reaches 4000. The model at shape 0x7F06 rotates its gear with
 selectors 0x18 and 0x1a and omits individual assemblies at their

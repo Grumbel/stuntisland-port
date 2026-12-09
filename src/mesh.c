@@ -5,7 +5,7 @@
  * stores Y-up feet and keeps file +Z as the nose, which is the axis
  * the game's rotation points along the view. Header byte 6 is the
  * scale shift (ES:8; d53 loads the resource at ES:2). An unrotated
- * file coordinate V is V*10/2^shift feet. The Pitts, model 0x7F04,
+ * file coordinate V is V*10/2^shift feet. The Fokker DR.1, model 0x7F04,
  * uses shift 14 and is about 20 ft across. */
 
 #include "mesh.h"
