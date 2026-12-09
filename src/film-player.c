@@ -2829,12 +2829,74 @@ static void tint_triangles(float *xyzrgb, int count, int steps)
     }
 }
 
+/* Whether triangle t lies in the plane of triangle r, with the same
+ * front. The slack grows with r's size, since the mesh snaps each
+ * point to integer units, and with its distance from the origin for
+ * the rounding of world coordinates. */
+static int same_plane(const float *r, const float *t)
+{
+    float ux = r[6] - r[0], uy = r[7] - r[1], uz = r[8] - r[2];
+    float vx = r[12] - r[0], vy = r[13] - r[1], vz = r[14] - r[2];
+    float n[3] = {uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx};
+    float len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (len <= 0.f)
+        return 0;
+    for (int k = 0; k < 3; k++)
+        n[k] /= len;
+    float edge = fmaxf(sqrtf(ux * ux + uy * uy + uz * uz), sqrtf(vx * vx + vy * vy + vz * vz));
+    float far = fmaxf(fmaxf(fabsf(r[0]), fabsf(r[1])), fabsf(r[2]));
+    float slack = 0.01f * edge + 1e-5f * far;
+    for (int i = 0; i < 3; i++) {
+        const float *p = t + i * 6;
+        float d = n[0] * (p[0] - r[0]) + n[1] * (p[1] - r[1]) + n[2] * (p[2] - r[2]);
+        if (fabsf(d) > slack)
+            return 0;
+    }
+    float tu[3] = {t[6] - t[0], t[7] - t[1], t[8] - t[2]};
+    float tv[3] = {t[12] - t[0], t[13] - t[1], t[14] - t[2]};
+    float tn[3] = {tu[1] * tv[2] - tu[2] * tv[1], tu[2] * tv[0] - tu[0] * tv[2],
+                   tu[0] * tv[1] - tu[1] * tv[0]};
+    return n[0] * tn[0] + n[1] * tn[1] + n[2] * tn[2] > 0.f;
+}
+
+/* Draws the last painter rank. It holds every polygon that lies on
+ * three or more earlier ones, such as the dozens of overlapping fans
+ * of a flat cloud (3F10), and offset steps cannot keep them apart. A
+ * run of consecutive triangles in one plane is drawn in paint order
+ * without depth writes, so each one covers the earlier ones as in
+ * the game, and then once more into the depth buffer alone. Other
+ * geometry still hides a run, and a run still hides what comes
+ * after it. */
+static void draw_stacked(const float *xyzrgb, int count)
+{
+    int tris = count / 3;
+    bind_colored(xyzrgb);
+    for (int start = 0; start < tris;) {
+        const float *ref = xyzrgb + start * 18;
+        int end = start + 1;
+        while (end < tris && same_plane(ref, xyzrgb + end * 18))
+            end++;
+        if (end - start == 1) {
+            glDrawArrays(GL_TRIANGLES, start * 3, 3);
+        } else {
+            glDepthMask(GL_FALSE);
+            glDrawArrays(GL_TRIANGLES, start * 3, (end - start) * 3);
+            glDepthMask(GL_TRUE);
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glDrawArrays(GL_TRIANGLES, start * 3, (end - start) * 3);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        }
+        start = end;
+    }
+}
+
 /* A wing is two polygons on one plane, with opposite windings. The
  * side whose winding faces the camera keeps the rank offset. The
  * other sits two depth units farther, so it does not show through.
  * Winding, not a cull mode: both orders occur on the Pitts. ex, ey,
- * ez are the eye subtracted in the vertex shader. */
-static void draw_layered(const float *xyzrgb, int count, int steps,
+ * ez are the eye subtracted in the vertex shader. stacked marks the
+ * last painter rank (draw_stacked). */
+static void draw_layered(const float *xyzrgb, int count, int steps, int stacked,
                          int wire, float ex, float ey, float ez)
 {
     if (count <= 0 || !xyzrgb)
@@ -2878,16 +2940,21 @@ static void draw_layered(const float *xyzrgb, int count, int steps,
         tint_triangles(facing[0], n[0], steps);
         tint_triangles(facing[1], n[1], steps);
     }
-    if (n[1]) {
-        glEnable(GL_POLYGON_OFFSET_FILL);
-        glPolygonOffset(steps > 0 ? -(float)(steps - 1) : 0.f, -(float)steps + 2.f);
-        bind_colored(facing[1]);
-        glDrawArrays(GL_TRIANGLES, 0, n[1]);
-    }
-    if (n[0]) {
-        painter_offset(steps);
-        bind_colored(facing[0]);
-        glDrawArrays(GL_TRIANGLES, 0, n[0]);
+    for (int side = 1; side >= 0; side--) {
+        if (!n[side])
+            continue;
+        if (side) {
+            glEnable(GL_POLYGON_OFFSET_FILL);
+            glPolygonOffset(steps > 0 ? -(float)(steps - 1) : 0.f, -(float)steps + 2.f);
+        } else {
+            painter_offset(steps);
+        }
+        if (stacked) {
+            draw_stacked(facing[side], n[side]);
+        } else {
+            bind_colored(facing[side]);
+            glDrawArrays(GL_TRIANGLES, 0, n[side]);
+        }
     }
 }
 
@@ -3279,7 +3346,8 @@ static void draw_island(const Gl *gl, const float *view, const float *mvp, int v
         int ground_n = 0;
         const float *ground = island_terrain(eye_x, eye_y, eye_z, rank, &ground_n);
         if (ground && ground_n > 0)
-            draw_layered(ground, ground_n, rank, wire, eye_x, eye_y, eye_z);
+            draw_layered(ground, ground_n, rank, rank == MESH_PAINTER_RANKS - 1, wire,
+                         eye_x, eye_y, eye_z);
     }
     /* The fields and pads lying on the ground come next, in the
      * game's paint order, with no depth writes. A later decal covers an
@@ -3293,7 +3361,7 @@ static void draw_island(const Gl *gl, const float *view, const float *mvp, int v
     const float *decals = island_scenery(1, 0, &decal_n);
     if (decals && decal_n > 0) {
         glDepthMask(wire ? GL_TRUE : GL_FALSE);
-        draw_layered(decals, decal_n, model_steps, wire, eye_x, eye_y, eye_z);
+        draw_layered(decals, decal_n, model_steps, 0, wire, eye_x, eye_y, eye_z);
         glDepthMask(GL_TRUE);
     }
     if (!wire && shadow_count > 0) {
@@ -3306,7 +3374,8 @@ static void draw_island(const Gl *gl, const float *view, const float *mvp, int v
         int scenery_n = 0;
         const float *scenery = island_scenery(0, rank, &scenery_n);
         if (scenery && scenery_n > 0)
-            draw_layered(scenery, scenery_n, model_steps + rank, wire, eye_x, eye_y, eye_z);
+            draw_layered(scenery, scenery_n, model_steps + rank,
+                         rank == MESH_PAINTER_RANKS - 1, wire, eye_x, eye_y, eye_z);
     }
     int sprite_count;
     const MeshBillboard *sprites = island_billboards(&sprite_count);
@@ -3499,7 +3568,8 @@ static void draw_scene(const Gl *gl, const Scene *sc, const float *view, Fov fov
     for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
         if (!sc->obj_count[rank])
             continue;
-        draw_layered(sc->obj_verts[rank], sc->obj_count[rank], model_steps + rank, sc->wire,
+        draw_layered(sc->obj_verts[rank], sc->obj_count[rank], model_steps + rank,
+                     rank == MESH_PAINTER_RANKS - 1, sc->wire,
                      0.f, 0.f, 0.f);
     }
     if (sc->nline_tris) {
@@ -4802,7 +4872,8 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
             append_strokes(obj_verts, obj_count, obj_cap, mesh, facing, pixel,
                            0, 0, 0, rel[0], rel[1], rel[2]);
             for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
-                draw_layered(obj_verts[rank], obj_count[rank], model_steps + rank, wire,
+                draw_layered(obj_verts[rank], obj_count[rank], model_steps + rank,
+                             rank == MESH_PAINTER_RANKS - 1, wire,
                              0.f, 0.f, 0.f);
             int model_lines = 0;
             static float *model_line_buf;

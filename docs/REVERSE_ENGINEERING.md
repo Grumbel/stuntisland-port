@@ -648,6 +648,17 @@ scenery, and the props that remain are split by the same facing
 test: the side facing away is drawn two depth units farther, so a
 coplanar pair does not fight.
 
+The painter ranks stop at four, so the last rank holds every polygon
+that lies on three or more earlier ones, and its polygon offset can
+no longer separate them. Cloud #2 (`3F10`) shows this. It is
+completely flat: all of its polygons lie in one vertical plane and it
+has no opcode 28 discs, which the game would draw facing the eye like
+spheres. The game draws the cloud the same flat way, as dozens of
+overlapping fans painted over each other. `stunt-film` draws each run
+of consecutive triangles in one plane of that last rank in paint
+order without depth writes, and then once more into the depth buffer
+alone, so the later fan covers the earlier one as in the game.
+
 #### Results
 
 Over 3,030 intro flips, a prototype of the renderer drew about 149,000 flat
