@@ -5899,7 +5899,7 @@ static void print_help(void)
          "Usage: stunt-film [OPTIONS] FILM [GAME]\n"
          "       stunt-film --model ID [MODEL OPTIONS] [GAME]\n"
          "       stunt-film --list-models [GAME]\n"
-         "       stunt-film GAME\n"
+         "       stunt-film [--game] GAME\n"
          "\n"
          "  FILM          A .FLM film or a .TKE take.\n"
          "  GAME          Game directory, or the GOG setup_stunt_island_*.exe\n"
@@ -5933,7 +5933,7 @@ static void print_help(void)
          "                   glasses), sbs (left eye on the left, for 3D\n"
          "                   displays and parallel viewing), cross (left\n"
          "                   eye on the right, for cross-eyed viewing), or\n"
-         "                   off. The 3 key cycles the modes.\n"
+         "                   off.\n"
          "  --eye-distance FEET\n"
          "                   Distance between the eyes in 3D, 5 by default.\n"
          "                   The game's world is large, so a wide base shows\n"
@@ -5948,60 +5948,77 @@ static void print_help(void)
          "  --shot FILE      Draw the viewer into a 640x480 BMP, print the\n"
          "                   HUD lines on stderr, and exit.\n"
          "  --               Treat all remaining arguments as paths.\n"
+         "  --help-input     List the keyboard, mouse, and gamepad controls.");
+}
+
+static void print_help_input(void)
+{
+    puts("Controls of stunt-film. Alt+Enter toggles fullscreen everywhere.\n"
          "\n"
-         "Space, or A, pauses. Left and Right seek two seconds. Comma and\n"
-         "period, or LB and RB, step one frame and pause. C toggles the\n"
-         "film camera. Tab follows the next object. Click the timeline\n"
-         "to seek. L toggles a wireframe of the terrain, scenery, and\n"
-         "models. The sky, titles, and the HUD stay filled.\n"
-         "F, or the gamepad Back button, toggles a free camera. The mouse\n"
-         "and the right stick look around. WASD and the left stick move.\n"
-         "LT lowers and RT raises.\n"
-         "While that camera is on, title cards stay off.\n"
-         "B holds palette brightness at full, including fades that are\n"
-         "not under a title. The HUD says BRIGHT. Press B again to\n"
-         "follow the film.\n"
-         "Shift, or X, moves faster. The d-pad seeks the same two seconds as\n"
-         "Left and Right, including while that camera is on. A click on\n"
-         "the timeline does not seek while it is on.\n"
-         "M, the right mouse button, or the gamepad Start button opens a\n"
-         "debug menu drawn like the game's dialogs. Up and Down, W and S,\n"
-         "the d-pad, the left stick, or the mouse pick a row. Left and\n"
-         "Right pick a choice, and Enter, Space, A, or a click steps it.\n"
-         "Escape, M, B, Start, or OK closes the menu. Aspect ratio Full\n"
-         "fills the window. 4:3 keeps the game's screen shape with black\n"
-         "bars. Wireframe matches L, and Brightness Full matches B.\n"
-         "Model viewer opens the model viewer at the followed object, and\n"
-         "its menu or Escape comes back to the film. Open film..., or O,\n"
-         "browses for a .FLM or .TKE. [Game vault] and [Saved takes] jump\n"
-         "to the game's VAULT and the takes the game saved. Up and Down,\n"
-         "the d-pad, the left stick, the wheel, or the mouse pick a file,\n"
-         "PageUp, PageDown, LB, and RB page, Enter, Right, A, or a click\n"
-         "opens it, Backspace, Left, or X goes up a folder, and Escape, O,\n"
-         "B, Start, or the right mouse button cancels.\n"
-         "3 cycles the 3D modes. PageUp and PageDown widen and narrow the\n"
-         "eye distance, and Home and End move the convergence nearer and\n"
-         "farther. In VR, PageUp and PageDown grow and shrink the world,\n"
-         "R or the gamepad Y button centers the view where the head looks,\n"
-         "and H lets the film's camera pitch and roll the view, which is\n"
-         "level by default. The HUD shows on a panel ahead while paused.\n"
+         "Film\n"
+         "  Keyboard, mouse         Gamepad             Action\n"
+         "  Space                   A                   Pause and resume\n"
+         "  Left, Right             D-pad               Seek two seconds\n"
+         "  Comma, Period           LB, RB              Step one frame and pause\n"
+         "  Click the timeline                          Seek (not with the free camera)\n"
+         "  C                                           Toggle the film camera\n"
+         "  Tab                                         Follow the next object\n"
+         "  F                       Back                Toggle the free camera\n"
+         "  L                                           Toggle the wireframe\n"
+         "  B                                           Hold full brightness\n"
+         "  O                                           Open a film\n"
+         "  M, right button         Start               Debug menu\n"
+         "  Escape                                      Quit\n"
          "\n"
-         "In the model viewer, PageDown and PageUp, or ] and [, step through\n"
-         "the shapes. With Shift they go to the next or previous archive.\n"
-         "Home goes to the first shape. G, hex digits, and Enter jump to a\n"
-         "shape. P switches between the model alone on a grid and the model\n"
-         "in place on the island. Tab and Shift+Tab pick a placement. The\n"
-         "arrows, a left drag, and the wheel orbit and zoom. + and - zoom.\n"
-         "F toggles the free camera. L toggles a wireframe, K tints the\n"
-         "painter steps, H toggles the bounding box, and R resets the view.\n"
-         "On a gamepad, LB and RB step the shapes, the d-pad's left and\n"
-         "right the archives, and its up and down the placements. The\n"
-         "right stick orbits, and the left stick and the triggers zoom. A\n"
-         "resets the view, Y switches alone and in place, and Back toggles\n"
-         "the free camera. M, the right mouse button, or Start opens the\n"
-         "debug menu with the same switches, Open film..., and Back to\n"
-         "film. O opens the film browser. Escape, or B, goes back to the\n"
-         "film, or quits when there is none.");
+         "Free camera (title cards stay off)\n"
+         "  Keyboard, mouse         Gamepad             Action\n"
+         "  Mouse                   Right stick         Look around\n"
+         "  W, A, S, D              Left stick          Move\n"
+         "                          LT, RT              Lower, raise\n"
+         "  Shift                   X                   Move faster\n"
+         "\n"
+         "3D (--stereo) and VR (--vr)\n"
+         "  Keyboard, mouse         Gamepad             Action\n"
+         "  3                                           Cycle the 3D modes\n"
+         "  PageUp, PageDown                            Eye distance; in VR, world size\n"
+         "  Home, End                                   Convergence nearer, farther\n"
+         "  R                       Y                   VR: center where the head looks\n"
+         "  H                                           VR: follow camera pitch and roll\n"
+         "\n"
+         "Debug menu\n"
+         "  Keyboard, mouse         Gamepad             Action\n"
+         "  Up, Down, W, S, mouse   D-pad, left stick   Pick a row\n"
+         "  Left, Right                                 Pick a choice\n"
+         "  Enter, Space, click     A                   Step the choice\n"
+         "  Escape, M, B            Start               Close (or press OK)\n"
+         "\n"
+         "Film browser\n"
+         "  Keyboard, mouse         Gamepad             Action\n"
+         "  Up, Down, wheel, mouse  D-pad, left stick   Pick a file\n"
+         "  PageUp, PageDown        LB, RB              Page\n"
+         "  Enter, Right, click     A                   Open\n"
+         "  Backspace, Left         X                   Up a folder\n"
+         "  Escape, O, right button B, Start            Cancel\n"
+         "  [Game vault] and [Saved takes] jump to the game's VAULT and saved takes.\n"
+         "\n"
+         "Model viewer\n"
+         "  Keyboard, mouse         Gamepad             Action\n"
+         "  PageDown, PageUp, ] [   LB, RB              Next, previous shape\n"
+         "  Shift+PageDown/PageUp   D-pad left, right   Next, previous archive\n"
+         "  Home                                        First shape\n"
+         "  G, hex digits, Enter                        Jump to a shape\n"
+         "  P                       Y                   Model alone or in place\n"
+         "  Tab, Shift+Tab          D-pad up, down      Pick a placement\n"
+         "  Arrows, left drag       Right stick         Orbit\n"
+         "  Wheel, +, -             Left stick, LT, RT  Zoom\n"
+         "  F                       Back                Toggle the free camera\n"
+         "  L                                           Toggle the wireframe\n"
+         "  K                                           Tint the painter steps\n"
+         "  H                                           Toggle the bounding box\n"
+         "  R                       A                   Reset the view\n"
+         "  O                                           Open a film\n"
+         "  M, right button         Start               Debug menu\n"
+         "  Escape                  B                   Back to the film, or quit");
 }
 
 static void use_software_mesa(void)
@@ -6066,6 +6083,9 @@ int main(int argc, char **argv)
             options = false;
         } else if (options && (strcmp(argument, "--help") == 0 || strcmp(argument, "-h") == 0)) {
             print_help();
+            return 0;
+        } else if (options && strcmp(argument, "--help-input") == 0) {
+            print_help_input();
             return 0;
         } else if (options && strcmp(argument, "--dump") == 0) {
             dump = 1;
@@ -6208,7 +6228,10 @@ int main(int argc, char **argv)
     /* A game directory or installer alone opens the file browser over
      * the model viewer. */
     int browse = 0;
-    if (path && !game && !models && !list && !dump && !capture_n) {
+    if (!path && game && !models && !list && !dump && !capture_n) {
+        models = 1;
+        browse = 1;
+    } else if (path && !game && !models && !list && !dump && !capture_n) {
         struct stat info;
         if (stat(path, &info) == 0 && (S_ISDIR(info.st_mode) || is_inno_setup(path))) {
             game = path;
@@ -6246,7 +6269,7 @@ int main(int argc, char **argv)
             return list_models();
     } else {
         if (!path) {
-            fprintf(stderr, "stunt-film: expected a .FLM or .TKE. See --help.\n");
+            fprintf(stderr, "stunt-film: expected a .FLM, a .TKE, or GAME. See --help.\n");
             return 2;
         }
         char *res_dir = NULL;

@@ -122,3 +122,94 @@ the same physical positions.
 | D-pad down | B. |
 | D-pad left | F. |
 | D-pad right | W. |
+
+## stunt-film
+
+`stunt-film --help-input` prints these tables. Alt+Enter toggles
+fullscreen in the film and in the model viewer.
+
+### Film
+
+| Keyboard, mouse | Gamepad | Action |
+| --- | --- | --- |
+| Space | A | Pause and resume |
+| Left, Right | D-pad | Seek two seconds |
+| Comma, Period | LB, RB | Step one frame and pause |
+| Click the timeline |  | Seek (not with the free camera) |
+| C |  | Toggle the film camera |
+| Tab |  | Follow the next object |
+| F | Back | Toggle the free camera |
+| L |  | Toggle the wireframe |
+| B |  | Hold full brightness |
+| O |  | Open a film |
+| M, right button | Start | Debug menu |
+| Escape |  | Quit |
+
+### Free camera (title cards stay off)
+
+| Keyboard, mouse | Gamepad | Action |
+| --- | --- | --- |
+| Mouse | Right stick | Look around |
+| W, A, S, D | Left stick | Move |
+|  | LT, RT | Lower, raise |
+| Shift | X | Move faster |
+
+While the free camera is on, title cards stay off and a click on the
+timeline does not seek.
+
+### 3D (`--stereo`) and VR (`--vr`)
+
+| Keyboard, mouse | Gamepad | Action |
+| --- | --- | --- |
+| 3 |  | Cycle the 3D modes |
+| PageUp, PageDown |  | Eye distance; in VR, world size |
+| Home, End |  | Convergence nearer, farther |
+| R | Y | VR: center where the head looks |
+| H |  | VR: follow camera pitch and roll |
+
+### Debug menu
+
+| Keyboard, mouse | Gamepad | Action |
+| --- | --- | --- |
+| Up, Down, W, S, mouse | D-pad, left stick | Pick a row |
+| Left, Right |  | Pick a choice |
+| Enter, Space, click | A | Step the choice |
+| Escape, M, B | Start | Close (or press OK) |
+
+Aspect ratio Full fills the window, and 4:3 keeps the game's screen
+shape with black bars. Model viewer opens the model viewer at the
+followed object.
+
+### Film browser
+
+| Keyboard, mouse | Gamepad | Action |
+| --- | --- | --- |
+| Up, Down, wheel, mouse | D-pad, left stick | Pick a file |
+| PageUp, PageDown | LB, RB | Page |
+| Enter, Right, click | A | Open |
+| Backspace, Left | X | Up a folder |
+| Escape, O, right button | B, Start | Cancel |
+
+[Game vault] and [Saved takes] jump to the game's `VAULT` and to the
+takes the game saved under `$XDG_STATE_HOME`.
+
+### Model viewer
+
+| Keyboard, mouse | Gamepad | Action |
+| --- | --- | --- |
+| PageDown, PageUp, \] \[ | LB, RB | Next, previous shape |
+| Shift+PageDown/PageUp | D-pad left, right | Next, previous archive |
+| Home |  | First shape |
+| G, hex digits, Enter |  | Jump to a shape |
+| P | Y | Model alone or in place |
+| Tab, Shift+Tab | D-pad up, down | Pick a placement |
+| Arrows, left drag | Right stick | Orbit |
+| Wheel, +, - | Left stick, LT, RT | Zoom |
+| F | Back | Toggle the free camera |
+| L |  | Toggle the wireframe |
+| K |  | Tint the painter steps |
+| H |  | Toggle the bounding box |
+| R | A | Reset the view |
+| O |  | Open a film |
+| M, right button | Start | Debug menu |
+| Escape | B | Back to the film, or quit |
