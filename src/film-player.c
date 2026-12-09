@@ -20,6 +20,7 @@
 
 #include <GLES2/gl2.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
@@ -28,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -167,6 +169,7 @@ typedef struct {
 
 typedef struct {
     char title[64];
+    char path[PATH_MAX];
     int frames;
     int packets;
     int shot_count;
@@ -1406,51 +1409,96 @@ static const float ui_face_light[3] = {130 / 255.f, 162 / 255.f, 195 / 255.f};
 static const float ui_face_dark[3] = {65 / 255.f, 97 / 255.f, 146 / 255.f};
 static const float ui_face_ink[3] = {32 / 255.f, 32 / 255.f, 81 / 255.f};
 
+/* A menu is a column of rows in a game style dialog: option rows with
+ * a label and a button per choice, action rows with one wide button,
+ * and the OK button last. */
 enum {
-    MENU_ASPECT,
-    MENU_WIRE,
-    MENU_OPTIONS,
-    MENU_OK = MENU_OPTIONS,
-    MENU_ROWS,
-    MENU_CHOICES = 2,
+    MENU_MAX_ROWS = 8,
+    MENU_MAX_CHOICES = 3,
     MENU_X = 64,
     MENU_W = 192,
-    MENU_H = 88,
-    MENU_Y = (VGA_HEIGHT - MENU_H) / 2,
-    MENU_ROW_Y = MENU_Y + 22,
     MENU_ROW_STEP = 18,
     MENU_BUTTON_W = 35,
     MENU_BUTTON_H = 14,
-    MENU_BUTTONS_X = MENU_X + MENU_W - 8 - 2 * (MENU_BUTTON_W + 1),
+    MENU_ACTION_W = 128,
+    MENU_ACTION_X = MENU_X + (MENU_W - MENU_ACTION_W) / 2,
     MENU_OK_W = 56,
     MENU_OK_X = MENU_X + (MENU_W - MENU_OK_W) / 2,
-    MENU_OK_Y = MENU_Y + MENU_H - 24,
     MENU_STICK_PRESS = 20000,
     MENU_STICK_RELEASE = 12000,
 };
 
-static const char *const menu_label[MENU_OPTIONS] = {"Aspect ratio", "Wireframe"};
-static const char *const menu_choice[MENU_OPTIONS][MENU_CHOICES] = {
-    {"Full", "4:3"},
-    {"Off", "On"},
-};
+typedef struct {
+    const char *label;
+    /* An option row has choices and a value. An action row has
+     * neither, and choosing it closes the menu with its action. */
+    int choices;
+    const char *choice[MENU_MAX_CHOICES];
+    int *value;
+    int action;
+} MenuRow;
 
 typedef struct {
     int open;
     int focus;
     int stick_x, stick_y;
-    int *value[MENU_OPTIONS];
+    int rows;
+    MenuRow row[MENU_MAX_ROWS];
+    /* The action of the row that closed the menu, else 0. */
+    int action;
 } Menu;
+
+static void menu_option(Menu *menu, const char *label, int *value, const char *off,
+                        const char *on)
+{
+    if (menu->rows >= MENU_MAX_ROWS)
+        return;
+    menu->row[menu->rows++] = (MenuRow){
+        .label = label, .choices = 2, .choice = {off, on}, .value = value};
+}
+
+static void menu_action(Menu *menu, const char *label, int action)
+{
+    if (menu->rows >= MENU_MAX_ROWS)
+        return;
+    menu->row[menu->rows++] = (MenuRow){.label = label, .action = action};
+}
+
+/* The rows and the OK button, top to bottom, in game pixels. */
+static int menu_h(const Menu *menu)
+{
+    return 22 + menu->rows * MENU_ROW_STEP + 30;
+}
+
+static int menu_y(const Menu *menu)
+{
+    return (VGA_HEIGHT - menu_h(menu)) / 2;
+}
+
+static int menu_row_y(const Menu *menu, int row)
+{
+    return menu_y(menu) + 22 + row * MENU_ROW_STEP;
+}
+
+static int menu_ok_y(const Menu *menu)
+{
+    return menu_y(menu) + menu_h(menu) - 24;
+}
+
+static int menu_buttons_x(const MenuRow *row)
+{
+    return MENU_X + MENU_W - 8 - row->choices * (MENU_BUTTON_W + 1);
+}
 
 static void menu_set(Menu *menu, int row, int choice)
 {
-    if (row < 0 || row >= MENU_OPTIONS)
+    if (row < 0 || row >= menu->rows || !menu->row[row].choices)
         return;
     if (choice < 0)
         choice = 0;
-    if (choice >= MENU_CHOICES)
-        choice = MENU_CHOICES - 1;
-    *menu->value[row] = choice;
+    if (choice >= menu->row[row].choices)
+        choice = menu->row[row].choices - 1;
+    *menu->row[row].value = choice;
 }
 
 /* A raised button has a light top and left edge and a dark bottom and
@@ -1471,71 +1519,92 @@ static int vga_button(int n, const Frame43 *f, int x, int y, int w, int h,
     return vga_text(n, f, tx, ty, text, ui_face_ink, ui_face_dark, ui_face_light);
 }
 
+/* A button in a black frame, which turns white around the focus. */
+static int vga_framed_button(int n, const Frame43 *f, int x, int y, int w, const char *text,
+                             int focus)
+{
+    n = vga_rect(n, f, (float)x - 2, (float)y - 2, (float)w + 4, MENU_BUTTON_H + 4,
+                 focus ? ui_white : ui_black);
+    n = vga_rect(n, f, (float)x - 1, (float)y - 1, (float)w + 2, MENU_BUTTON_H + 2, ui_black);
+    return vga_button(n, f, x, y, w, MENU_BUTTON_H, text, 0);
+}
+
+/* The raised panel with its title, as in the PREFERENCES dialog. */
+static int vga_panel(int n, const Frame43 *f, int x, int y, int w, int h, const char *title)
+{
+    n = vga_rect(n, f, (float)x - 1, (float)y - 1, (float)w + 2, (float)h + 2, ui_black);
+    n = vga_rect(n, f, (float)x, (float)y, (float)w, (float)h, ui_panel_dark);
+    n = vga_rect(n, f, (float)x, (float)y, (float)w - 1, (float)h - 1, ui_panel_light);
+    n = vga_rect(n, f, (float)x + 1, (float)y + 1, (float)w - 2, (float)h - 2, ui_panel);
+    return vga_text(n, f, x + (w - string_px(title)) / 2, y + 5, title,
+                    ui_title_ink, ui_panel_dark, ui_panel_light);
+}
+
 static int build_menu(const Menu *menu, int win_w, int win_h)
 {
     if (!menu->open)
         return 0;
     Frame43 f = frame43(win_w, win_h);
-    int n = 0;
-    n = vga_rect(n, &f, MENU_X - 1, MENU_Y - 1, MENU_W + 2, MENU_H + 2, ui_black);
-    n = vga_rect(n, &f, MENU_X, MENU_Y, MENU_W, MENU_H, ui_panel_dark);
-    n = vga_rect(n, &f, MENU_X, MENU_Y, MENU_W - 1, MENU_H - 1, ui_panel_light);
-    n = vga_rect(n, &f, MENU_X + 1, MENU_Y + 1, MENU_W - 2, MENU_H - 2, ui_panel);
-    const char *title = "DEBUG";
-    n = vga_text(n, &f, MENU_X + (MENU_W - string_px(title)) / 2, MENU_Y + 5, title,
-                 ui_title_ink, ui_panel_dark, ui_panel_light);
-    for (int row = 0; row < MENU_OPTIONS; row++) {
-        int y = MENU_ROW_Y + row * MENU_ROW_STEP;
-        int focus = menu->focus == row;
+    int n = vga_panel(0, &f, MENU_X, menu_y(menu), MENU_W, menu_h(menu), "DEBUG");
+    for (int r = 0; r < menu->rows; r++) {
+        const MenuRow *row = &menu->row[r];
+        int y = menu_row_y(menu, r);
+        int focus = menu->focus == r;
+        if (!row->choices) {
+            n = vga_framed_button(n, &f, MENU_ACTION_X, y, MENU_ACTION_W, row->label, focus);
+            continue;
+        }
         if (focus)
-            n = vga_text(n, &f, MENU_X + 9, y + 4, menu_label[row],
-                         ui_black, ui_black, NULL);
-        n = vga_text(n, &f, MENU_X + 8, y + 3, menu_label[row],
+            n = vga_text(n, &f, MENU_X + 9, y + 4, row->label, ui_black, ui_black, NULL);
+        n = vga_text(n, &f, MENU_X + 8, y + 3, row->label,
                      focus ? ui_white : ui_black, focus ? ui_white : ui_black, NULL);
-        n = vga_rect(n, &f, MENU_BUTTONS_X - 2, y - 2,
-                     MENU_CHOICES * (MENU_BUTTON_W + 1) + 3, MENU_BUTTON_H + 4,
-                     focus ? ui_white : ui_black);
-        n = vga_rect(n, &f, MENU_BUTTONS_X - 1, y - 1,
-                     MENU_CHOICES * (MENU_BUTTON_W + 1) + 1, MENU_BUTTON_H + 2, ui_black);
-        for (int c = 0; c < MENU_CHOICES; c++)
-            n = vga_button(n, &f, MENU_BUTTONS_X + c * (MENU_BUTTON_W + 1), y,
-                           MENU_BUTTON_W, MENU_BUTTON_H, menu_choice[row][c],
-                           *menu->value[row] == c);
+        int bx = menu_buttons_x(row);
+        n = vga_rect(n, &f, bx - 2, y - 2, row->choices * (MENU_BUTTON_W + 1) + 3,
+                     MENU_BUTTON_H + 4, focus ? ui_white : ui_black);
+        n = vga_rect(n, &f, bx - 1, y - 1, row->choices * (MENU_BUTTON_W + 1) + 1,
+                     MENU_BUTTON_H + 2, ui_black);
+        for (int c = 0; c < row->choices; c++)
+            n = vga_button(n, &f, bx + c * (MENU_BUTTON_W + 1), y, MENU_BUTTON_W,
+                           MENU_BUTTON_H, row->choice[c], *row->value == c);
     }
-    int focus = menu->focus == MENU_OK;
-    n = vga_rect(n, &f, MENU_OK_X - 2, MENU_OK_Y - 2, MENU_OK_W + 4, MENU_BUTTON_H + 4,
-                 focus ? ui_white : ui_black);
-    n = vga_rect(n, &f, MENU_OK_X - 1, MENU_OK_Y - 1, MENU_OK_W + 2, MENU_BUTTON_H + 2,
-                 ui_black);
-    return vga_button(n, &f, MENU_OK_X, MENU_OK_Y, MENU_OK_W, MENU_BUTTON_H, "OK", 0);
+    return vga_framed_button(n, &f, MENU_OK_X, menu_ok_y(menu), MENU_OK_W, "OK",
+                             menu->focus == menu->rows);
 }
 
-/* The row and choice under a point in game pixels: choice -1 is the
- * row's label, and row MENU_OK is the OK button. Returns 0 off any. */
-static int menu_hit(float gx, float gy, int *row, int *choice)
+/* The row and choice under a point in game pixels. Choice -1 is an
+ * option row's label, choice 0 an action row's button, and row
+ * menu->rows the OK button. Returns 0 off any. */
+static int menu_hit(const Menu *menu, float gx, float gy, int *row, int *choice)
 {
-    for (int r = 0; r < MENU_OPTIONS; r++) {
-        float y = (float)(MENU_ROW_Y + r * MENU_ROW_STEP);
+    for (int r = 0; r < menu->rows; r++) {
+        const MenuRow *mr = &menu->row[r];
+        float y = (float)menu_row_y(menu, r);
         if (gy < y - 1 || gy >= y + MENU_BUTTON_H + 1 || gx < MENU_X || gx >= MENU_X + MENU_W)
             continue;
         *row = r;
         *choice = -1;
-        for (int c = 0; c < MENU_CHOICES; c++) {
-            float x = (float)(MENU_BUTTONS_X + c * (MENU_BUTTON_W + 1));
+        if (!mr->choices) {
+            if (gx >= MENU_ACTION_X && gx < MENU_ACTION_X + MENU_ACTION_W)
+                *choice = 0;
+            return 1;
+        }
+        for (int c = 0; c < mr->choices; c++) {
+            float x = (float)(menu_buttons_x(mr) + c * (MENU_BUTTON_W + 1));
             if (gx >= x && gx < x + MENU_BUTTON_W + 1)
                 *choice = c;
         }
         return 1;
     }
-    if (gx >= MENU_OK_X && gx < MENU_OK_X + MENU_OK_W &&
-        gy >= MENU_OK_Y && gy < MENU_OK_Y + MENU_BUTTON_H) {
-        *row = MENU_OK;
+    float oy = (float)menu_ok_y(menu);
+    if (gx >= MENU_OK_X && gx < MENU_OK_X + MENU_OK_W && gy >= oy && gy < oy + MENU_BUTTON_H) {
+        *row = menu->rows;
         *choice = -1;
         return 1;
     }
     return 0;
 }
 
+/* A window point in game pixels on the 4:3 frame. */
 static void menu_mouse(SDL_Window *window, float x, float y, float *gx, float *gy)
 {
     int ww = 1, wh = 1, pw = 1, ph = 1;
@@ -1551,21 +1620,27 @@ static void menu_mouse(SDL_Window *window, float x, float y, float *gx, float *g
 static void menu_move(Menu *menu, int dx, int dy)
 {
     if (dy)
-        menu->focus = (menu->focus + dy + MENU_ROWS) % MENU_ROWS;
-    if (dx && menu->focus < MENU_OPTIONS)
-        menu_set(menu, menu->focus, *menu->value[menu->focus] + dx);
+        menu->focus = (menu->focus + dy + menu->rows + 1) % (menu->rows + 1);
+    if (dx && menu->focus < menu->rows && menu->row[menu->focus].choices)
+        menu_set(menu, menu->focus, *menu->row[menu->focus].value + dx);
 }
 
-/* Enter, Space, A, and a click on OK close the menu. On an option
- * row they step to the next choice. */
+/* Enter, Space, A, and a click on OK close the menu. An action row
+ * closes it with its action. On an option row they step to the next
+ * choice. */
 static void menu_activate(Menu *menu)
 {
-    if (menu->focus == MENU_OK) {
+    if (menu->focus >= menu->rows) {
         menu->open = 0;
         return;
     }
-    int *value = menu->value[menu->focus];
-    *value = (*value + 1) % MENU_CHOICES;
+    const MenuRow *row = &menu->row[menu->focus];
+    if (!row->choices) {
+        menu->action = row->action;
+        menu->open = 0;
+        return;
+    }
+    *row->value = (*row->value + 1) % row->choices;
 }
 
 /* A stick tilt moves once and again only after it returns near center. */
@@ -1650,7 +1725,7 @@ static void menu_event(Menu *menu, SDL_Window *window, const SDL_Event *event)
         float gx, gy;
         int row, choice;
         menu_mouse(window, event->motion.x, event->motion.y, &gx, &gy);
-        if (menu_hit(gx, gy, &row, &choice))
+        if (menu_hit(menu, gx, gy, &row, &choice))
             menu->focus = row;
     } else if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
         if (event->button.button == SDL_BUTTON_RIGHT) {
@@ -1662,13 +1737,483 @@ static void menu_event(Menu *menu, SDL_Window *window, const SDL_Event *event)
         float gx, gy;
         int row, choice;
         menu_mouse(window, event->button.x, event->button.y, &gx, &gy);
-        if (!menu_hit(gx, gy, &row, &choice))
+        if (!menu_hit(menu, gx, gy, &row, &choice))
             return;
         menu->focus = row;
-        if (row == MENU_OK)
+        if (row == menu->rows)
             menu->open = 0;
+        else if (!menu->row[row].choices && choice == 0)
+            menu_activate(menu);
         else if (choice >= 0)
             menu_set(menu, row, choice);
+    }
+}
+
+/* The file browser lists folders and the .FLM and .TKE files in one
+ * folder, below shortcuts to the game's VAULT and the saved takes. */
+enum {
+    BROWSE_PLACE,
+    BROWSE_PARENT,
+    BROWSE_DIR,
+    BROWSE_FILE,
+};
+
+enum {
+    BROWSE_X = 24,
+    BROWSE_W = 272,
+    BROWSE_ROWS = 12,
+    BROWSE_ROW_H = 10,
+    BROWSE_H = 172,
+    BROWSE_Y = (VGA_HEIGHT - BROWSE_H) / 2,
+    BROWSE_DIR_Y = BROWSE_Y + 17,
+    BROWSE_LIST_X = BROWSE_X + 8,
+    BROWSE_LIST_Y = BROWSE_Y + 29,
+    BROWSE_LIST_W = BROWSE_W - 16,
+    BROWSE_LIST_H = BROWSE_ROWS * BROWSE_ROW_H + 2,
+    BROWSE_CANCEL_W = 56,
+    BROWSE_CANCEL_X = BROWSE_X + BROWSE_W - 8 - BROWSE_CANCEL_W,
+    BROWSE_CANCEL_Y = BROWSE_Y + BROWSE_H - 21,
+};
+
+typedef struct {
+    int kind;
+    char name[NAME_MAX + 2];
+    char *path;
+} BrowseEntry;
+
+typedef struct {
+    int open;
+    char dir[PATH_MAX];
+    BrowseEntry *entries;
+    int count, cap;
+    int focus, top;
+    int stick_y;
+    char status[80];
+    /* The file picked, for the caller to load. */
+    char chosen[PATH_MAX];
+} Browser;
+
+/* The game tree the world came from, and the folder of the game's own
+ * saved takes. */
+static char *game_root;
+
+static void saved_vault(char *out, size_t size)
+{
+    const char *state = getenv("XDG_STATE_HOME");
+    const char *home = getenv("HOME");
+    if (state && state[0] == '/')
+        snprintf(out, size, "%s/stunt-island/VAULT", state);
+    else if (home && home[0])
+        snprintf(out, size, "%s/.local/state/stunt-island/VAULT", home);
+    else
+        out[0] = 0;
+}
+
+static int is_dir(const char *path)
+{
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISDIR(info.st_mode);
+}
+
+static int is_film_name(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    return dot && (strcasecmp(dot, ".FLM") == 0 || strcasecmp(dot, ".TKE") == 0);
+}
+
+static void browse_free(Browser *b)
+{
+    for (int i = 0; i < b->count; i++)
+        free(b->entries[i].path);
+    free(b->entries);
+    b->entries = NULL;
+    b->count = b->cap = 0;
+}
+
+static void browse_add(Browser *b, int kind, const char *name, const char *path)
+{
+    if (b->count >= b->cap) {
+        int next = b->cap ? b->cap * 2 : 64;
+        BrowseEntry *grown = realloc(b->entries, (size_t)next * sizeof *grown);
+        if (!grown)
+            return;
+        b->entries = grown;
+        b->cap = next;
+    }
+    BrowseEntry *e = &b->entries[b->count++];
+    e->kind = kind;
+    snprintf(e->name, sizeof e->name, "%s", name);
+    e->path = path ? strdup(path) : NULL;
+}
+
+static int browse_order(const void *pa, const void *pb)
+{
+    const BrowseEntry *a = pa, *b = pb;
+    if (a->kind != b->kind)
+        return a->kind - b->kind;
+    if (a->kind < BROWSE_DIR)
+        return 0;
+    return strcasecmp(a->name, b->name);
+}
+
+static void browse_scroll(Browser *b)
+{
+    if (b->focus < 0)
+        b->focus = 0;
+    if (b->focus >= b->count)
+        b->focus = b->count ? b->count - 1 : 0;
+    if (b->focus < b->top)
+        b->top = b->focus;
+    if (b->focus >= b->top + BROWSE_ROWS)
+        b->top = b->focus - BROWSE_ROWS + 1;
+    int max_top = b->count > BROWSE_ROWS ? b->count - BROWSE_ROWS : 0;
+    if (b->top > max_top)
+        b->top = max_top;
+    if (b->top < 0)
+        b->top = 0;
+}
+
+/* Lists dir, or leaves the old listing and returns 0 if it cannot be
+ * read. focus_name, if listed, takes the focus. */
+static int browse_read(Browser *b, const char *dir, const char *focus_name)
+{
+    char real[PATH_MAX];
+    if (!realpath(dir, real))
+        return 0;
+    DIR *d = opendir(real);
+    if (!d)
+        return 0;
+    browse_free(b);
+    snprintf(b->dir, sizeof b->dir, "%s", real);
+    char place[PATH_MAX];
+    if (game_root) {
+        snprintf(place, sizeof place, "%s/VAULT", game_root);
+        if (is_dir(place))
+            browse_add(b, BROWSE_PLACE, "[Game vault]", place);
+    }
+    saved_vault(place, sizeof place);
+    if (place[0] && is_dir(place))
+        browse_add(b, BROWSE_PLACE, "[Saved takes]", place);
+    if (strcmp(real, "/") != 0)
+        browse_add(b, BROWSE_PARENT, "..", NULL);
+    struct dirent *ent;
+    while ((ent = readdir(d))) {
+        if (ent->d_name[0] == '.')
+            continue;
+        char path[PATH_MAX + NAME_MAX + 2];
+        snprintf(path, sizeof path, "%s/%s", real, ent->d_name);
+        struct stat info;
+        if (stat(path, &info))
+            continue;
+        if (S_ISDIR(info.st_mode))
+            browse_add(b, BROWSE_DIR, ent->d_name, NULL);
+        else if (S_ISREG(info.st_mode) && is_film_name(ent->d_name))
+            browse_add(b, BROWSE_FILE, ent->d_name, NULL);
+    }
+    closedir(d);
+    qsort(b->entries, (size_t)b->count, sizeof *b->entries, browse_order);
+    b->focus = 0;
+    for (int i = 0; i < b->count; i++)
+        if (b->entries[i].kind == BROWSE_FILE || b->entries[i].kind == BROWSE_DIR) {
+            b->focus = i;
+            break;
+        }
+    for (int i = 0; focus_name && i < b->count; i++)
+        if (b->entries[i].kind >= BROWSE_DIR && strcmp(b->entries[i].name, focus_name) == 0)
+            b->focus = i;
+    b->top = 0;
+    browse_scroll(b);
+    b->status[0] = 0;
+    return 1;
+}
+
+/* Opens on the folder of the current film, else the game's VAULT,
+ * else the saved takes, else the working directory. A second open
+ * keeps the folder of the first. */
+static void browse_open(Browser *b, SDL_Window *window, const char *film_path)
+{
+    b->open = 1;
+    b->stick_y = 0;
+    b->chosen[0] = 0;
+    SDL_SetWindowRelativeMouseMode(window, false);
+    if (b->dir[0] && browse_read(b, b->dir, NULL))
+        return;
+    char dir[PATH_MAX];
+    if (film_path) {
+        snprintf(dir, sizeof dir, "%s", film_path);
+        char *slash = strrchr(dir, '/');
+        if (slash)
+            *slash = 0;
+        else
+            snprintf(dir, sizeof dir, ".");
+        const char *base = strrchr(film_path, '/');
+        if (browse_read(b, dir, base ? base + 1 : film_path))
+            return;
+    }
+    if (game_root) {
+        snprintf(dir, sizeof dir, "%s/VAULT", game_root);
+        if (browse_read(b, dir, NULL))
+            return;
+    }
+    saved_vault(dir, sizeof dir);
+    if (dir[0] && browse_read(b, dir, NULL))
+        return;
+    browse_read(b, ".", NULL);
+}
+
+static void browse_parent(Browser *b)
+{
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof dir, "%s", b->dir);
+    char *slash = strrchr(dir, '/');
+    if (!slash)
+        return;
+    char name[NAME_MAX + 1];
+    snprintf(name, sizeof name, "%s", slash + 1);
+    if (slash == dir)
+        slash[1] = 0;
+    else
+        *slash = 0;
+    browse_read(b, dir, name);
+}
+
+/* Enters a folder, or picks a file into b->chosen. */
+static void browse_activate(Browser *b)
+{
+    if (b->focus < 0 || b->focus >= b->count)
+        return;
+    const BrowseEntry *e = &b->entries[b->focus];
+    char path[PATH_MAX + NAME_MAX + 2];
+    switch (e->kind) {
+    case BROWSE_PLACE:
+        snprintf(path, sizeof path, "%s", e->path);
+        browse_read(b, path, NULL);
+        break;
+    case BROWSE_PARENT:
+        browse_parent(b);
+        break;
+    case BROWSE_DIR:
+        snprintf(path, sizeof path, "%s/%s", strcmp(b->dir, "/") ? b->dir : "", e->name);
+        if (!browse_read(b, path, NULL))
+            snprintf(b->status, sizeof b->status, "Cannot open %.60s", e->name);
+        break;
+    default:
+        snprintf(b->chosen, sizeof b->chosen, "%s/%s", strcmp(b->dir, "/") ? b->dir : "",
+                 e->name);
+        break;
+    }
+}
+
+/* text, shortened from the left with "..." until it is at most
+ * width game pixels wide. */
+static void fit_left(char *out, size_t size, const char *text, int width)
+{
+    snprintf(out, size, "%s", text);
+    if (string_px(out) <= width)
+        return;
+    for (const char *p = text; *p; p++) {
+        snprintf(out, size, "...%s", p);
+        if (string_px(out) <= width)
+            return;
+    }
+}
+
+static void fit_right(char *out, size_t size, const char *text, int width)
+{
+    snprintf(out, size, "%s", text);
+    size_t len = strlen(out);
+    while (len && string_px(out) > width) {
+        out[--len] = 0;
+        if (len >= 3)
+            memcpy(out + len - 3, "...", 3);
+    }
+}
+
+static int build_browser(const Browser *b, int win_w, int win_h)
+{
+    if (!b->open)
+        return 0;
+    Frame43 f = frame43(win_w, win_h);
+    int n = vga_panel(0, &f, BROWSE_X, BROWSE_Y, BROWSE_W, BROWSE_H, "OPEN FILM");
+    char text[PATH_MAX];
+    fit_left(text, sizeof text, b->dir, BROWSE_W - 16);
+    n = vga_text(n, &f, BROWSE_X + 8, BROWSE_DIR_Y, text, ui_title_ink, ui_title_ink, NULL);
+    /* The list sits in a sunken black well. */
+    n = vga_rect(n, &f, BROWSE_LIST_X - 1, BROWSE_LIST_Y - 1, BROWSE_LIST_W + 2,
+                 BROWSE_LIST_H + 2, ui_panel_dark);
+    n = vga_rect(n, &f, BROWSE_LIST_X, BROWSE_LIST_Y, BROWSE_LIST_W + 1, BROWSE_LIST_H + 1,
+                 ui_panel_light);
+    n = vga_rect(n, &f, BROWSE_LIST_X, BROWSE_LIST_Y, BROWSE_LIST_W, BROWSE_LIST_H, ui_black);
+    int scroll = b->count > BROWSE_ROWS;
+    int text_w = BROWSE_LIST_W - 8 - (scroll ? 6 : 0);
+    for (int r = 0; r < BROWSE_ROWS && b->top + r < b->count; r++) {
+        int i = b->top + r;
+        const BrowseEntry *e = &b->entries[i];
+        int y = BROWSE_LIST_Y + 1 + r * BROWSE_ROW_H;
+        int focus = i == b->focus;
+        if (focus)
+            n = vga_rect(n, &f, BROWSE_LIST_X + 1, y, BROWSE_LIST_W - 2 - (scroll ? 6 : 0),
+                         BROWSE_ROW_H, ui_face);
+        char name[NAME_MAX + 2];
+        snprintf(name, sizeof name, "%s%s", e->name, e->kind == BROWSE_DIR ? "/" : "");
+        fit_right(text, sizeof text, name, text_w);
+        const float *ink = focus ? ui_white
+                           : e->kind == BROWSE_FILE ? ui_white
+                           : e->kind == BROWSE_PLACE ? ui_face_light
+                                                     : ui_panel_light;
+        n = vga_text(n, &f, BROWSE_LIST_X + 4, y + 1, text, ink, ink, NULL);
+    }
+    if (scroll) {
+        float track = (float)BROWSE_LIST_H - 4;
+        float thumb = track * BROWSE_ROWS / (float)b->count;
+        float at = track * (float)b->top / (float)b->count;
+        n = vga_rect(n, &f, BROWSE_LIST_X + BROWSE_LIST_W - 5, (float)BROWSE_LIST_Y + 2 + at, 3,
+                     thumb, ui_face_light);
+    }
+    if (!b->count)
+        n = vga_text(n, &f, BROWSE_LIST_X + 4, BROWSE_LIST_Y + 2, "(empty)", ui_panel_light,
+                     ui_panel_light, NULL);
+    const char *hint = b->status[0] ? b->status : "Enter or A opens, B cancels";
+    fit_right(text, sizeof text, hint, BROWSE_CANCEL_X - BROWSE_X - 12);
+    n = vga_text(n, &f, BROWSE_X + 8, BROWSE_CANCEL_Y + 3, text,
+                 b->status[0] ? ui_white : ui_title_ink, b->status[0] ? ui_white : ui_title_ink,
+                 NULL);
+    return vga_framed_button(n, &f, BROWSE_CANCEL_X, BROWSE_CANCEL_Y, BROWSE_CANCEL_W, "Cancel",
+                             0);
+}
+
+/* The entry under a point, -2 for Cancel, or -1 for none. */
+static int browse_hit(const Browser *b, float gx, float gy)
+{
+    if (gx >= BROWSE_CANCEL_X && gx < BROWSE_CANCEL_X + BROWSE_CANCEL_W &&
+        gy >= BROWSE_CANCEL_Y && gy < BROWSE_CANCEL_Y + MENU_BUTTON_H)
+        return -2;
+    if (gx < BROWSE_LIST_X || gx >= BROWSE_LIST_X + BROWSE_LIST_W || gy < BROWSE_LIST_Y + 1)
+        return -1;
+    int r = (int)((gy - BROWSE_LIST_Y - 1) / BROWSE_ROW_H);
+    if (r < 0 || r >= BROWSE_ROWS || b->top + r >= b->count)
+        return -1;
+    return b->top + r;
+}
+
+static void browse_move(Browser *b, int dy)
+{
+    if (!b->count)
+        return;
+    b->focus += dy;
+    if (b->focus < 0)
+        b->focus = 0;
+    if (b->focus >= b->count)
+        b->focus = b->count - 1;
+    browse_scroll(b);
+}
+
+/* Handles an event while the browser is open. */
+static void browse_event(Browser *b, SDL_Window *window, const SDL_Event *event)
+{
+    if (event->type == SDL_EVENT_KEY_DOWN) {
+        switch (event->key.key) {
+        case SDLK_ESCAPE:
+        case SDLK_O:
+            if (!event->key.repeat)
+                b->open = 0;
+            break;
+        case SDLK_UP:
+        case SDLK_W:
+            browse_move(b, -1);
+            break;
+        case SDLK_DOWN:
+        case SDLK_S:
+            browse_move(b, 1);
+            break;
+        case SDLK_PAGEUP:
+            browse_move(b, -(BROWSE_ROWS - 1));
+            break;
+        case SDLK_PAGEDOWN:
+            browse_move(b, BROWSE_ROWS - 1);
+            break;
+        case SDLK_HOME:
+            browse_move(b, -b->count);
+            break;
+        case SDLK_END:
+            browse_move(b, b->count);
+            break;
+        case SDLK_BACKSPACE:
+        case SDLK_LEFT:
+            browse_parent(b);
+            break;
+        case SDLK_RETURN:
+        case SDLK_KP_ENTER:
+        case SDLK_SPACE:
+        case SDLK_RIGHT:
+            if (!event->key.repeat)
+                browse_activate(b);
+            break;
+        default:
+            break;
+        }
+    } else if (event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        switch (event->gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_START:
+        case SDL_GAMEPAD_BUTTON_EAST:
+            b->open = 0;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP:
+            browse_move(b, -1);
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+            browse_move(b, 1);
+            break;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+            browse_move(b, -(BROWSE_ROWS - 1));
+            break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+            browse_move(b, BROWSE_ROWS - 1);
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+        case SDL_GAMEPAD_BUTTON_WEST:
+            browse_parent(b);
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+        case SDL_GAMEPAD_BUTTON_SOUTH:
+            browse_activate(b);
+            break;
+        default:
+            break;
+        }
+    } else if (event->type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+        if (event->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)
+            browse_move(b, stick_step(&b->stick_y, event->gaxis.value));
+    } else if (event->type == SDL_EVENT_MOUSE_WHEEL) {
+        b->top -= (int)event->wheel.y * 3;
+        int max_top = b->count > BROWSE_ROWS ? b->count - BROWSE_ROWS : 0;
+        b->top = b->top < 0 ? 0 : b->top > max_top ? max_top : b->top;
+        if (b->focus < b->top)
+            b->focus = b->top;
+        if (b->focus >= b->top + BROWSE_ROWS)
+            b->focus = b->top + BROWSE_ROWS - 1;
+    } else if (event->type == SDL_EVENT_MOUSE_MOTION) {
+        float gx, gy;
+        menu_mouse(window, event->motion.x, event->motion.y, &gx, &gy);
+        int i = browse_hit(b, gx, gy);
+        if (i >= 0)
+            b->focus = i;
+    } else if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        if (event->button.button == SDL_BUTTON_RIGHT) {
+            b->open = 0;
+            return;
+        }
+        if (event->button.button != SDL_BUTTON_LEFT)
+            return;
+        float gx, gy;
+        menu_mouse(window, event->button.x, event->button.y, &gx, &gy);
+        int i = browse_hit(b, gx, gy);
+        if (i == -2) {
+            b->open = 0;
+        } else if (i >= 0) {
+            b->focus = i;
+            browse_activate(b);
+        }
     }
 }
 
@@ -1848,6 +2393,13 @@ static void load_world(const char *res_dir)
 {
     free(world_res_dir);
     world_res_dir = strdup(res_dir);
+    /* The game tree holds RES, or is RES itself. */
+    char up[PATH_MAX];
+    snprintf(up, sizeof up, "%s/..", res_dir);
+    const char *base = strrchr(res_dir, '/');
+    base = base ? base + 1 : res_dir;
+    free(game_root);
+    game_root = realpath(strcasecmp(base, "RES") == 0 ? up : res_dir, NULL);
     mesh_load(res_dir);
     load_font(res_dir);
     char exe[1600];
@@ -1886,6 +2438,52 @@ static void load_meshes(const char *film_path, const char *res_dir)
         if (!dir[0])
             break;
     }
+}
+
+/* Reads and decodes a film, with the cameras its .SET adds. Without a
+ * world yet, the RES above the film supplies one. Returns 0, or 1
+ * with the reason in err. flags may be NULL. */
+static int open_film(const char *path, Film *film, unsigned *flags, char *err, size_t err_size)
+{
+    memset(film, 0, sizeof *film);
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        snprintf(err, err_size, "%s: %s", path, strerror(errno));
+        return 1;
+    }
+    long length = -1;
+    if (fseek(file, 0, SEEK_END) == 0)
+        length = ftell(file);
+    if (length < 0) {
+        snprintf(err, err_size, "%s: %s", path, strerror(errno));
+        fclose(file);
+        return 1;
+    }
+    rewind(file);
+    uint8_t *data = malloc(length ? (size_t)length : 1);
+    if (!data || fread(data, 1, (size_t)length, file) != (size_t)length) {
+        snprintf(err, err_size, "could not read %s", path);
+        free(data);
+        fclose(file);
+        return 1;
+    }
+    fclose(file);
+    if (flags)
+        *flags = length >= FILM_HEADER_SIZE ? rd16(data + FILM_FLAGS_OFFSET) : 0;
+    int ok = load_film(data, (size_t)length, film);
+    free(data);
+    if (!ok) {
+        snprintf(err, err_size, "%s is not a film this player understands", path);
+        free_film(film);
+        memset(film, 0, sizeof *film);
+        return 1;
+    }
+    snprintf(film->path, sizeof film->path, "%s", path);
+    load_set_cameras(film, path);
+    mark_film_cameras(film);
+    if (!world_res_dir)
+        load_meshes(path, NULL);
+    return 0;
 }
 
 /* GL's origin is the bottom row. SDL's surface origin is the top. */
@@ -3410,6 +4008,7 @@ static void draw_island(const Gl *gl, const float *view, const float *mvp, int v
 static void menu_open(Menu *menu, SDL_Window *window)
 {
     menu->open = 1;
+    menu->action = 0;
     menu->stick_x = 0;
     menu->stick_y = 0;
     SDL_SetWindowRelativeMouseMode(window, false);
@@ -3733,36 +4332,58 @@ static void stereo_label(char *label, size_t size, const View3d *v3d, int vr_liv
     }
 }
 
-static int play(Film *film, const int *capture_frame, const char *const *capture_path,
-                int capture_n, View3d v3d)
+/* What the menus ask the caller to do. */
+enum {
+    ACT_MODELS = 1,
+    ACT_OPEN,
+    ACT_BACK,
+};
+
+/* play and view_models return an exit status, or one of these. */
+enum {
+    APP_FILM = -1,
+    APP_BACK = -2,
+};
+
+/* The browser keeps its folder from one film to the next. */
+static Browser browser;
+
+/* Loads the browser's pick into next and closes the browser. Returns
+ * 1 when it loaded. A file that is not a film stays listed with a
+ * message. */
+static int browse_take(Browser *b, Film *next)
+{
+    if (!b->chosen[0])
+        return 0;
+    char err[PATH_MAX + 64];
+    if (open_film(b->chosen, next, NULL, err, sizeof err)) {
+        fprintf(stderr, "stunt-film: %s\n", err);
+        const char *base = strrchr(b->chosen, '/');
+        snprintf(b->status, sizeof b->status, "Not a film: %.60s", base ? base + 1 : b->chosen);
+        b->chosen[0] = 0;
+        return 0;
+    }
+    b->chosen[0] = 0;
+    b->open = 0;
+    return 1;
+}
+
+static int view_models(const Gl *glp, unsigned start_shape, int start_place,
+                       const char *shot_path, const float *start_orbit, int nested, int browse,
+                       const char *film_path, Film *next);
+
+/* Plays film in the window of glp. Returns 0 on quit, 1 on an error,
+ * or APP_FILM with the film picked in the browser in next. The 3D
+ * settings carry over to the next film. */
+static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
+                const char *const *capture_path, int capture_n, View3d *v3d_io, Film *next)
 {
     int capturing = capture_n > 0;
-    Gl gl;
-    if (v3d.vr == 1) {
-        vr_preload();
-        /* OpenXR's OpenGL binding wants GLX or EGL on X11. SDL would
-         * pick Wayland where it can. */
-        const char *driver = getenv("SDL_VIDEO_DRIVER");
-        if (!driver || !driver[0])
-            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
-    }
-    int opened = gl_open(&gl, film->title[0] ? film->title : "stunt-film", capturing,
-                         v3d.vr != 0);
-    if (opened)
-        return opened;
-    Vr *vr = NULL;
-    if (v3d.vr) {
-        vr = vr_open(film->title[0] ? film->title : "stunt-film", v3d.vr == 2);
-        if (!vr) {
-            gl_close(&gl);
-            return 1;
-        }
-        fprintf(stderr, "stunt-film: VR: %s\n", vr_description(vr));
-        /* xrWaitFrame paces the frames. */
-        if (!capturing)
-            SDL_GL_SetSwapInterval(0);
-    }
+    Gl gl = *glp;
+    View3d v3d = *v3d_io;
+    int result = 0;
     SDL_Window *window = gl.window;
+    SDL_SetWindowTitle(window, film->title[0] ? film->title : "stunt-film");
     GLint mvp_loc = gl.mvp;
     GLuint textures[256] = {0};
     MeshBillboard *billboards = NULL;
@@ -3795,7 +4416,14 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     int full_bright = 0;
     float vr_scale = 1.f;
     int vr_level = 1;
-    Menu menu = {.value = {[MENU_ASPECT] = &aspect43, [MENU_WIRE] = &wire}};
+    Menu menu = {0};
+    menu_option(&menu, "Aspect ratio", &aspect43, "Full", "4:3");
+    menu_option(&menu, "Wireframe", &wire, "Off", "On");
+    menu_option(&menu, "Brightness", &full_bright, "Film", "Full");
+    menu_action(&menu, "Model viewer", ACT_MODELS);
+    menu_action(&menu, "Open film...", ACT_OPEN);
+    browser.open = 0;
+    int want_models = 0;
     int capture_i = 0;
     FreeCam cam = {0};
     cam.zoom = FLIGHT_DEFAULT_ZOOM;
@@ -3818,25 +4446,50 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         while (!capturing && SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT)
                 running = 0;
-            if (menu.open) {
+            if (menu.open || browser.open) {
                 if (event.type == SDL_EVENT_GAMEPAD_REMOVED ||
                     event.type == SDL_EVENT_GAMEPAD_ADDED) {
                     /* Handled below. */
                 } else if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
                     continue;
                 } else {
-                    if (!(event.type >= SDL_EVENT_GAMEPAD_AXIS_MOTION &&
-                          event.type <= SDL_EVENT_GAMEPAD_BUTTON_UP) ||
-                        (pad && event.gbutton.which == SDL_GetGamepadID(pad)))
+                    int ours = !(event.type >= SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+                                 event.type <= SDL_EVENT_GAMEPAD_BUTTON_UP) ||
+                               (pad && event.gbutton.which == SDL_GetGamepadID(pad));
+                    if (browser.open) {
+                        if (ours)
+                            browse_event(&browser, window, &event);
+                        if (browse_take(&browser, next)) {
+                            result = APP_FILM;
+                            running = 0;
+                            break;
+                        }
+                        if (!browser.open)
+                            menu_close(window, &cam);
+                        continue;
+                    }
+                    if (ours)
                         menu_event(&menu, window, &event);
-                    if (!menu.open)
-                        menu_close(window, &cam);
+                    if (!menu.open) {
+                        if (menu.action == ACT_OPEN)
+                            browse_open(&browser, window, film->path);
+                        else if (menu.action == ACT_MODELS)
+                            want_models = 1;
+                        else
+                            menu_close(window, &cam);
+                        menu.action = 0;
+                    }
                     continue;
                 }
             }
             if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_M &&
                 !event.key.repeat) {
                 menu_open(&menu, window);
+                continue;
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_O &&
+                !event.key.repeat) {
+                browse_open(&browser, window, film->path);
                 continue;
             }
             if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
@@ -3939,6 +4592,24 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 }
             }
         }
+        if (!running)
+            break;
+        if (want_models) {
+            /* The viewer runs in this window and comes back to the
+             * film where it was, starting on the followed object. */
+            want_models = 0;
+            film_audio_update(audio, film_time, false);
+            unsigned shape = shape_at(&film->slots[chase], film_time);
+            int r = view_models(&gl, shape, -1, NULL, NULL, 1, 0, film->path, next);
+            if (r != APP_BACK) {
+                result = r;
+                break;
+            }
+            SDL_SetWindowTitle(window, film->title[0] ? film->title : "stunt-film");
+            menu_close(window, &cam);
+            last = SDL_GetTicks();
+            continue;
+        }
         if (cam.eat_mouse)
             cam.eat_mouse--;
         if (!capturing) {
@@ -3946,8 +4617,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             dt = (double)(now - last) / 1000.0;
             last = now;
             double pad_dt = dt > 0.1 ? 0.1 : dt;
-            /* The menu owns the gamepad while it is open. */
-            SDL_Gamepad *play_pad = menu.open ? NULL : pad;
+            /* The menu and the browser own the gamepad while open. */
+            SDL_Gamepad *play_pad = menu.open || browser.open ? NULL : pad;
             seek_pad(play_pad, &film_time, pad_dt, &pad_seek, &pad_seek_until);
             step_pad(play_pad, &film_time, pad_dt, &pad_step, &pad_step_until, &paused);
             if (!paused)
@@ -4038,7 +4709,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 free_seed(&cam, view, hx, hy, hz, film_view, eye_x, eye_y, eye_z, shot.zoom);
             }
             float step_dt = dt > 0.1 ? 0.1f : (float)dt;
-            if (!menu.open)
+            if (!menu.open && !browser.open)
                 free_move(&cam, pad, step_dt);
             free_view(&cam, aspect, view, &fovy);
         }
@@ -4277,9 +4948,10 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, pm);
                 if (!cam.on)
                     draw_tris(title_verts, build_title(film, film_time, PANEL_W, PANEL_H));
-                if (paused || menu.open)
+                if (paused || menu.open || browser.open)
                     draw_tris(hud, build_hud(hud, 4096, film, film_time, label, PANEL_W));
                 draw_tris(title_verts, build_menu(&menu, PANEL_W, PANEL_H));
+                draw_tris(title_verts, build_browser(&browser, PANEL_W, PANEL_H));
             }
             vr_end_frame(vr);
             glViewport(0, 0, w, h);
@@ -4335,11 +5007,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         if (capturing) {
             glFinish();
             if (save_bmp(capture_path[capture_i], w, h)) {
-                free(billboards);
-                free(circles);
-                vr_close(vr);
-                gl_close(&gl);
-                return 1;
+                result = 1;
+                break;
             }
             fprintf(stderr, "frame %d camera %d zoom %d -> %s\n",
                     frame, shot.camera, shot.zoom, capture_path[capture_i]);
@@ -4353,6 +5022,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         glUniformMatrix4fv(mvp_loc, 1, GL_FALSE, hud_m);
         draw_tris(hud, build_hud(hud, 4096, film, film_time, label, (float)w));
         draw_tris(title_verts, build_menu(&menu, w, h));
+        draw_tris(title_verts, build_browser(&browser, w, h));
         SDL_GL_SwapWindow(window);
     }
     film_audio_close(audio);
@@ -4361,9 +5031,8 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
     free(billboards);
     free(circles);
     glDeleteTextures(256, textures);
-    vr_close(vr);
-    gl_close(&gl);
-    return 0;
+    *v3d_io = v3d;
+    return result;
 }
 
 /* The model viewer shows one RES shape at a time, either alone on an
@@ -4576,6 +5245,59 @@ static char hex_digit(SDL_Scancode code)
     return 0;
 }
 
+/* Steps to the next or previous shape, or with by_archive to the
+ * first shape of the next or previous archive. */
+static void model_step(ModelList *list, int dir, int by_archive)
+{
+    int at = list->current;
+    unsigned archive = list->ids[at] >> 8;
+    if (!by_archive) {
+        at = (at + dir + list->count) % list->count;
+    } else if (dir > 0) {
+        while (at < list->count && list->ids[at] >> 8 == archive)
+            at++;
+        if (at >= list->count)
+            at = 0;
+    } else {
+        while (at > 0 && list->ids[at - 1] >> 8 == archive)
+            at--;
+        at = (at - 1 + list->count) % list->count;
+        archive = list->ids[at] >> 8;
+        while (at > 0 && list->ids[at - 1] >> 8 == archive)
+            at--;
+    }
+    list->current = at;
+    list->place = -1;
+}
+
+/* A pair of gamepad buttons fires once when pressed, then repeats
+ * while held. Returns -1 for minus, 1 for plus, or 0. */
+static int pad_repeat(SDL_Gamepad *pad, SDL_GamepadButton minus, SDL_GamepadButton plus,
+                      double dt, int *held, double *until)
+{
+    int dir = 0;
+    if (pad) {
+        if (SDL_GetGamepadButton(pad, plus))
+            dir++;
+        if (SDL_GetGamepadButton(pad, minus))
+            dir--;
+    }
+    if (!dir) {
+        *held = 0;
+        return 0;
+    }
+    if (dir != *held) {
+        *held = dir;
+        *until = 0.40;
+        return dir;
+    }
+    *until -= dt;
+    if (*until > 0)
+        return 0;
+    *until = 0.12;
+    return dir;
+}
+
 static void orbit_reset(Orbit *orbit, const Bounds *b)
 {
     orbit->yaw = 0.6f;
@@ -4585,17 +5307,25 @@ static void orbit_reset(Orbit *orbit, const Bounds *b)
         orbit->distance = 12.f;
 }
 
-static int view_models(unsigned start_shape, int start_place, const char *shot_path,
-                       const float *start_orbit)
+/* The model viewer in the window of glp. nested means the film player
+ * called it, so Escape, B, and the menu go back to the film with
+ * APP_BACK. browse opens the file browser first. Returns 0 on quit, an
+ * error status, or APP_FILM with the film picked in the browser in
+ * next. */
+static int view_models(const Gl *glp, unsigned start_shape, int start_place,
+                       const char *shot_path, const float *start_orbit, int nested, int browse,
+                       const char *film_path, Film *next)
 {
     ModelList list;
     if (!model_list(&list)) {
         fprintf(stderr, "stunt-film: no models found\n");
-        return 1;
+        return nested ? APP_BACK : 1;
     }
     if (start_shape) {
         list.current = model_find(&list, start_shape);
-        if (list.current < 0) {
+        if (list.current < 0 && nested) {
+            list.current = 0;
+        } else if (list.current < 0) {
             fprintf(stderr, "stunt-film: shape %04x has no mesh\n", start_shape);
             free(list.ids);
             return 2;
@@ -4613,13 +5343,14 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
         list.place = start_place;
     }
     int capturing = shot_path != NULL;
-    Gl gl;
-    int opened = gl_open(&gl, "stunt-film models", capturing, 0);
-    if (opened) {
-        free(list.ids);
-        free(list.places);
-        return opened;
+    Gl gl = *glp;
+    SDL_SetWindowTitle(gl.window, "stunt-film models");
+    SDL_Gamepad *pad = NULL;
+    if (!capturing) {
+        SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+        open_gamepad(&pad);
     }
+    int result = 0;
     GLuint textures[256] = {0};
     glDisable(GL_CULL_FACE);
     Orbit orbit;
@@ -4635,6 +5366,21 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
     FreeCam cam = {0};
     cam.zoom = FLIGHT_DEFAULT_ZOOM;
     int wire = 0, box = 1, changed = 0;
+    int island = 0, free_on = 0;
+    Menu menu = {0};
+    menu_option(&menu, "Wireframe", &wire, "Off", "On");
+    menu_option(&menu, "Bounding box", &box, "Off", "On");
+    menu_option(&menu, "Paint steps", &tint_steps, "Off", "On");
+    menu_option(&menu, "View", &island, "Alone", "Island");
+    menu_option(&menu, "Free camera", &free_on, "Off", "On");
+    menu_action(&menu, "Open film...", ACT_OPEN);
+    if (nested)
+        menu_action(&menu, "Back to film", ACT_BACK);
+    browser.open = 0;
+    if (browse)
+        browse_open(&browser, gl.window, film_path);
+    int pad_shape = 0, pad_archive = 0, pad_place = 0;
+    double pad_shape_until = 0, pad_archive_until = 0, pad_place_until = 0;
     int entering = 0;
     char entry[8] = {0};
     char status[64] = {0};
@@ -4648,9 +5394,110 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
     int running = 1;
     while (running) {
         SDL_Event event;
-        while (!capturing && SDL_PollEvent(&event)) {
-            if (event.type == SDL_EVENT_QUIT)
+        while (running && !capturing && SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_QUIT) {
                 running = 0;
+                result = 0;
+                break;
+            }
+            if (event.type == SDL_EVENT_GAMEPAD_REMOVED && pad &&
+                event.gdevice.which == SDL_GetGamepadID(pad)) {
+                SDL_CloseGamepad(pad);
+                pad = NULL;
+                open_gamepad(&pad);
+                continue;
+            }
+            if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
+                open_gamepad(&pad);
+                continue;
+            }
+            int ours = !(event.type >= SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+                         event.type <= SDL_EVENT_GAMEPAD_BUTTON_UP) ||
+                       (pad && event.gbutton.which == SDL_GetGamepadID(pad));
+            if (!ours)
+                continue;
+            if (browser.open) {
+                if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED)
+                    continue;
+                browse_event(&browser, gl.window, &event);
+                if (browse_take(&browser, next)) {
+                    result = APP_FILM;
+                    running = 0;
+                    break;
+                }
+                if (!browser.open)
+                    menu_close(gl.window, &cam);
+                continue;
+            }
+            if (menu.open) {
+                if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED)
+                    continue;
+                menu_event(&menu, gl.window, &event);
+                if (island != (list.place >= 0)) {
+                    list.place = island && list.place_count ? 0 : -1;
+                    island = list.place >= 0;
+                    changed = 2;
+                }
+                if (menu.open)
+                    continue;
+                if (menu.action == ACT_OPEN) {
+                    browse_open(&browser, gl.window, film_path);
+                } else if (menu.action == ACT_BACK) {
+                    result = APP_BACK;
+                    running = 0;
+                    break;
+                } else if (free_on != cam.on) {
+                    free_set(gl.window, &cam, free_on);
+                } else {
+                    menu_close(gl.window, &cam);
+                }
+                menu.action = 0;
+                continue;
+            }
+            int open_menu =
+                (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_M && !entering &&
+                 !event.key.repeat) ||
+                (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+                 event.button.button == SDL_BUTTON_RIGHT) ||
+                (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                 event.gbutton.button == SDL_GAMEPAD_BUTTON_START);
+            if (open_menu) {
+                island = list.place >= 0;
+                free_on = cam.on;
+                menu_open(&menu, gl.window);
+                continue;
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_O && !entering &&
+                !event.key.repeat) {
+                browse_open(&browser, gl.window, film_path);
+                continue;
+            }
+            if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+                switch (event.gbutton.button) {
+                case SDL_GAMEPAD_BUTTON_BACK:
+                    free_set(gl.window, &cam, !cam.on);
+                    break;
+                case SDL_GAMEPAD_BUTTON_SOUTH:
+                    orbit_reset(&orbit, &bounds);
+                    cam.ready = 0;
+                    break;
+                case SDL_GAMEPAD_BUTTON_NORTH:
+                    list.place = list.place >= 0 || !list.place_count ? -1 : 0;
+                    changed = 2;
+                    break;
+                case SDL_GAMEPAD_BUTTON_EAST:
+                    if (nested) {
+                        result = APP_BACK;
+                        running = 0;
+                    }
+                    break;
+                default:
+                    break;
+                }
+                if (!running)
+                    break;
+                continue;
+            }
             if (event.type == SDL_EVENT_KEY_DOWN && entering) {
                 SDL_Keycode key = event.key.key;
                 size_t used = strlen(entry);
@@ -4679,33 +5526,16 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
             if (event.type == SDL_EVENT_KEY_DOWN) {
                 SDL_Keycode key = event.key.key;
                 int shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
-                if (key == SDLK_ESCAPE)
+                if (key == SDLK_ESCAPE) {
+                    result = nested ? APP_BACK : 0;
                     running = 0;
+                    break;
+                }
                 SDL_Scancode code = event.key.scancode;
-                int next = key == SDLK_PAGEDOWN || code == SDL_SCANCODE_RIGHTBRACKET;
-                int prev = key == SDLK_PAGEUP || code == SDL_SCANCODE_LEFTBRACKET;
-                if (next || prev) {
-                    int at = list.current;
-                    unsigned archive = list.ids[at] >> 8;
-                    if (!shift) {
-                        at = (at + (next ? 1 : -1) + list.count) % list.count;
-                    } else if (next) {
-                        /* The first model of the next archive. */
-                        while (at < list.count && list.ids[at] >> 8 == archive)
-                            at++;
-                        if (at >= list.count)
-                            at = 0;
-                    } else {
-                        /* The first model of the previous archive. */
-                        while (at > 0 && list.ids[at - 1] >> 8 == archive)
-                            at--;
-                        at = (at - 1 + list.count) % list.count;
-                        archive = list.ids[at] >> 8;
-                        while (at > 0 && list.ids[at - 1] >> 8 == archive)
-                            at--;
-                    }
-                    list.current = at;
-                    list.place = -1;
+                int step_next = key == SDLK_PAGEDOWN || code == SDL_SCANCODE_RIGHTBRACKET;
+                int step_prev = key == SDLK_PAGEUP || code == SDL_SCANCODE_LEFTBRACKET;
+                if (step_next || step_prev) {
+                    model_step(&list, step_next ? 1 : -1, shift);
                     changed = 1;
                 }
                 if (key == SDLK_HOME) {
@@ -4770,8 +5600,52 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
                 cam.eat_mouse = 2;
             }
         }
+        if (!running)
+            break;
         if (cam.eat_mouse)
             cam.eat_mouse--;
+        Uint64 now = SDL_GetTicks();
+        float dt = (float)(now - last) / 1000.f;
+        if (dt > 0.1f)
+            dt = 0.1f;
+        last = now;
+        /* LB and RB step through the shapes, the d-pad's left and right
+         * through the archives, and its up and down through the
+         * placements. The right stick orbits, and the left stick and
+         * the triggers zoom. The free camera takes the sticks and the
+         * triggers. */
+        SDL_Gamepad *view_pad = menu.open || browser.open || entering ? NULL : pad;
+        int dir = pad_repeat(view_pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
+                             SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, dt, &pad_shape, &pad_shape_until);
+        if (dir) {
+            model_step(&list, dir, 0);
+            changed = 1;
+        }
+        dir = pad_repeat(view_pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, dt,
+                         &pad_archive, &pad_archive_until);
+        if (dir) {
+            model_step(&list, dir, 1);
+            changed = 1;
+        }
+        dir = pad_repeat(view_pad, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN, dt,
+                         &pad_place, &pad_place_until);
+        if (dir && list.place_count) {
+            list.place = list.place < 0 ? 0
+                         : (list.place + dir + list.place_count) % list.place_count;
+            changed = 2;
+        }
+        if (view_pad && !cam.on) {
+            float rx = stick_unit(SDL_GetGamepadAxis(view_pad, SDL_GAMEPAD_AXIS_RIGHTX));
+            float ry = stick_unit(SDL_GetGamepadAxis(view_pad, SDL_GAMEPAD_AXIS_RIGHTY));
+            float lx = stick_unit(SDL_GetGamepadAxis(view_pad, SDL_GAMEPAD_AXIS_LEFTX));
+            float ly = stick_unit(SDL_GetGamepadAxis(view_pad, SDL_GAMEPAD_AXIS_LEFTY));
+            float in = stick_unit(SDL_GetGamepadAxis(view_pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) -
+                       stick_unit(SDL_GetGamepadAxis(view_pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER)) -
+                       ly;
+            orbit.yaw -= (rx + lx) * FREE_STICK * dt;
+            orbit.pitch -= ry * FREE_STICK * dt;
+            orbit.distance *= powf(0.25f, in * dt);
+        }
         if (orbit.pitch > FREE_PITCH_MAX)
             orbit.pitch = FREE_PITCH_MAX;
         if (orbit.pitch < -FREE_PITCH_MAX)
@@ -4814,16 +5688,13 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
         if (cam.on) {
             if (!cam.ready)
                 free_seed(&cam, view, eye[0], eye[1], eye[2], 1, 0, 0, 0, FLIGHT_DEFAULT_ZOOM);
-            Uint64 now = SDL_GetTicks();
-            float dt = (float)(now - last) / 1000.f;
-            if (!entering)
-                free_move(&cam, NULL, dt > 0.1f ? 0.1f : dt);
+            if (!entering && !menu.open && !browser.open)
+                free_move(&cam, view_pad, dt);
             free_view(&cam, aspect, view, &fovy);
             eye[0] = cam.x;
             eye[1] = cam.y;
             eye[2] = cam.z;
         }
-        last = SDL_GetTicks();
 
         glUseProgram(gl.program);
         /* The model viewer shows the shapes at noon. */
@@ -4981,10 +5852,8 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
             if (!failed)
                 fprintf(stderr, "%s\n%s\n%s\n%s -> %s\n", text[0], text[1], text[2],
                         text[3], shot_path);
-            gl_close(&gl);
-            free(list.ids);
-            free(list.places);
-            return failed ? 1 : 0;
+            result = failed ? 1 : 0;
+            break;
         }
         float hud_m[16];
         ortho(hud_m, (float)w, (float)h);
@@ -4998,8 +5867,13 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
             bind_colored(hud);
             glDrawArrays(GL_TRIANGLES, 0, nhud);
         }
+        draw_tris(title_verts, build_menu(&menu, w, h));
+        draw_tris(title_verts, build_browser(&browser, w, h));
         SDL_GL_SwapWindow(gl.window);
     }
+    free_set(gl.window, &cam, 0);
+    if (pad)
+        SDL_CloseGamepad(pad);
     for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
         free(obj_verts[rank]);
     free(lines);
@@ -5008,8 +5882,7 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
     free(list.ids);
     free(list.places);
     glDeleteTextures(256, textures);
-    gl_close(&gl);
-    return 0;
+    return result;
 }
 
 static void print_help(void)
@@ -5019,6 +5892,7 @@ static void print_help(void)
          "Usage: stunt-film [OPTIONS] FILM [GAME]\n"
          "       stunt-film --model ID [MODEL OPTIONS] [GAME]\n"
          "       stunt-film --list-models [GAME]\n"
+         "       stunt-film GAME\n"
          "\n"
          "  FILM          A .FLM film or a .TKE take.\n"
          "  GAME          Game directory, or the GOG setup_stunt_island_*.exe\n"
@@ -5027,7 +5901,8 @@ static void print_help(void)
          "                Shapes are read from RES. Without GAME, RES is sought\n"
          "                above the film. The island and the sky come from\n"
          "                STUNT.EXE and the SPRITES.RES palette. Title cards\n"
-         "                use PFONT.BIN from that tree.\n"
+         "                use PFONT.BIN from that tree. GAME alone opens the\n"
+         "                model viewer with the film browser.\n"
          "\n"
          "Options:\n"
          "  -h, --help       Show this help and exit.\n"
@@ -5088,7 +5963,15 @@ static void print_help(void)
          "Right pick a choice, and Enter, Space, A, or a click steps it.\n"
          "Escape, M, B, Start, or OK closes the menu. Aspect ratio Full\n"
          "fills the window. 4:3 keeps the game's screen shape with black\n"
-         "bars. Wireframe matches L.\n"
+         "bars. Wireframe matches L, and Brightness Full matches B.\n"
+         "Model viewer opens the model viewer at the followed object, and\n"
+         "its menu or Escape comes back to the film. Open film..., or O,\n"
+         "browses for a .FLM or .TKE. [Game vault] and [Saved takes] jump\n"
+         "to the game's VAULT and the takes the game saved. Up and Down,\n"
+         "the d-pad, the left stick, the wheel, or the mouse pick a file,\n"
+         "PageUp, PageDown, LB, and RB page, Enter, Right, A, or a click\n"
+         "opens it, Backspace, Left, or X goes up a folder, and Escape, O,\n"
+         "B, Start, or the right mouse button cancels.\n"
          "3 cycles the 3D modes. PageUp and PageDown widen and narrow the\n"
          "eye distance, and Home and End move the convergence nearer and\n"
          "farther. In VR, PageUp and PageDown grow and shrink the world,\n"
@@ -5104,7 +5987,14 @@ static void print_help(void)
          "arrows, a left drag, and the wheel orbit and zoom. + and - zoom.\n"
          "F toggles the free camera. L toggles a wireframe, K tints the\n"
          "painter steps, H toggles the bounding box, and R resets the view.\n"
-         "Escape quits.");
+         "On a gamepad, LB and RB step the shapes, the d-pad's left and\n"
+         "right the archives, and its up and down the placements. The\n"
+         "right stick orbits, and the left stick and the triggers zoom. A\n"
+         "resets the view, Y switches alone and in place, and Back toggles\n"
+         "the free camera. M, the right mouse button, or Start opens the\n"
+         "debug menu with the same switches, Open film..., and Back to\n"
+         "film. O opens the film browser. Escape, or B, goes back to the\n"
+         "film, or quits when there is none.");
 }
 
 static void use_software_mesa(void)
@@ -5308,6 +6198,21 @@ int main(int argc, char **argv)
                         "See --help.\n");
         return 2;
     }
+    /* A game directory or installer alone opens the file browser over
+     * the model viewer. */
+    int browse = 0;
+    if (path && !game && !models && !list && !dump && !capture_n) {
+        struct stat info;
+        if (stat(path, &info) == 0 && (S_ISDIR(info.st_mode) || is_inno_setup(path))) {
+            game = path;
+            path = NULL;
+            models = 1;
+            browse = 1;
+        }
+    }
+    Film film;
+    memset(&film, 0, sizeof film);
+    unsigned flags = 0;
     if (models || list) {
         if (dump || capture_n || v3d.vr || v3d.stereo != STEREO_OFF) {
             fprintf(stderr, "stunt-film: --model and --list-models take no film options. "
@@ -5320,6 +6225,7 @@ int main(int argc, char **argv)
         }
         if (!game)
             game = path;
+        path = NULL;
         if (!game) {
             fprintf(stderr, "stunt-film: --model and --list-models need GAME. See --help.\n");
             return 2;
@@ -5331,67 +6237,31 @@ int main(int argc, char **argv)
         free(res_dir);
         if (list)
             return list_models();
-        int fallback = 0;
-        if (shot && !getenv("STUNT_FILM_UNDER_XVFB")) {
-            const char *display = getenv("DISPLAY");
-            const char *driver = getenv("SDL_VIDEO_DRIVER");
-            if ((!display || !display[0]) && (!driver || !driver[0])) {
-                use_software_mesa();
-                setenv("SDL_VIDEO_DRIVER", "offscreen", 1);
-                fallback = 1;
-            }
+    } else {
+        if (!path) {
+            fprintf(stderr, "stunt-film: expected a .FLM or .TKE. See --help.\n");
+            return 2;
         }
-        int status = view_models(model_shape, (int)model_place, shot,
-                                 has_orbit ? orbit : NULL);
-        if (status == 3 && fallback)
-            return relaunch_xvfb(argc, argv);
-        return status;
+        char *res_dir = NULL;
+        if (game && resolve_game(game, &res_dir))
+            return 1;
+        if (res_dir)
+            load_world(res_dir);
+        free(res_dir);
+        char err[PATH_MAX + 64];
+        if (open_film(path, &film, &flags, err, sizeof err)) {
+            fprintf(stderr, "%s\n", err);
+            return 1;
+        }
+        if (dump) {
+            int status = dump_film(&film, flags);
+            free_film(&film);
+            return status;
+        }
     }
-    if (!path) {
-        fprintf(stderr, "stunt-film: expected a .FLM or .TKE. See --help.\n");
-        return 2;
-    }
-    FILE *file = fopen(path, "rb");
-    if (!file) {
-        perror(path);
-        return 1;
-    }
-    if (fseek(file, 0, SEEK_END) != 0) {
-        perror(path);
-        return 1;
-    }
-    long length = ftell(file);
-    if (length < 0) {
-        perror(path);
-        return 1;
-    }
-    rewind(file);
-    uint8_t *data = malloc((size_t)length);
-    if (!data || fread(data, 1, (size_t)length, file) != (size_t)length) {
-        fprintf(stderr, "could not read %s\n", path);
-        return 1;
-    }
-    fclose(file);
-    Film film;
-    unsigned flags = length >= FILM_HEADER_SIZE ? rd16(data + FILM_FLAGS_OFFSET) : 0;
-    if (!load_film(data, (size_t)length, &film)) {
-        fprintf(stderr, "%s is not a film this player understands\n", path);
-        free_film(&film);
-        free(data);
-        return 1;
-    }
-    free(data);
-    load_set_cameras(&film, path);
-    mark_film_cameras(&film);
-    char *res_dir = NULL;
-    if (game && resolve_game(game, &res_dir)) {
-        free_film(&film);
-        return 1;
-    }
-    load_meshes(path, res_dir);
-    free(res_dir);
+    int capturing = capture_n > 0 || shot;
     int fallback = 0;
-    if (capture_n && !getenv("STUNT_FILM_UNDER_XVFB")) {
+    if (capturing && !getenv("STUNT_FILM_UNDER_XVFB")) {
         const char *display = getenv("DISPLAY");
         const char *driver = getenv("SDL_VIDEO_DRIVER");
         if ((!display || !display[0]) && (!driver || !driver[0])) {
@@ -5400,10 +6270,56 @@ int main(int argc, char **argv)
             fallback = 1;
         }
     }
-    int status = dump ? dump_film(&film, flags)
-                      : play(&film, capture_frame, capture_path, capture_n, v3d);
-    free_film(&film);
-    if (status == 3 && fallback)
-        return relaunch_xvfb(argc, argv);
+    if (v3d.vr == 1) {
+        vr_preload();
+        /* OpenXR's OpenGL binding wants GLX or EGL on X11. SDL would
+         * pick Wayland where it can. */
+        const char *driver = getenv("SDL_VIDEO_DRIVER");
+        if (!driver || !driver[0])
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
+    }
+    /* One window serves the films and the model viewer. OpenXR
+     * runtimes take desktop OpenGL, not GLES. */
+    Gl gl;
+    int status = gl_open(&gl, "stunt-film", capturing, v3d.vr != 0);
+    if (status) {
+        free_film(&film);
+        if (status == 3 && fallback)
+            return relaunch_xvfb(argc, argv);
+        return status;
+    }
+    Vr *vr = NULL;
+    if (v3d.vr) {
+        vr = vr_open("stunt-film", v3d.vr == 2);
+        if (!vr) {
+            free_film(&film);
+            gl_close(&gl);
+            return 1;
+        }
+        fprintf(stderr, "stunt-film: VR: %s\n", vr_description(vr));
+        /* xrWaitFrame paces the frames. */
+        if (!capturing)
+            SDL_GL_SetSwapInterval(0);
+    }
+    int have_film = !models;
+    for (;;) {
+        Film next;
+        memset(&next, 0, sizeof next);
+        if (have_film)
+            status = play(&gl, vr, &film, capture_frame, capture_path, capture_n, &v3d, &next);
+        else
+            status = view_models(&gl, model_shape, (int)model_place, shot,
+                                 has_orbit ? orbit : NULL, 0, browse, NULL, &next);
+        if (status != APP_FILM)
+            break;
+        if (have_film)
+            free_film(&film);
+        film = next;
+        have_film = 1;
+    }
+    if (have_film)
+        free_film(&film);
+    vr_close(vr);
+    gl_close(&gl);
     return status;
 }
