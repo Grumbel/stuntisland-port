@@ -13,6 +13,7 @@
 #include "film-audio.h"
 #include "island.h"
 #include "mesh.h"
+#include "video.h"
 #include "vr.h"
 
 #include <SDL3/SDL.h>
@@ -4446,6 +4447,9 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
         while (!capturing && SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT)
                 running = 0;
+            if (event.type == SDL_EVENT_KEY_DOWN &&
+                stunt_video_fullscreen_key(window, &event.key))
+                continue;
             if (menu.open || browser.open) {
                 if (event.type == SDL_EVENT_GAMEPAD_REMOVED ||
                     event.type == SDL_EVENT_GAMEPAD_ADDED) {
@@ -5400,6 +5404,9 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
                 result = 0;
                 break;
             }
+            if (event.type == SDL_EVENT_KEY_DOWN &&
+                stunt_video_fullscreen_key(gl.window, &event.key))
+                continue;
             if (event.type == SDL_EVENT_GAMEPAD_REMOVED && pad &&
                 event.gdevice.which == SDL_GetGamepadID(pad)) {
                 SDL_CloseGamepad(pad);

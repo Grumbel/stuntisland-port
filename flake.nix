@@ -100,7 +100,7 @@ HELP
           };
           frame-viewer = mkNative "stunt-frame-viewer" "frame-viewer.c video.c"
             [ pkgs.sdl3 ] "sdl3";
-          film-player = (mkNative "stunt-film" "film-player.c film-audio.c mesh.c island.c mz.c signature.c vr.c"
+          film-player = (mkNative "stunt-film" "film-player.c film-audio.c mesh.c island.c mz.c signature.c vr.c video.c"
             [ pkgs.sdl3 pkgs.libglvnd pkgs.unicorn pkgs.fluidsynth pkgs.openxr-loader ]
             "sdl3 glesv2 unicorn fluidsynth openxr").overrideAttrs (old: {
               nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.makeWrapper ];
