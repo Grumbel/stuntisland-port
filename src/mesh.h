@@ -126,6 +126,8 @@ int mesh_load(const char *res_dir);
 const Mesh *mesh_shape(unsigned shape);
 
 typedef struct {
+    /* Selector 0x10: the scene's playback tick shifted left 12. */
+    uint16_t scene_time;
     uint16_t propeller_speed;
     uint16_t propeller_angle;
     uint16_t gear_angle;

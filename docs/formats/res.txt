@@ -160,7 +160,8 @@ Opcode 56 reads a center slot, scale, runtime parameter selector,
 frame count N, and N bitmap ids. It chooses the frame at
 floor(parameter × N / 65536), using the word in the renderer's
 parameter table. The explosion models 0x0105–0x010C use selector
-0x16 for the per-object animation phase. Their programs use the
+0x16 for the per-object animation phase, and the smoke of shape
+0x3A80 uses selector 0x10, the scene time. Their programs use the
 same frame list with different header scale shifts. Opcode 90
 takes a center slot, scale, and a single bitmap id.
 
@@ -197,6 +198,10 @@ Opcode 62's pointers refer to runtime data; the point coordinates
 are absent from the model resource.
 
 Selector  Renderer word  Film playback value
+0x10      318b:811e      Scene time b698+0e (the film tick) shifted
+                        left 12, truncated to a word. The burning
+                        wreck's smoke (shape 0x3A80) cycles its four
+                        frames with it, one frame per four ticks.
 0x12      318b:8120      Propeller speed. Take the unsigned difference
                         between the current and previous draws'
                         channel 10 values, cap at 255, and shift left 8.

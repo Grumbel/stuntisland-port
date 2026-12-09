@@ -98,6 +98,7 @@ enum {
 enum { GAME_ARCHIVE = 0x01, FASTSPR_ARCHIVE = 0x1f };
 
 enum {
+    MODEL_PARAM_SCENE_TIME = 0x10,
     MODEL_PARAM_PROPELLER_SPEED = 0x12,
     MODEL_PARAM_PROPELLER_ANGLE = 0x14,
     MODEL_PARAM_OBJECT = 0x16,
@@ -110,6 +111,7 @@ enum {
     USE_PROPELLER_ANGLE = 1 << 1,
     USE_GEAR_ANGLE = 1 << 2,
     USE_OBJECT_PARAMETER = 1 << 3,
+    USE_SCENE_TIME = 1 << 4,
 };
 
 static const int OP[MODEL_STUB_SIZE * MODEL_OPCODE_COUNT] = {
@@ -529,6 +531,10 @@ static int model_parameter(Walk *w, int selector, uint16_t *value)
     const MeshRuntime zero = {0};
     const MeshRuntime *runtime = w->runtime ? w->runtime : &zero;
     switch (selector) {
+    case MODEL_PARAM_SCENE_TIME:
+        w->runtime_dependencies |= USE_SCENE_TIME;
+        *value = runtime->scene_time;
+        return 1;
     case MODEL_PARAM_PROPELLER_SPEED:
         w->runtime_dependencies |= USE_PROPELLER_SPEED;
         *value = runtime->propeller_speed;
@@ -1949,7 +1955,8 @@ const Mesh *mesh_shape_at(unsigned shape, MeshRuntime runtime)
         ((used & USE_PROPELLER_SPEED) && previous.propeller_speed != runtime.propeller_speed) ||
         ((used & USE_PROPELLER_ANGLE) && previous.propeller_angle != runtime.propeller_angle) ||
         ((used & USE_GEAR_ANGLE) && previous.gear_angle != runtime.gear_angle) ||
-        ((used & USE_OBJECT_PARAMETER) && previous.object_parameter != runtime.object_parameter)) {
+        ((used & USE_OBJECT_PARAMETER) && previous.object_parameter != runtime.object_parameter) ||
+        ((used & USE_SCENE_TIME) && previous.scene_time != runtime.scene_time)) {
         size_t size;
         const uint8_t *bytes = shape_bytes(shape, &size);
         Mesh mesh = {0};

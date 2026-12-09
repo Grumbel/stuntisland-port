@@ -685,6 +685,9 @@ static MeshRuntime mesh_runtime_at(const Film *film, int tick)
     if (delta > UINT8_MAX)
         delta = UINT8_MAX;
     return (MeshRuntime){
+        /* 735d copies the scene time b6a6 to the word at selector
+         * 0x10, which steps the smoke of shape 0x3A80. */
+        .scene_time = (uint16_t)((unsigned)tick << 12),
         .propeller_speed = (uint16_t)(delta << 8),
         .propeller_angle = (uint16_t)(previous << 8),
         .gear_angle = (uint16_t)runtime_channel_at(film, tick, true),
