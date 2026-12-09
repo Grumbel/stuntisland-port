@@ -291,6 +291,52 @@ def raw_sprite(data: bytes) -> tuple[int, int, bytes] | None:
     return width, height, data[6:]
 
 
+def span_sprite(data: bytes) -> tuple[int, int, bytes, bytes] | None:
+    """Width and height words, a flag word of 2, then row spans.
+
+    Each span is a count byte, a u16 x, and that many indices. A count of
+    0 ends the row. Pixels outside every span are transparent. Returns
+    the pixels and a coverage mask (1 where a span wrote the pixel).
+    """
+    if len(data) < 6:
+        return None
+    width, height, flags = struct.unpack_from("<HHH", data, 0)
+    if flags != 2 or not (1 <= width <= 320 and 1 <= height <= 200):
+        return None
+    pixels = bytearray(width * height)
+    mask = bytearray(width * height)
+    pos, y = 6, 0
+    while y < height:
+        if pos >= len(data):
+            return None
+        count = data[pos]
+        pos += 1
+        if count == 0:
+            y += 1
+            continue
+        if pos + 2 + count > len(data):
+            return None
+        x = struct.unpack_from("<H", data, pos)[0]
+        pos += 2
+        if x + count > width:
+            return None
+        start = y * width + x
+        pixels[start:start + count] = data[pos:pos + count]
+        mask[start:start + count] = b"\x01" * count
+        pos += count
+    if pos != len(data):
+        return None
+    return width, height, bytes(pixels), bytes(mask)
+
+
+def write_masked_png(path: Path, width: int, height: int, pixels: bytes,
+                     mask: bytes, palette: list[tuple[int, int, int]]) -> None:
+    rgba = bytearray()
+    for index, covered in zip(pixels, mask):
+        rgba += bytes(palette[index]) + (b"\xff" if covered else b"\x00")
+    path.write_bytes(png_bytes(width, height, bytes(rgba), alpha=True))
+
+
 def write_indexed_png(path: Path, width: int, height: int, pixels: bytes,
                       palette: list[tuple[int, int, int]] | None = None) -> None:
     write_png(path, width, height, pixels, palette or gray_palette())
@@ -1403,6 +1449,16 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
             write_indexed_png(out_dir / f"{stem}.png", width, height, pixels, palette)
             kind = "16-color scheme" if high_bank(pixels) and schemes else "palette"
             notes.append(f"{stem}.png: {width}x{height} indexed sprite, {kind}")
+            return
+        sprite = span_sprite(data)
+        if sprite:
+            width, height, pixels, mask = sprite
+            covered = bytes(index for index, bit in zip(pixels, mask) if bit)
+            palette = sprite_palette(covered, schemes or [], colors240)
+            write_masked_png(out_dir / f"{stem}.png", width, height, pixels, mask,
+                             palette)
+            kind = "16-color scheme" if high_bank(covered) and schemes else "palette"
+            notes.append(f"{stem}.png: {width}x{height} span sprite, {kind}")
             return
         if out_dir.name.upper().startswith("SCENES"):
             text = convert_scenes(data)

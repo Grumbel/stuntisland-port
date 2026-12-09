@@ -272,7 +272,18 @@ Uncompressed FASTSPR.RES bitmaps begin with little-endian width
 and height words and two reserved bytes, then width × height
 indices in row order. The nominal name-table span contains the
 first bitmap. The explosion frames use the 240-color scene table
-from SPRITES.RES. Other FASTSPR records use different layouts.
+from SPRITES.RES.
+
+When the third header word is 2 the bitmap is stored as row spans.
+Each span is a count byte, a u16 x, and that many indices. A count
+byte of 0 ends the current row. Pixels no span covers are
+transparent, while index 0 inside a span is the scheme's black. The
+cockpit sprites come in two halves: the bottom panels (FASTSPR 44,
+55, 62, 73) are plain bitmaps, and the upper frames with struts and
+windshield (43, 48, 54, 72; 78 is a copy of 54) are span bitmaps that
+leave the sky transparent. FASTSPR 19, 20, and 61 and 49 SPRITES.RES
+members use the same span layout. stunt-extract writes them as RGBA
+PNGs. Other FASTSPR records use different layouts.
 
 SPRITES.RES mixes those bitmaps with 18 standard IFF ILBM images.
 Those FORM chunks are big-endian, as in the IFF spec. The BMHD of the
