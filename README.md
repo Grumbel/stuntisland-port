@@ -160,6 +160,15 @@ To pick it from the game's own menus, copy it to
 water. Cameras 4–6 ride the lead Corsair, the carrier, and the
 battleship.
 
+`sets/monster.json` (`sets/MONSTER.SET`) is a second free-flight scene
+at dusk with missiles. A giant stone beast, the Sphinx model, wades out of the bay
+south of the city and walks into the downtown plaza. As it walks, a gas station,
+a bank, a police station, and a fire house blow up in its path and leave
+ruins behind. Shells land around it. A ring of tanks, artillery, and a
+SAM launcher waits in the plaza, and helicopters and an F-15 circle
+overhead. Cameras 1–3 watch it from the plaza, the plaza's edge, and the
+bay. Cameras 4–6 ride the monster, the Black Hawk, and the F-15.
+
 `nix build .#capture-reference` builds the DOSBox-X capture shim.
 The [reference capture instructions](docs/REVERSE_ENGINEERING.md#reproduce-the-reference-capture)
 document the emulator flags and the optional `STUNT_REFERENCE_ESCAPE`
