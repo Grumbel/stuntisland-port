@@ -616,7 +616,7 @@ notes (see below); the event encoding is my own decoding.
 | 0x28 | 2 | First take bonus ($) |
 | 0x2A | 2 | Crash penalty ($) |
 | 0x2C | 1 | Equipment bits |
-| 0x2E | 1 | Time of day |
+| 0x2E | 2 | Time of day: fraction of a day after 12:00 noon, in 1/65536 |
 | 0x31 | 1 | Default camera |
 | 0x32 | 1 | Weapon: 0 none, 1 gun, 2 missile, 3 bomb |
 | 0x33 | 1 | Maximum takes (99 in the demo sets) |
@@ -714,6 +714,7 @@ always the player's craft and prop 2 the spotter plane. The slot numbers
 have gaps, which is why the prop numbers in the stunts above skip. Neil Halelamien's notes describe the prop flag bytes and the
 fixed-point positions. The prop's display name comes from its shape
 resource, which is why the decoder shows only numbers.
+[set.txt](formats/set.txt) lists every field of the prop record.
 
 ## Sources and credits
 

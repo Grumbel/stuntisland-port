@@ -23,7 +23,9 @@ Offset  Size  Meaning
 0x28    2     first-take bonus, dollars
 0x2A    2     crash penalty, dollars
 0x2C    1     equipment bits
-0x2E    1     time of day
+0x2E    2     time of day, fraction of a day after 12:00 noon in
+              1/65536 (0xD000 is 7:30 in the morning)
+0x30    1     6 in the free-flight demo sets
 0x31    1     default camera
 0x32    1     weapon: 0 none, 1 gun, 2 missile, 3 bomb
 0x33    1     maximum takes
@@ -53,7 +55,58 @@ Props (64 bytes)
 ----------------
 
 Each prop starts with its u16 slot number (prop number minus 1). Prop 1
-is the player's craft and prop 2 is the spotter plane. Slot numbers
+is the player's craft and prop 2 is the spotter plane. Props 1 to 8
+can be selected as cameras; 9 to 40 are scenery only. Slot numbers
 have gaps. The display name comes from the shape resource, not from
-the .SET file. Flag bits and fixed-point positions are in the
-Halelamien notes cited in docs/MISSIONS.md.
+the .SET file. The records are a copy of the game's in-memory objects,
+so unused bytes often hold stale data.
+
+Offset  Size  Field
+0       2     slot, prop number minus 1
+2       2     flags (see below)
+4       2     shape: archive id low byte << 8 | (member index + 2),
+              0 for the spotter plane
+6       4     WE position, 16.16 in units of 10 ft:
+              feet = value / 6553.6 + 100000
+10      4     altitude, same units, negative is up
+14      4     SN position, as WE
+18      2     roll, 65536 per turn
+20      2     pitch
+22      2     yaw, negated compass: 0 north, 0xC000 east
+24      2     0
+26      2     watch object (prop number minus 1), 0xFFFF none
+28      2     method object: the Seek, Follow, or Attach leader
+30      2     speed, about 12.02 per mph (Face, Free, Seek); for
+              Spot, Follow, and Attach the distance, 51.2 per foot
+32      2     zoom, 0x2000 by default
+34      2     roll anim, angle per 1/50 s tick
+36      2     pitch anim
+38      2     yaw anim, negated
+40      2     heading pitch: the direction a Free prop moves in;
+              for Follow and Attach the offset from the leader
+42      2     heading yaw, negated
+44      2     heading pitch anim
+46      2     heading yaw anim, negated. A Free prop with equal yaw
+              anim and heading yaw anim flies a circle.
+48      2     method: 0 Face, 1 Free, 2 Seek, 3 Spot, 4 Follow,
+              5 Attach
+50      12    runtime state; the next object's flag word ends up
+              at 62
+
+A Face prop moves the way it points. A Spot camera stays at the given
+distance from the object it watches, so it rides along; a camera that
+stays put is a Free prop with speed 0 and a watch object.
+
+The flag words of the shipped sets, as bytes 2 and 3:
+
+09 1F   the player's craft and moving aircraft
+03 1B   the spotter plane
+01 13, 03 13, 07 13
+        fixed cameras (Free, speed 0); 01 13 also for smoke
+0B 1B   Spot cameras
+09 0B   moving vehicles and boats
+09 1B   Follow and Attach props, and some moving ones
+09 13   still props; 09 03 for poles and similar small props
+
+Byte 2 bit 3 makes the prop collide. tools/make-set.py writes scenes
+from a JSON description, and stunt-map draws them on the island map.

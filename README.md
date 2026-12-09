@@ -138,6 +138,28 @@ nix run .#patch3 -- /path/to/StuntIsl /path/to/SIPatch.zip /path/to/StuntIsl-pat
 nix run .#stunt-sdl3 -- /path/to/StuntIsl-patch3/STUNT.EXE
 ```
 
+### Custom scenes
+
+`tools/make-set.py GAME_DIRECTORY SCENE.json OUTPUT.SET` builds a `.SET`
+scene from a JSON description of its props and timed events. Shapes are
+named by library and member, such as `MILITARY:Battleship`. Run
+`python3 tools/make-set.py --help` for the arguments; the format is
+described at the top of the script. `sets/normandy.json` is an example: a fleet
+of carriers, battleships, destroyers, and landing craft heading for a
+beach full of tanks, with a circling flight of Corsairs and no goal.
+It is free flight with a gun. Prepare it and fly it with:
+
+```sh
+python3 tools/make-set.py ../StuntIsl sets/normandy.json sets/NORMANDY.SET
+nix run .#stunt-map -- --set sets/NORMANDY.SET --center 85000,79000 --size 20000 ../StuntIsl map.bmp
+nix run .#stunt-sdl3 -- --set sets/NORMANDY.SET ../StuntIsl/STUNT.EXE
+```
+
+To pick it from the game's own menus, copy it to
+`~/.local/state/stunt-island/SETS/`. Cameras 1–3 are fixed on the beach, the bluff, and the
+water. Cameras 4–6 ride the lead Corsair, the carrier, and the
+battleship.
+
 `nix build .#capture-reference` builds the DOSBox-X capture shim.
 The [reference capture instructions](docs/REVERSE_ENGINEERING.md#reproduce-the-reference-capture)
 document the emulator flags and the optional `STUNT_REFERENCE_ESCAPE`

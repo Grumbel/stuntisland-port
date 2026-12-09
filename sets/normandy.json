@@ -1,0 +1,47 @@
+{
+  "name": "Beach Landing",
+  "time": "07:30",
+  "weapon": "gun",
+  "frame": {"origin": [84000, 73800], "heading": 189},
+  "props": [
+    {"role": "player", "shape": "PLANES:Spitfire", "at": [0, 16000], "alt": 600, "heading": 189, "speed": 200},
+    {"role": "spotter", "at": [200, 16300], "alt": 700, "watch": 1},
+    {"role": "camera", "slot": 3, "id": "beachcam", "shape": "PRODTOOL:Camera#1", "at": [-300, -150], "alt": 6, "watch": 1},
+    {"role": "camera", "slot": 4, "id": "bluffcam", "shape": "PRODTOOL:Camera#1", "at": [600, -1500], "alt": 120, "watch": 1},
+    {"role": "camera", "slot": 5, "id": "seacam", "shape": "PRODTOOL:Camera#1", "at": [-1200, 3500], "alt": 15, "watch": 1},
+
+    {"slot": 6, "id": "lead", "shape": "PLANES:F4U Corsair", "at": [-3000, 12000], "alt": 1200, "heading": 189, "speed": 180, "method": "free", "turn": 5, "roll": 25},
+    {"slot": 7, "id": "carrier", "shape": "MILITARY:Aircraft Carr. #1", "at": [-4000, 14000], "alt": 86, "heading": 189, "speed": 4},
+    {"slot": 8, "id": "battleship", "shape": "MILITARY:Battleship", "at": [1500, 7000], "alt": 16, "heading": 189, "speed": 5},
+
+    {"shape": "MILITARY:Aircraft Carr. #2", "at": [5000, 13000], "alt": 77, "heading": 189, "speed": 4},
+    {"shape": "MILITARY:Tarawa Amph. Ship", "at": [0, 9500], "alt": 66, "heading": 189, "speed": 5},
+    {"shape": "MILITARY:Destroyer #2", "at": [-2500, 6000], "alt": 22, "heading": 189, "speed": 6},
+    {"shape": "MILITARY:Destroyer #3", "at": [4000, 6500], "alt": 22, "heading": 189, "speed": 6},
+    {"shape": "MILITARY:Destroyer #1", "at": [-5500, 8000], "alt": 10, "heading": 189, "speed": 6},
+    {"shape": "MILITARY:Frigate", "at": [6500, 9000], "alt": 23, "heading": 189, "speed": 6},
+    {"shape": "MILITARY:Mine Sweeper", "at": [2500, 3500], "alt": 20, "heading": 189, "speed": 5},
+
+    {"id": "wing1", "shape": "PLANES:F4U Corsair", "at": [-3100, 12150], "alt": 1200, "heading": 189, "method": "follow", "target": "lead", "distance": 150, "offset": [0, 150]},
+    {"id": "wing2", "shape": "PLANES:F4U Corsair", "at": [-2900, 12150], "alt": 1200, "heading": 189, "method": "follow", "target": "lead", "distance": 150, "offset": [0, 210]},
+
+    {"id": "lc", "shape": "MILITARY:Landing Craft", "count": 6, "at": [-1500, 900], "step": [600, 250], "alt": 5, "heading": 189, "speed": 8, "stop_out": 40},
+    {"id": "hover", "shape": "MILITARY:Amphibious Hover Craft", "count": 2, "at": [-2400, 1600], "step": [5000, 300], "alt": 12, "heading": 189, "speed": 15, "stop_out": -300},
+    {"id": "pt", "shape": "MILITARY:PT Boat", "count": 2, "at": [-3500, 2500], "step": [7500, 0], "alt": 13, "heading": 189, "speed": 20, "stop_out": 300},
+
+    {"shape": "MILITARY:Abrams Tank", "at": [-900, -150], "alt": 3.6, "heading": 189},
+    {"shape": "MILITARY:US M60 Tank", "at": [-500, -250], "alt": 3.4, "heading": 189, "speed": 3, "stop_out": -900},
+    {"id": "tank1", "shape": "MILITARY:Tank #1", "at": [-100, -120], "alt": 5.3, "heading": 189},
+    {"shape": "MILITARY:Tank #2", "at": [350, -300], "alt": 3.7, "heading": 189, "speed": 3, "stop_out": -1000},
+    {"shape": "MILITARY:Bradely Fighting Vehicle", "at": [800, -180], "alt": 3.7, "heading": 189},
+    {"shape": "MILITARY:Tank #3", "at": [1200, -260], "alt": 5.0, "heading": 200},
+    {"shape": "MILITARY:Jeep", "at": [-300, -500], "alt": 4, "heading": 189, "speed": 10, "stop_out": -1500},
+    {"shape": "MILITARY:Troop Transport Truck", "at": [150, -450], "alt": 4.9, "heading": 189, "speed": 6, "stop_out": -1300},
+    {"shape": "MILITARY:Self Prop. Artillery", "at": [600, -600], "alt": 2.6, "heading": 170},
+    {"shape": "MILITARY:M.A.S.H Tent", "at": [-1100, -700], "alt": 13.3, "heading": 189},
+
+    {"id": "bunker1", "shape": "STRUCTUR:Bunker", "at": [200, -2500], "alt": 4, "heading": 9, "explode_at": 25},
+    {"id": "bunker2", "shape": "STRUCTUR:Bunker", "at": [-700, -2300], "alt": 4, "heading": 9, "explode_at": 40},
+    {"shape": "PRODTOOL:Smoke", "flags": "0x1301", "at": [-200, -50], "alt": 0}
+  ]
+}

@@ -123,8 +123,9 @@ When adding a source file, update the source list in `flake.nix` (`mkNative`).
 `capture-reference.c` (an LD_PRELOAD SDL2 shim that captures DOSBox-X
 frames), `pack-vga-frame.py` (converts a captured RGB frame into the
 indexed `.frame` format), `dump-set.py` (prints the event scripts of a
-`.SET` scene file), and `extract-assets.py` (unpacks RS archives and
-optionally converts known payloads).
+`.SET` scene file), `make-set.py` (builds a `.SET` from a JSON
+description; `sets/` holds an example), and `extract-assets.py`
+(unpacks RS archives and optionally converts known payloads).
 `src/island-map.c` is the `stunt-map` tool, which draws the island and
 a scene's props from above for laying out scenes.
 
