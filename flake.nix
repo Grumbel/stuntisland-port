@@ -67,8 +67,8 @@ HELP
             buildInputs = libraries;
             buildPhase = ''
               runHook preBuild
-              "$CC" -std=c17 -Wall -Wextra $(pkg-config --cflags ${modules}) \
-                -o ${name} ${sources} $(pkg-config --libs ${modules}) -lm
+              "$CC" -std=c17 -Wall -Wextra ${pkgs.lib.optionalString (modules != "") "$(pkg-config --cflags ${modules})"} \
+                -o ${name} ${sources} ${pkgs.lib.optionalString (modules != "") "$(pkg-config --libs ${modules})"} -lm
               runHook postBuild
             '';
             installPhase = ''
@@ -98,6 +98,7 @@ HELP
             runtimeInputs = [ pkgs.coreutils pkgs.unzip ];
             text = builtins.readFile ./tools/patch3.sh;
           };
+          stunt-map = mkNative "stunt-map" "island-map.c island.c mesh.c mz.c signature.c" [ ] "";
           frame-viewer = mkNative "stunt-frame-viewer" "frame-viewer.c video.c"
             [ pkgs.sdl3 ] "sdl3";
           film-player = (mkNative "stunt-film" "film-player.c film-audio.c mesh.c island.c mz.c signature.c vr.c video.c"
@@ -151,11 +152,11 @@ HELP
             '';
           };
         in {
-          inherit stunt playone makeone capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract;
+          inherit stunt playone makeone capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract stunt-map;
           startup-probe = stunt-sdl3;
           default = pkgs.symlinkJoin {
             name = "stunt-island-reference";
-            paths = [ stunt playone makeone capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract ];
+            paths = [ stunt playone makeone capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract stunt-map ];
             meta.mainProgram = "stunt";
           };
         });
@@ -186,6 +187,11 @@ HELP
             type = "app";
             program = nixpkgs.lib.getExe self.packages.${system}.stunt-extract;
             meta.description = "Extract Stunt Island resources and convert known payloads";
+          };
+          stunt-map = {
+            type = "app";
+            program = nixpkgs.lib.getExe self.packages.${system}.stunt-map;
+            meta.description = "Draw a top-down map of the island and the props of a .SET scene";
           };
           frame-viewer = {
             type = "app";
