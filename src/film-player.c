@@ -4015,6 +4015,14 @@ static void menu_open(Menu *menu, SDL_Window *window)
     SDL_SetWindowRelativeMouseMode(window, false);
 }
 
+/* Applies a change of the menu's Fullscreen row. The window's
+ * fullscreen events keep the row's value in step with Alt+Enter. */
+static void menu_fullscreen(SDL_Window *window, int was, int now)
+{
+    if (was != now && !SDL_SetWindowFullscreen(window, now != 0))
+        SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "Fullscreen: %s", SDL_GetError());
+}
+
 static void menu_close(SDL_Window *window, FreeCam *cam)
 {
     if (!cam->on)
@@ -4415,12 +4423,14 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
     int wire = 0;
     int aspect43 = 0;
     int full_bright = 0;
+    int fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
     float vr_scale = 1.f;
     int vr_level = 1;
     Menu menu = {0};
     menu_option(&menu, "Aspect ratio", &aspect43, "Full", "4:3");
     menu_option(&menu, "Wireframe", &wire, "Off", "On");
     menu_option(&menu, "Brightness", &full_bright, "Film", "Full");
+    menu_option(&menu, "Fullscreen", &fullscreen, "Off", "On");
     menu_action(&menu, "Model viewer", ACT_MODELS);
     menu_action(&menu, "Open film...", ACT_OPEN);
     browser.open = 0;
@@ -4450,6 +4460,11 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
             if (event.type == SDL_EVENT_KEY_DOWN &&
                 stunt_video_fullscreen_key(window, &event.key))
                 continue;
+            if (event.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN ||
+                event.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) {
+                fullscreen = event.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN;
+                continue;
+            }
             if (menu.open || browser.open) {
                 if (event.type == SDL_EVENT_GAMEPAD_REMOVED ||
                     event.type == SDL_EVENT_GAMEPAD_ADDED) {
@@ -4472,8 +4487,10 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
                             menu_close(window, &cam);
                         continue;
                     }
+                    int was_fullscreen = fullscreen;
                     if (ours)
                         menu_event(&menu, window, &event);
+                    menu_fullscreen(window, was_fullscreen, fullscreen);
                     if (!menu.open) {
                         if (menu.action == ACT_OPEN)
                             browse_open(&browser, window, film->path);
@@ -5371,12 +5388,14 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
     cam.zoom = FLIGHT_DEFAULT_ZOOM;
     int wire = 0, box = 1, changed = 0;
     int island = 0, free_on = 0;
+    int fullscreen = (SDL_GetWindowFlags(gl.window) & SDL_WINDOW_FULLSCREEN) != 0;
     Menu menu = {0};
     menu_option(&menu, "Wireframe", &wire, "Off", "On");
     menu_option(&menu, "Bounding box", &box, "Off", "On");
     menu_option(&menu, "Paint steps", &tint_steps, "Off", "On");
     menu_option(&menu, "View", &island, "Alone", "Island");
     menu_option(&menu, "Free camera", &free_on, "Off", "On");
+    menu_option(&menu, "Fullscreen", &fullscreen, "Off", "On");
     menu_action(&menu, "Open film...", ACT_OPEN);
     if (nested)
         menu_action(&menu, "Back to film", ACT_BACK);
@@ -5407,6 +5426,11 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
             if (event.type == SDL_EVENT_KEY_DOWN &&
                 stunt_video_fullscreen_key(gl.window, &event.key))
                 continue;
+            if (event.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN ||
+                event.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) {
+                fullscreen = event.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN;
+                continue;
+            }
             if (event.type == SDL_EVENT_GAMEPAD_REMOVED && pad &&
                 event.gdevice.which == SDL_GetGamepadID(pad)) {
                 SDL_CloseGamepad(pad);
@@ -5439,10 +5463,14 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
             if (menu.open) {
                 if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED)
                     continue;
+                int was_fullscreen = fullscreen;
                 menu_event(&menu, gl.window, &event);
-                if (island != (list.place >= 0)) {
-                    list.place = island && list.place_count ? 0 : -1;
-                    island = list.place >= 0;
+                menu_fullscreen(gl.window, was_fullscreen, fullscreen);
+                if (island && !list.place_count) {
+                    island = 0;
+                    snprintf(status, sizeof status, "NO ISLAND PLACEMENTS");
+                } else if (island != (list.place >= 0)) {
+                    list.place = island ? 0 : -1;
                     changed = 2;
                 }
                 if (menu.open)
@@ -5668,6 +5696,7 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
             orbit_reset(&orbit, &bounds);
             cam.ready = 0;
             changed = 0;
+            status[0] = 0;
         }
         /* The model origin in world feet when placed, else 0. */
         float origin[3] = {0, 0, 0};
@@ -5739,14 +5768,6 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
             island_select(eye[0], eye[1], eye[2]);
             draw_island(&gl, view, mvp, h, eye[0], eye[1], eye[2], wire, textures, NULL, 0);
             glUniform3f(gl.eye, 0.f, 0.f, 0.f);
-            if (box) {
-                float lo[3], hi[3];
-                for (int k = 0; k < 3; k++) {
-                    lo[k] = bounds.lo[k] + origin[k];
-                    hi[k] = bounds.hi[k] + origin[k];
-                }
-                nlines = push_box(&lines, nlines, &line_cap, lo, hi, eye);
-            }
         } else {
             /* A grid on the model's y = 0 plane, ten lines each way. */
             float step = powf(10.f, floorf(log10f(bounds.radius * 0.5f)));
@@ -5826,6 +5847,14 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
             }
         }
         glDisable(GL_POLYGON_OFFSET_FILL);
+        if (box) {
+            float lo[3], hi[3];
+            for (int k = 0; k < 3; k++) {
+                lo[k] = bounds.lo[k] + origin[k];
+                hi[k] = bounds.hi[k] + origin[k];
+            }
+            nlines = push_box(&lines, nlines, &line_cap, lo, hi, eye);
+        }
         if (nlines) {
             bind_colored(lines);
             glDrawArrays(GL_LINES, 0, nlines);
