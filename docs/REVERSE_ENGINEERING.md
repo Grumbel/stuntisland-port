@@ -612,10 +612,17 @@ rotates `b93a` into object space at `7310` (`1f59:071d`) before
 opcode 38 dots it. Island terrain and the scenery hung on the world
 tree are still unlit.
 
-A film prop other than a PRODTOOL shape is also drawn a second time
-in black, flattened onto the terrain height under its origin, after
-the ground and the flat scenery lying on it, such as fields, and
-before the other scenery. The camera eye is skipped. The
+`739c` walks the live objects. It skips one without flag bits 0 and
+1 (byte `+1`) or without a shape (`+2`), draws the model through
+`7057` unless it is the eye object at `922c`, and then calls the
+shadow pass `6fc3` when flag bit 2 is set. The eye's own object
+therefore keeps its shadow. Planes set bit 2. Cameras, most props,
+and the bombs leave it clear, which is why the game's bombs cast no
+shadow although their models are several times the size of a real
+bomb. `stunt-film` follows the same flags. It draws the shadow in
+black, flattened onto the terrain height under the object's origin,
+after the ground and the flat scenery lying on it, such as fields,
+and before the other scenery. The
 game's shadow is the node whose flag bit 7 is clear. `71c7` builds
 the object rotation, clears its vertical row when object `+1e` is 0,
 and otherwise rebuilds that row from the ground plane `+1e` points

@@ -55,6 +55,12 @@ The step routine reads command bytes until 0xFF.
             word's low byte, the same flags a .SET prop stores at byte 3.
             Bit 0: a payload follows.
             Bit 1 (0x02): one u16, the shape id.
+            Bit 2 (0x04): the object casts a shadow. Planes in
+              flight set it. Cameras, most props, and the bombs
+              leave it clear, so the bombs cast none. The bombs
+              (MILITARY "Bomb #1" through "Bomb #4") are drawn
+              several times the size of a real bomb, in the game
+              as well.
             Bit 3 (0x08) clear: three little-endian dwords, the 16.16
               west/east position, altitude, and south/north position.
             Bit 4 (0x10) clear: three u16 angles.
@@ -225,7 +231,8 @@ The game paints the patches in tree order without a depth buffer,
 so a road or an airfield on the plane of an earlier patch covers
 it. The player gives such a patch a higher painter rank, which
 draws it a depth step closer, and the models start past the highest
-terrain rank. Object shadows lie flat at the ground height under
+terrain rank. Objects with flag bit 2 cast a shadow, the eye's own
+object included. Shadows lie flat at the ground height under
 the object. They are painted after the ground with no depth test,
 since that height can lie under a sloped patch. The game inserts
 the shadow into the world tree, so flat scenery lying on the

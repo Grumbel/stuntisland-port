@@ -49,6 +49,7 @@ enum {
 enum {
     FILM_HAS_DEFINITION = 1 << 0,
     FILM_HAS_SHAPE = 1 << 1,
+    FILM_SHADOW = 1 << 2,
     FILM_POSITION = 1 << 3,
     FILM_ANGLES = 1 << 4,
     FILM_MODEL_PARAMETER = 1 << 5,
@@ -3987,8 +3988,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         int tick = (int)film_time;
         MeshRuntime runtime = mesh_runtime_at(film, tick);
         for (int i = 0; i < MAX_SLOTS; i++) {
-            if (use_film && !cam.on && i == eye_slot)
-                continue;
+            bool eye = use_film && !cam.on && i == eye_slot;
             Sample pose = pose_at(&film->slots[i], film_time);
             if (!pose.has_pos)
                 continue;
@@ -4002,22 +4002,27 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
             if (!shape)
                 continue;
             bool game_shape = (shape >> 8) == GAME_RES_BANK;
+            unsigned flags = word_at_time(&film->slots[i].definitions, film_time);
             unsigned active = FILM_HAS_DEFINITION | FILM_HAS_SHAPE;
-            if (game_shape &&
-                (word_at_time(&film->slots[i].definitions, film_time) & active) != active)
+            if (game_shape && (flags & active) != active)
                 continue;
             runtime.object_parameter = model_parameter_at(&film->slots[i], tick);
             const Mesh *mesh = mesh_shape_at(shape, runtime);
             if (mesh) {
-                /* PRODTOOL shapes are cameras and markers. The eye is
-                 * already skipped above, which is the cockpit object. */
-                if ((shape >> 8) != 0x3a && mesh->verts) {
+                /* 739c runs the shadow pass 6fc3 only for an object
+                 * whose flags have bit 2, and it does that for the
+                 * object the camera sits in too. Cameras, most props,
+                 * and the bombs leave the bit clear. */
+                if ((flags & (active | FILM_SHADOW)) == (active | FILM_SHADOW) &&
+                    mesh->verts) {
                     float gy = 0.f;
                     island_ground(pose.x, pose.y, pose.z, &gy);
                     append_shadow(&shadow_verts, &shadow_count, &shadow_cap,
                                   mesh->xyzrgb, mesh->verts, yaw, pitch, roll,
                                   pose.x, gy, pose.z);
                 }
+                if (eye)
+                    continue;
                 const uint8_t *facing = facing_tests(mesh, yaw, pitch, roll, ox, oy, oz);
                 int begin = 0;
                 for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
@@ -4075,7 +4080,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
                 }
                 continue;
             }
-            if (game_shape)
+            if (game_shape || eye)
                 continue;
             float cr = (i * 47 % 255) / 255.f;
             float cg = (i * 91 % 255) / 255.f;
