@@ -45,8 +45,7 @@ A PROP:
     "offset"     [pitch, yaw] degrees of the Follow offset
     "stop_after" seconds; an event stops the prop then
     "stop_out"   with a frame: the "out" distance at which an event
-                 stops the prop (it is assumed to drive along the
-                 frame heading)
+                 stops the prop, which drives straight at its heading
     "explode_at" seconds; an event explodes the prop then
     "flags"      hex override of the flag word
     "count", "step"
@@ -249,8 +248,14 @@ class Scene:
         actions: dict[int, list[tuple[int, int]]] = {}
         for prop in self.props:
             if "stop_out" in prop:
-                feet_per_s = prop["speed"] * 5280 / 3600
-                prop["stop_after"] = (prop["at"][1] - prop["stop_out"]) / feet_per_s
+                # Driving at the frame heading lowers "out" by the
+                # forward part of the speed.
+                turn = math.radians(prop.get("heading", 0) - self.desc["frame"]["heading"])
+                feet_per_s = prop["speed"] * 5280 / 3600 * math.cos(turn)
+                seconds = (prop["at"][1] - prop["stop_out"]) / feet_per_s
+                if seconds <= 0:
+                    raise SystemExit(f"{prop.get('id', prop['shape'])}: drives away from stop_out")
+                prop["stop_after"] = seconds
             for key, kind in (("stop_after", 10), ("explode_at", 12)):
                 if key in prop:
                     tick = round(prop[key] * TICKS)
