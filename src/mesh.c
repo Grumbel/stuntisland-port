@@ -603,12 +603,9 @@ static void emit(Walk *w, int color, const int *xyz, int n,
     if (unique < 3 || w->verts + (n - 2) * 3 > w->cap)
         return;
     int rank = w->ranks ? mesh_painter_rank(&w->painter, xyz, n) : 0;
-    float r = 0.65f, g = 0.65f, b = 0.62f;
-    if (have_palette && color >= 0 && color < 256) {
-        r = palette[color][0];
-        g = palette[color][1];
-        b = palette[color][2];
-    }
+    float rgb[3] = {0.65f, 0.65f, 0.62f};
+    mesh_vertex_color(color, rgb);
+    float r = rgb[0], g = rgb[1], b = rgb[2];
     for (int i = 1; i < n - 1; i++) {
         const int tri[3] = {0, i, i + 1};
         for (int k = 0; k < 3; k++) {
@@ -808,9 +805,9 @@ static void emit_line(Walk *w, const Xform *xf, int start, int end)
         ends[i][1] = i16(y + xf->ty);
         ends[i][2] = i16(z + xf->tz);
     }
-    float rgb[3];
-    for (int c = 0; c < 3; c++)
-        rgb[c] = have_palette && w->ink < 240 ? palette[w->ink][c] : 1.f;
+    float rgb[3] = {1.f, 1.f, 1.f};
+    if (w->ink < 240)
+        mesh_vertex_color(w->ink, rgb);
     MeshStroke stroke;
     if (stroke_host(w, ends[0], ends[1], &stroke)) {
         if (mesh->stroke_count == w->stroke_cap) {
@@ -884,12 +881,9 @@ static void emit_circle(Walk *w, int cx, int cy, int cz, int radius, int color)
         mesh->circles = grown;
         w->circle_cap = next;
     }
-    float r = 0.65f, g = 0.65f, b = 0.62f;
-    if (have_palette && color >= 0 && color < 256) {
-        r = palette[color][0];
-        g = palette[color][1];
-        b = palette[color][2];
-    }
+    float rgb[3] = {0.65f, 0.65f, 0.62f};
+    mesh_vertex_color(color, rgb);
+    float r = rgb[0], g = rgb[1], b = rgb[2];
     mesh->circles[mesh->circle_count++] = (MeshCircle){
         .x = (float)cx * w->unit,
         .y = (float)-cy * w->unit,
@@ -2047,6 +2041,22 @@ int mesh_shape_name(unsigned shape, char *out, size_t size)
 int mesh_color(int index, float rgb[3])
 {
     if (!have_palette || !rgb || index < 0 || index > 239)
+        return 0;
+    rgb[0] = palette[index][0];
+    rgb[1] = palette[index][1];
+    rgb[2] = palette[index][2];
+    return 1;
+}
+
+int mesh_vertex_color(int index, float rgb[3])
+{
+    if (index >= MESH_TIME_FIRST && index <= MESH_TIME_LAST) {
+        rgb[0] = MESH_TIME_TAG;
+        rgb[1] = (float)(index - MESH_TIME_FIRST);
+        rgb[2] = 0.f;
+        return 1;
+    }
+    if (!have_palette || index < 0 || index > 255)
         return 0;
     rgb[0] = palette[index][0];
     rgb[1] = palette[index][1];

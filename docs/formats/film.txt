@@ -90,6 +90,10 @@ The step routine reads command bytes until 0xFF.
             12 supplies the landing gear angle. Both use the 0x80
             snapshot form. See res.txt for how the renderer derives
             the model parameters. The view itself is not a channel.
+            Channel 13 is the sun angle: the time of day as a
+            fraction of a day from noon, so 0x8000 is midnight. A
+            take records the set's clock here. 6599 recolors the
+            sky and dims the scene from it.
             Channels 14 and 15 are the palette. 6599 takes the
             rounded high byte of each and 668b grades the 240
             scene colors: 15 is saturation and 14 is brightness,
@@ -201,11 +205,12 @@ from overhead to the horizon, and the fill past the horizon is 0xD0,
 the ocean blue. The band edges are the level rays of this same view,
 so they stay on the island through a roll. A view with no horizon is
 flat 0xD0 when it looks down and flat 0xE0 when it looks up.
-The sun disc and the daytime recolor of that ramp are not drawn.
-Shaded polygons (opcodes 40 and 78) are lit from a fixed overhead
-sun, with the normal rotated by the object's pose. The set's time
-of day is not read. The formula is in
-docs/REVERSE_ENGINEERING.md under "Time of day and lighting".
+The ramp colors, the night dimming, the lamp colors 0xD5 and 0xD6,
+and the light direction follow channel 13 as 6599 and 6f33 compute
+them. The sun disc (0xEF) is not drawn. Shaded polygons (opcodes 40
+and 78) are lit from that sun, with the normal rotated by the
+object's pose. The formulas are in docs/REVERSE_ENGINEERING.md under
+"Time of day and lighting".
 The island is the world tree in STUNT.EXE: terrain polygons and the
 scenery models hung on that tree. A subtree hangs off many
 translations, and each one is a copy. The player keeps the copies

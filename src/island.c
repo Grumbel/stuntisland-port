@@ -167,7 +167,7 @@ static void emit_terrain(Walk *w, unsigned off)
         xyz[i][2] = (float)vz * 10.f + 100000.f;
     }
     float rgb[3] = {0.55f, 0.62f, 0.48f};
-    mesh_color(color & 0xff, rgb);
+    mesh_vertex_color(color & 0xff, rgb);
     int begin = terrain_count;
     int tris = count - 2;
     if (!ensure_buf(&terrain, &terrain_count, &terrain_cap, tris * 3))

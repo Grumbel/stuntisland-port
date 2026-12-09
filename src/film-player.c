@@ -59,6 +59,7 @@ enum {
     FILM_CHANNEL_COUNT = 16,
     FILM_PROPELLER_CHANNEL = 10,
     FILM_GEAR_CHANNEL = 12,
+    FILM_SUN_CHANNEL = 13,
     FILM_BRIGHTNESS_CHANNEL = 14,
     FILM_SATURATION_CHANNEL = 15,
 };
@@ -138,7 +139,8 @@ typedef struct {
  * zoom is that camera's channel (camera N reads channel N) after the
  * 0x80 and 0xA0 writes in this packet. 0x2000 is the flight default.
  * Brightness and saturation hold the channel snapshots 6599 reads.
- * 0x8000 is full, and brightness 0 leaves the picture black.
+ * 0x8000 is full, and brightness 0 leaves the picture black. Sun is
+ * the channel 13 snapshot, the time of day as an angle from noon.
  * An immediate 0xA0 write does not feed that palette. */
 typedef struct {
     int time;
@@ -146,6 +148,7 @@ typedef struct {
     int zoom;
     int brightness;
     int saturation;
+    int sun;
     int propeller;
     int gear;
 } Shot;
@@ -336,7 +339,9 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
     for (int i = 0; i < FILM_CHANNEL_COUNT; i++)
         channel[i] = FLIGHT_DEFAULT_ZOOM;
     /* 6936 copies the channel snapshots into the live table, which
-     * starts at 0. Channels 14 and 15 are brightness and saturation. */
+     * starts at 0. Channel 13 is the sun, and channels 14 and 15 are
+     * brightness and saturation. */
+    int sun = 0;
     int brightness = 0;
     int saturation = 0;
     int propeller = 0;
@@ -413,6 +418,7 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
                     switch (n) {
                     case FILM_PROPELLER_CHANNEL: propeller = value; break;
                     case FILM_GEAR_CHANNEL: gear = value; break;
+                    case FILM_SUN_CHANNEL: sun = value; break;
                     case FILM_BRIGHTNESS_CHANNEL: brightness = value; break;
                     case FILM_SATURATION_CHANNEL: saturation = value; break;
                     }
@@ -481,6 +487,7 @@ static bool load_film(const uint8_t *data, size_t size, Film *film)
         shot->zoom = channel[camera];
         shot->brightness = brightness;
         shot->saturation = saturation;
+        shot->sun = sun;
         shot->propeller = propeller;
         shot->gear = gear;
         for (int i = 0; i < MAX_SLOTS; i++) {
@@ -619,14 +626,19 @@ static int round_high(int value)
     return (hi >> 1) + (hi & 1);
 }
 
-static void grade_at(const Film *film, double time, float *sat, float *bri)
+/* The live channels 6599 reads: saturation and brightness as the
+ * rounded high byte, where 64 leaves a color unchanged, and the sun
+ * as the whole word. */
+static void grade_at(const Film *film, double time, int *sat, int *bri, int *sun_out)
 {
     int brightness = 0;
     int saturation = 0;
+    int sun = 0;
     if (film->shot_count > 0) {
         int i = time <= film->shots[0].time ? 0 : shot_index(film, time);
         brightness = film->shots[i].brightness;
         saturation = film->shots[i].saturation;
+        sun = film->shots[i].sun;
         int next = i + 1;
         while (next < film->shot_count && film->shots[next].time <= film->shots[i].time)
             next++;
@@ -639,10 +651,12 @@ static void grade_at(const Film *film, double time, float *sat, float *bri)
                 u = 1;
             brightness = (int)lround(brightness + (film->shots[next].brightness - brightness) * u);
             saturation = (int)lround(saturation + (film->shots[next].saturation - saturation) * u);
+            sun = (int)lround(sun + (film->shots[next].sun - sun) * u);
         }
     }
-    *sat = round_high(saturation) / (float)PALETTE_GRADE_UNITY;
-    *bri = round_high(brightness) / (float)PALETTE_GRADE_UNITY;
+    *sat = round_high(saturation);
+    *bri = round_high(brightness);
+    *sun_out = sun;
 }
 
 static int runtime_channel_at(const Film *film, int tick, bool gear)
@@ -885,22 +899,34 @@ static const char *vertex_src =
     "uniform mat4 u_mvp;\n"
     "uniform vec3 u_eye;\n"
     "uniform highp float u_depth_bias;\n"
+    "uniform vec4 u_time_colors[31];\n"
     "varying mediump vec3 v_color;\n"
+    "varying mediump float v_glow;\n"
     "void main() {\n"
     "  gl_Position = u_mvp * vec4(a_pos - u_eye, 1.0);\n"
     "  gl_Position.z -= u_depth_bias * gl_Position.w;\n"
     "  v_color = a_color;\n"
+    "  v_glow = 0.0;\n"
+    "  if (a_color.r > 1.5) {\n"
+    "    vec4 c = u_time_colors[int(a_color.g + 0.5)];\n"
+    "    v_color = c.rgb;\n"
+    "    v_glow = c.a;\n"
+    "  }\n"
     "}\n";
 
 /* 668b. Brightness and saturation are the rounded high bytes of
  * channels 14 and 15, divided by 64. Both 0x40 reproduce the color.
- * Brightness 0 is black. The title is index 255 and skips this. */
+ * Brightness 0 is black. The title is index 255 and skips this.
+ * u_bri is dimmed at night, and the colors the night leaves out use
+ * u_glow_bri. */
 static const char *fragment_src =
     "#version 100\n"
     "precision mediump float;\n"
     "varying mediump vec3 v_color;\n"
+    "varying mediump float v_glow;\n"
     "uniform mediump float u_sat;\n"
     "uniform mediump float u_bri;\n"
+    "uniform mediump float u_glow_bri;\n"
     "uniform sampler2D u_bitmap;\n"
     "uniform bool u_textured;\n"
     "void main() {\n"
@@ -914,9 +940,10 @@ static const char *fragment_src =
     "  mediump float g = color.g;\n"
     "  mediump float b = color.b;\n"
     "  mediump float grey = (3.0 * r + 4.0 * g + b) / 8.0;\n"
-    "  r = (grey + (r - grey) * u_sat) * u_bri;\n"
-    "  g = (grey + (g - grey) * u_sat) * u_bri;\n"
-    "  b = (grey + (b - grey) * u_sat) * u_bri;\n"
+    "  mediump float bri = mix(u_bri, u_glow_bri, v_glow);\n"
+    "  r = (grey + (r - grey) * u_sat) * bri;\n"
+    "  g = (grey + (g - grey) * u_sat) * bri;\n"
+    "  b = (grey + (b - grey) * u_sat) * bri;\n"
     "  gl_FragColor = vec4(clamp(r, 0.0, 1.0), clamp(g, 0.0, 1.0),\n"
     "                      clamp(b, 0.0, 1.0), 1.0);\n"
     "}\n";
@@ -1917,15 +1944,109 @@ static void index_rgb(int index, float rgb[3])
         rgb[2] = 123.f / 255.f;
         return;
     }
-    if (index >= SKY_ZENITH_COLOR && index <= SKY_HORIZON_COLOR) {
-        float t = (float)(index - SKY_ZENITH_COLOR) /
-                  (SKY_HORIZON_COLOR - SKY_ZENITH_COLOR);
-        rgb[0] = (67.f + t * (211.f - 67.f)) / 255.f;
-        rgb[1] = (151.f + t * (227.f - 151.f)) / 255.f;
-        rgb[2] = (235.f + t * (255.f - 235.f)) / 255.f;
-        return;
-    }
     rgb[0] = rgb[1] = rgb[2] = 0.5f;
+}
+
+/* The palette grade for one frame, from 6599 and 6f33.
+ * sat and bri apply to indexes 0 through 0xD0, and to 0xD1 through
+ * 0xD6 by day. glow_bri is the undimmed brightness of the indexes in
+ * pal, where the alpha is 1 for the ones the night leaves out. */
+typedef struct {
+    float sat, bri, glow_bri;
+    float pal[MESH_TIME_COLORS][4];
+} Grade;
+
+/* 6f33 points the light 0x4000 back from the sun angle and tilts it
+ * by 0x071c. In file axes it is (cos a cos b, -sin a, -cos a sin b);
+ * here Y is up. Noon lights straight down, and midnight straight up. */
+static int sun_light[3] = {0, -32767, 0};
+
+/* 32b8: day and night pairs of the overhead and horizon sky colors.
+ * 32ca and 32d0: the day and the night colors of 0xD5 and 0xD6. All
+ * are 6-bit DAC values. */
+static const uint8_t sky_ends[12] = {0x00, 0x00, 0x28, 0x00, 0x3f, 0x00,
+                                     0x34, 0x1a, 0x34, 0x00, 0x34, 0x1a};
+static const uint8_t lamp_day[6] = {0x28, 0x26, 0x26, 0x1d, 0x1a, 0x1a};
+static const uint8_t lamp_night[6] = {0x3f, 0x2e, 0x00, 0x38, 0x37, 0x37};
+
+enum {
+    SUN_DAY_SPAN = 0x2000,
+    SUN_NIGHT_SPAN = 0x4000,
+    SUN_NIGHT_HALF = 0x20,
+    SUN_LIGHT_TILT = 0x071c,
+    LAMP_COLOR = 0xd5,
+    DAY_GLOW_FIRST = 0xd7,
+    DAC_MAX = 63,
+};
+
+static float sun_cos(int angle)
+{
+    /* 05d2 looks up its sine and cosine tables at angle >> 4. */
+    return cosf((float)(angle & 0xfff0) / 65536.f * radians_per_turn);
+}
+
+static float sun_sin(int angle)
+{
+    return sinf((float)(angle & 0xfff0) / 65536.f * radians_per_turn);
+}
+
+/* 6599 measures the sun's distance from noon and leaves it at 0 for
+ * three hours either side of noon and at 64 from nine hours on. From
+ * that night value it blends the two ends of the sky ramp, spreads
+ * the 15 colors 0xE0 through 0xEE between them, and dims brightness
+ * by up to three quarters. The dimming covers indexes 0 through 0xD6
+ * while night is under 32, and 0 through 0xD0 after, so the lamps at
+ * 0xD5 and 0xD6 light up. They switch to their night colors at the
+ * same time. The sky ramp and the indexes past 0xD6 always keep the
+ * undimmed brightness. */
+static void grade_build(Grade *g, int sat, int bri, int sun_word)
+{
+    int angle = (int16_t)sun_word;
+    int night = angle < 0 ? -angle : angle;
+    night -= SUN_DAY_SPAN;
+    if (night < 0)
+        night = 0;
+    if (night > SUN_NIGHT_SPAN)
+        night = SUN_NIGHT_SPAN;
+    night >>= 8;
+    int keep = (0x80 - (night + (night >> 1))) & 0xff;
+    int dim = ((keep * bri) << 1) >> 8 & 0xff;
+    g->sat = sat / (float)PALETTE_GRADE_UNITY;
+    g->bri = dim / (float)PALETTE_GRADE_UNITY;
+    g->glow_bri = bri / (float)PALETTE_GRADE_UNITY;
+
+    int ends[6];
+    for (int k = 0; k < 6; k++) {
+        int day = sky_ends[k * 2];
+        int diff = (int8_t)(sky_ends[k * 2 + 1] - day);
+        ends[k] = (day + ((int16_t)(diff * night * 4) >> 8)) & 0xff;
+    }
+    const uint8_t *lamp = night < SUN_NIGHT_HALF ? lamp_day : lamp_night;
+    int glow_first = night < SUN_NIGHT_HALF ? DAY_GLOW_FIRST : MESH_TIME_FIRST;
+    for (int i = 0; i < MESH_TIME_COLORS; i++) {
+        int index = MESH_TIME_FIRST + i;
+        float *out = g->pal[i];
+        index_rgb(index, out);
+        if (index == LAMP_COLOR || index == LAMP_COLOR + 1) {
+            for (int c = 0; c < 3; c++)
+                out[c] = lamp[(index - LAMP_COLOR) * 3 + c] / (float)DAC_MAX;
+        } else if (index >= SKY_ZENITH_COLOR && index <= SKY_HORIZON_COLOR) {
+            int step = index - SKY_ZENITH_COLOR + 1;
+            for (int c = 0; c < 3; c++) {
+                int diff = (int8_t)(ends[3 + c] - ends[c]);
+                int value = (ends[c] + (int16_t)(diff * step) / SKY_BAND_COUNT) & 0xff;
+                out[c] = value / (float)DAC_MAX;
+            }
+        }
+        out[3] = index >= glow_first ? 1.f : 0.f;
+    }
+
+    int a = (sun_word - 0x4000) & 0xffff;
+    float ca = sun_cos(a), sa = sun_sin(a);
+    float cb = sun_cos(SUN_LIGHT_TILT), sb = sun_sin(SUN_LIGHT_TILT);
+    sun_light[0] = (int)lroundf(ca * cb * 32767.f);
+    sun_light[1] = (int)lroundf(sa * 32767.f);
+    sun_light[2] = (int)lroundf(-ca * sb * 32767.f);
 }
 
 typedef struct {
@@ -1990,6 +2111,7 @@ static void draw_span(float nx, float ny, float lo, float hi, int color)
     n = clip_half(b, n, a, nx, ny, hi, 0);
     float rgb[3];
     index_rgb(color, rgb);
+    mesh_vertex_color(color, rgb);
     draw_fan(a, n, rgb[0], rgb[1], rgb[2]);
 }
 
@@ -2020,8 +2142,8 @@ static int project_t(float rx, float ry, float rz, float ux, float uy, float uz,
 /* 1f59:0a05. Bands run 0xE0 overhead through 0xEE at the horizon.
  * The fill past the last line is 0xD0, unless a band falls behind the
  * eye before the count reaches 0. A view with no horizon is flat
- * 0xD0 looking down and flat 0xE0 looking up. The sun follows the
- * time of day and is not drawn. */
+ * 0xD0 looking down and flat 0xE0 looking up. The band colors come
+ * from the time of day in Grade. The sun disc is not drawn. */
 static void draw_sky(const float *view, Fov fov)
 {
     float rx = view[0], ry = view[4], rz = view[8];
@@ -2771,12 +2893,11 @@ static void draw_layered(const float *xyzrgb, int count, int steps,
  * 77 and 78 shift by 2. The high byte of a positive result is added
  * to the base index. Opcodes 36, 37, and 77 also subtract 2 from that
  * byte when the base is 16, and drop the shade if the byte goes
- * negative. The sun stands in for the overhead case of 6f33: file
- * (0, 32767, 0) with Y flipped up, so the direction points down and
- * the tops light. */
+ * negative. The light is sun_light, the direction 6f33 gives the
+ * film's time of day. */
 static int shade_index(int nx, int ny, int nz, int shift, int base, int bias)
 {
-    const int lx = 0, ly = -32767, lz = 0;
+    const int lx = sun_light[0], ly = sun_light[1], lz = sun_light[2];
     int64_t dot = (int64_t)nx * lx + (int64_t)ny * ly + (int64_t)nz * lz;
     int hi = (int)(dot >> 16);
     if (hi > 0x3fff)
@@ -2844,9 +2965,9 @@ static void append_object_vertices(float **buffer, int *count, int *capacity,
             rotate_point(yaw, pitch, roll, light[p].nx, light[p].ny, light[p].nz,
                          &nx, &ny, &nz);
             float rgb[3];
-            if (mesh_color(shade_index(clamp_i16(nx), clamp_i16(ny), clamp_i16(nz),
-                                       light[p].shift, light[p].base, light[p].bias),
-                           rgb)) {
+            if (mesh_vertex_color(shade_index(clamp_i16(nx), clamp_i16(ny), clamp_i16(nz),
+                                              light[p].shift, light[p].base, light[p].bias),
+                                  rgb)) {
                 v[3] = rgb[0];
                 v[4] = rgb[1];
                 v[5] = rgb[2];
@@ -3039,8 +3160,26 @@ typedef struct {
     SDL_Window *window;
     SDL_GLContext context;
     GLuint program;
-    GLint mvp, eye, bias, sat, bri, textured;
+    GLint mvp, eye, bias, sat, bri, glow_bri, time_colors, textured;
 } Gl;
+
+_Static_assert(MESH_TIME_COLORS == 31, "u_time_colors in vertex_src");
+
+static void use_grade(const Gl *gl, const Grade *g)
+{
+    glUniform1f(gl->sat, g->sat);
+    glUniform1f(gl->bri, g->bri);
+    glUniform1f(gl->glow_bri, g->glow_bri);
+    glUniform4fv(gl->time_colors, MESH_TIME_COLORS, &g->pal[0][0]);
+}
+
+/* Index 255, the HUD, and the menu are outside the graded table. */
+static void ungraded(const Gl *gl)
+{
+    glUniform1f(gl->sat, 1.f);
+    glUniform1f(gl->bri, 1.f);
+    glUniform1f(gl->glow_bri, 1.f);
+}
 
 /* 3 means the GL context could not be created, so the caller may
  * retry under Xvfb. A capture uses a fixed 640x480 window. OpenXR
@@ -3108,6 +3247,8 @@ static int gl_open(Gl *gl, const char *title, int capturing, int desktop)
     gl->bias = glGetUniformLocation(program, "u_depth_bias");
     gl->sat = glGetUniformLocation(program, "u_sat");
     gl->bri = glGetUniformLocation(program, "u_bri");
+    gl->glow_bri = glGetUniformLocation(program, "u_glow_bri");
+    gl->time_colors = glGetUniformLocation(program, "u_time_colors");
     gl->textured = glGetUniformLocation(program, "u_textured");
     return 0;
 }
@@ -3288,7 +3429,7 @@ static void level_view(float *view)
 }
 
 typedef struct {
-    float sat, bri;
+    const Grade *grade;
     int wire;
     int island;
     float eye_w[3];
@@ -3315,12 +3456,11 @@ static void draw_scene(const Gl *gl, const Scene *sc, const float *view, Fov fov
     glEnable(GL_SCISSOR_TEST);
     float bg[3];
     index_rgb(OCEAN_COLOR, bg);
-    grade_rgb(bg, sc->sat, sc->bri);
+    grade_rgb(bg, sc->grade->sat, sc->grade->bri);
     glClearColor(bg[0], bg[1], bg[2], 1.f);
     glClear(GL_COLOR_BUFFER_BIT);
     glUseProgram(gl->program);
-    glUniform1f(gl->sat, sc->sat);
-    glUniform1f(gl->bri, sc->bri);
+    use_grade(gl, sc->grade);
     glUniform1f(gl->bias, 0.f);
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
@@ -3374,9 +3514,7 @@ static void draw_scene(const Gl *gl, const Scene *sc, const float *view, Fov fov
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SCISSOR_TEST);
     glUniform3f(gl->eye, 0.f, 0.f, 0.f);
-    /* Index 255 is outside the graded 240-color table. */
-    glUniform1f(gl->sat, 1.f);
-    glUniform1f(gl->bri, 1.f);
+    ungraded(gl);
 }
 
 static void draw_tris(const float *verts, int n)
@@ -3768,12 +3906,16 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         int vx, vy, vw, vh;
         stereo_region(stereo, 0, w, h, &vx, &vy, &vw, &vh);
         fit43(aspect43, &vx, &vy, &vw, &vh);
-        float sat = 1.f, bri = 1.f;
-        grade_at(film, film_time, &sat, &bri);
+        int sat = PALETTE_GRADE_UNITY, bri = PALETTE_GRADE_UNITY, sun = 0;
+        grade_at(film, film_time, &sat, &bri, &sun);
         /* B holds channel 14 at full. That covers the title plate and
-         * every other brightness fade. Saturation still follows the film. */
+         * every other brightness fade. Saturation and the time of day
+         * still follow the film. */
         if (full_bright)
-            bri = 1.f;
+            bri = PALETTE_GRADE_UNITY;
+        /* This also points sun_light for the shading below. */
+        Grade grade;
+        grade_build(&grade, sat, bri, sun);
 
         float eye_x = -80, eye_y = 40, eye_z = -120;
         float at_x = 0, at_y = 0, at_z = 0;
@@ -3973,8 +4115,7 @@ static int play(Film *film, const int *capture_frame, const char *const *capture
         append_wide_lines(&line_tris, &nline_tris, &line_tri_cap, lines, nlines, pixel, 0.f);
 
         Scene scene = {
-            .sat = sat,
-            .bri = bri,
+            .grade = &grade,
             .wire = wire,
             .island = hero.has_pos || cam.on,
             .eye_w = {cam.on ? cam.x : hero.x, cam.on ? cam.y : hero.y,
@@ -4570,8 +4711,10 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
         last = SDL_GetTicks();
 
         glUseProgram(gl.program);
-        glUniform1f(gl.sat, 1.f);
-        glUniform1f(gl.bri, 1.f);
+        /* The model viewer shows the shapes at noon. */
+        Grade noon;
+        grade_build(&noon, PALETTE_GRADE_UNITY, PALETTE_GRADE_UNITY, 0);
+        use_grade(&gl, &noon);
         glUniform1f(gl.bias, 0.f);
         glUniform1i(gl.textured, 0);
         glEnableVertexAttribArray(0);

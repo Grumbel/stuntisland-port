@@ -520,11 +520,11 @@ fills the pixels between consecutive lines.
 
 #### Time of day and lighting
 
-The clock is not stored in a `.FLM` or `.TKE`. Those files are poses,
-camera cuts, zoom channels, and the brightness and saturation fades
-on channels 14 and 15. The time of day belongs to the scene: byte
-`0x2E` of the `.SET` header, and event action 4, whose low 16 bits
-are a fraction of a day counted from noon. `SETS/TOD.SET` is the
+The time of day starts in the scene: byte `0x2E` of the `.SET`
+header, and event action 4, whose low 16 bits are a fraction of a
+day counted from noon. A `.FLM` or `.TKE` records the resulting sun
+angle as snapshot channel 13, next to the brightness and saturation
+fades on channels 14 and 15, so playback needs no set. `SETS/TOD.SET` is the
 built-in demonstration. Its 27 events step that fraction by about
 ten minutes. Most contest sets store 45 in the header byte.
 `TAKEOFF` stores 130, `OBSTACLE` stores 164, and `TOD` and
@@ -533,18 +533,41 @@ ten minutes. Most contest sets store 45 in the header byte.
 The running scene keeps the sun angle as a word at record offset
 `0x98`. `64b0` loads that word into `DX` and the words at `+0x9a`
 and `+0x9c` into `CX` and `AX`, then calls `6599`. `6599` returns
-immediately when those three high bytes match the previous call.
-Otherwise it rebuilds the 15-color sky ramp at `9656` and blends a
-scene palette from one of the two source tables at `32ca` and
-`32d0`, chosen by the high byte of the sun angle. The band indexes
-drawn by `0a05` stay `0xe0` through `0xee`. What changes is the DAC
-color of those indexes, plus the sun disc in `0xef`.
+immediately when those three high bytes match the previous call
+(kept at `91ca` through `91cc`). Otherwise:
+
+- `night = clamp(|int16 sun| - 0x2000, 0, 0x4000) >> 8`, from 0
+  within three hours of noon to 64 from nine hours on.
+- Saturation and brightness are the rounded high bytes of `AX` and
+  `CX`, `(hi >> 1) + (hi & 1)`, so 0x40 is unity.
+- `keep = (0x80 - (night + (night >> 1))) & 0xff` and the dimmed
+  brightness is `(keep * bri * 2) >> 8`, down to a quarter at night.
+- The six byte pairs at `32b8` are day and night values of the
+  overhead and the horizon sky color: `(00,00) (28,00) (3f,00)`
+  and `(34,1a) (34,00) (34,1a)`. A pair `(d, n)` gives
+  `d + ((int16)((int8)(n - d) * night * 4) >> 8)`.
+- The ramp at `9656` is copied into the source palette at `93b6` as
+  `0xe0` through `0xee`: color `0xe0 + i - 1` is
+  `top + (int8)(horizon - top) * i / 15` for `i` from 1 to 15, with
+  a signed division.
+- While `night < 0x20`, `0xd5` and `0xd6` take the day colors at
+  `32ca`, `(28,26,26)` and `(1d,1a,1a)`, and `668b` grades `0` through
+  `0xd6` with the dimmed brightness and `0xd7` through `0xef` with the
+  plain one. From `0x20` on they take the night colors at `32d0`,
+  `(3f,2e,00)` and `(38,37,37)`, and the dimmed range ends at `0xd0`,
+  so those lamps and the sky ramp stay bright.
+
+The band indexes drawn by `0a05` stay `0xe0` through `0xee`. What
+changes is the DAC color of those indexes, plus the sun disc in
+`0xef`.
 
 `6511` then calls `6f33` with the same sun angle. `6f33` subtracts
 `0x4000` and calls `1f59:05d2` with that angle in `BP` and the fixed
 angle `0x071c` in `BX`. `05d2` looks both angles up in the sine
 table at `19aa` and the cosine table at `21aa` and returns a 1.15
-direction. The caller stores it at `b93a` and stores the negated
+direction, `(cos a cos b, -sin a, -cos a sin b)` with `a` the
+angle less `0x4000` and `b` = `0x071c`. At noon it points straight
+down. The caller stores it at `b93a` and stores the negated
 vector at renderer `8078`, which is the direction `0e4e` draws the
 sun disc along. `0ec0` copies `AX`, `BX`, and `DX` to the light at `8072`. It does
 not rotate that vector. The normal draw at `72c2` does, through
@@ -570,18 +593,19 @@ to the base color. In the 240-color scene table a higher index is
 the brighter step of the same ramp, so the base color is the
 unlit end.
 
-`stunt-film` does not read the set clock, does not rebuild the sky
-ramp, and does not draw the sun disc. It lights opcodes 36, 37, 40,
+`stunt-film` reads channel 13 and ports `6599` and `6f33`: the sky
+ramp, the lamp colors, the night dimming, and the light direction.
+Indexes `0xd1` through `0xef` are looked up per frame in the shader.
+It does not draw the sun disc. It lights opcodes 36, 37, 40,
 77, and 78. Opcodes 40 and 78 are the per-vertex Gouraud path above.
 Opcodes 36, 37, and 77 store one flat color and the polygons that
 follow keep it until opcode 33. 37 uses the negated shade, so that
 face lights when the stored normal faces away from the sun. 77
 shifts by 2. 36 and 37 shift by 1. When the base index is 16, the
 high byte of the shifted shade loses 2, and a negative byte adds
-nothing. That rule is not applied to opcodes 40 and 78. The sun
-stands in for the angle-0 overhead case: in the viewer's Y-up space
-the direction is `(0, -32767, 0)`, the file vector `(0, 32767, 0)`
-with Y flipped. A model's own matrix is applied first, the same
+nothing. That rule is not applied to opcodes 40 and 78. In the
+viewer's Y-up space the light is the `6f33` vector with Y flipped,
+`(0, -32767, 0)` at noon. A model's own matrix is applied first, the same
 matrix that places its vertices. The film pose then rotates the
 normal, so pitch and roll move the bright side. The normal draw
 rotates `b93a` into object space at `7310` (`1f59:071d`) before

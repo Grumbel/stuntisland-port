@@ -140,6 +140,19 @@ int mesh_bitmap(uint16_t sprite, MeshBitmap *bitmap);
  * or the index is outside it, and leaves rgb unchanged. */
 int mesh_color(int index, float rgb[3]);
 
+/* 6599 recolors palette indexes 0xD1 through 0xEF with the time of
+ * day and leaves some of them out of the night dimming. A vertex
+ * with one of those colors stores MESH_TIME_TAG in red and the index
+ * minus MESH_TIME_FIRST in green, and the shader looks the color up.
+ * Every other index stores its SPRITES.RES color. */
+enum {
+    MESH_TIME_FIRST = 0xd1,
+    MESH_TIME_LAST = 0xef,
+    MESH_TIME_COLORS = MESH_TIME_LAST - MESH_TIME_FIRST + 1,
+    MESH_TIME_TAG = 2,
+};
+int mesh_vertex_color(int index, float rgb[3]);
+
 /* Every model id in the loaded archives, by archive and then index.
  * Returns the total, which may exceed cap; only cap ids are stored. */
 int mesh_shape_ids(unsigned *ids, int cap);
