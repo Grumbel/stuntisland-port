@@ -44,7 +44,7 @@ camera reports on stdout), `STUNT_SOUNDFONT` (set it to empty
 to mute MIDI), `STUNT_SCRIPT` (scripted input, screenshots, and memory
 dumps for unattended runs; see README.md), and `XDG_CONFIG_HOME` and `XDG_STATE_HOME`. For quick
 iteration without Nix, compile with the same command the flake uses:
-`cc -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 unicorn fluidsynth) -o stunt-sdl3 src/startup-probe.c src/mz.c src/dos.c src/video.c src/sound.c src/midi.c src/controls.c src/render.c src/signature.c src/hires.c src/report.c src/scene.c src/wide.c $(pkg-config --libs sdl3 unicorn fluidsynth) -lm`.
+`cc -std=c17 -Wall -Wextra $(pkg-config --cflags sdl3 unicorn fluidsynth) -o stunt-sdl3 src/startup-probe.c src/mz.c src/dos.c src/video.c src/sound.c src/midi.c src/controls.c src/render.c src/signature.c src/hires.c src/report.c src/scene.c src/wide.c src/launch.c $(pkg-config --libs sdl3 unicorn fluidsynth) -lm`.
 When adding a source file, update the source list in `flake.nix` (`mkNative`).
 
 ## Architecture (`src/`)
@@ -106,6 +106,11 @@ When adding a source file, update the source list in `flake.nix` (`mkNative`).
   then continues. With `--hires`, `hires_pass_begin` and `hires_pass_end`
   save and restore the scaled draw surface around each pass and copy out
   a scaled strip.
+- `launch.c` implements `--set`: hooks skip the intro and answer the
+  contest question as free play, and the run loop then chains the take
+  setup and the Action button through return addresses. `dos.c` serves
+  the chosen file for reads of `SETS\TEMP.$$$` until the game writes
+  that file itself.
 - `hires.c` implements `--hires`: hooks on the 3D interpreter's
   primitives redraw them in floating point into a scaled copy of each
   draw buffer, and `show_frame` presents the composed scaled frame.

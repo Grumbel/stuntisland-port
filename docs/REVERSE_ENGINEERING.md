@@ -219,6 +219,40 @@ playback), `3df0` (flight), `d261` (in idle handler `d243`, which also
 runs the simulation step `69ae`), `df38` (editing room), and `e5d4`
 (set design).
 
+### Starting a take from the command line
+
+`--set` (`src/launch.c`) reaches a take through the game's own code.
+All addresses are from the original release. `launch.c` locates each
+routine by signature.
+
+1. After setup the program calls the intro `2e9e` from `6403` and then
+   jumps to the main loop `af3e`. When `VAULT\INTRO.FLM` does not open,
+   the intro jumps to `2f2c`, which builds the island menu. The host
+   takes that jump at the intro's first instruction.
+2. At `2f70` the island menu asks "Do you want to be in the
+   competition?" through the modal yes/no box `9bbe`. "No" jumps to the
+   free-play setup at `3175`, which asks "Are you going to do your own
+   editing?" and stores the answer in `[91d3]`. Its tail `3185` then
+   returns to the main loop. The host clears the contest flag `[91d2]`,
+   `[91d3]`, and the contest stunt `[8e6c]` and resumes at `3185`.
+3. The set designer's Shoot button (`c022`) saves the scene to
+   `SETS\TEMP.$$$` through `cec3` and jumps to the take setup `3eac`.
+   Without a contest stunt, `3eac` loads `SETS\TEMP.$$$` through
+   `ce3c` (open, size, allocate, read, close), builds the scene from it
+   in `ccee`, and shows the director's take screen (`si=160c`). Its
+   buttons are at `ds:1622`: the first is Action, `4599`. Action plays
+   the clapper and "Action, take N", installs the stunt flight
+   handlers `464e` and `4683`, and returns after the first frame.
+4. Before resuming, the host pushes `4599` and then `3eac` under the
+   return address of the island menu setup. The free-play tail thus
+   returns into the take setup, the take setup into Action, and Action
+   into the main loop.
+
+The DOS layer serves the `--set` file for reads of `SETS\TEMP.$$$`.
+Each later take reloads the scene there (`4701` jumps back to `3eb6`).
+After the game writes `SETS\TEMP.$$$` itself, for example from Set
+Design, the host stops redirecting it.
+
 ## Video pipeline
 
 Addresses are from the original release. They come from static

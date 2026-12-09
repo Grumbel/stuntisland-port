@@ -6,6 +6,7 @@
 #include "mz.h"
 #include "midi.h"
 #include "hires.h"
+#include "launch.h"
 #include "render.h"
 #include "report.h"
 #include "signature.h"
@@ -59,6 +60,7 @@ typedef struct {
     Hires *hires;
     uint8_t *hires_frame;
     Report *report;
+    Launch *launch;
     Wide *wide;
     uint8_t *wide_frame;
     /* F10 switches between the enhanced view (--hires, widescreen) and the
@@ -1371,6 +1373,7 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     Wide *wide = trace->wide;
     uint8_t *wide_frame = trace->wide_frame;
     Report *report = trace->report;
+    Launch *launch = trace->launch;
     bool enhanced = trace->enhanced;
     MidiOutput *midi_output = trace->midi_output;
     SDL_AudioStream *stream = trace->sound.stream;
@@ -1385,6 +1388,7 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     trace->wide = wide;
     trace->wide_frame = wide_frame;
     trace->report = report;
+    trace->launch = launch;
     trace->enhanced = enhanced;
     if (wide)
         wide_reset(wide);
@@ -1413,7 +1417,7 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
 
 static bool run_game(uint8_t *image, const MzEntry *entry, int root,
                      int config_root, int state_root, const char *snapshot, int hires,
-                     bool wide)
+                     bool wide, const char *scene)
 {
     const char *script = getenv("STUNT_SCRIPT");
     uc_engine *cpu = NULL;
@@ -1454,7 +1458,8 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
             .root = root, .config_root = config_root, .state_root = state_root,
             .psp = entry->psp, .end = CONVENTIONAL_END,
             .next_segment = CONVENTIONAL_END, .drive = 2,
-            .dta = (uint32_t)psp_address + 0x80
+            .dta = (uint32_t)psp_address + 0x80,
+            .temp_scene = scene
         }
     };
     if (script && *script && !load_script(&trace, script)) {
@@ -1536,6 +1541,13 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
             fprintf(stderr, "stunt-sdl3: no matching main loop and view routines; "
                             "STUNT_REPORT is off\n");
     }
+    if (error == UC_ERR_OK && scene) {
+        trace.launch = launch_create(cpu, image, entry->image_size, (uint32_t)image_address);
+        if (!trace.launch) {
+            fprintf(stderr, "stunt-sdl3: --set requires the original menu and take routines\n");
+            error = UC_ERR_ARG;
+        }
+    }
     size_t fault_marker = find_fault_marker();
     uc_context *fault_context = NULL;
     if (!fault_marker || uc_context_alloc(cpu, &fault_context) != UC_ERR_OK)
@@ -1564,7 +1576,10 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
            let it capture a fresh snapshot after the interrupt returns. */
         if (trace.pending_irq) {
             wide_cancel_pending(trace.wide);
+            launch_cancel_pending(trace.launch);
             error = enter_irq(cpu, trace.pending_irq, trace.last_block, &start);
+        } else if (launch_pending(trace.launch)) {
+            error = launch_run(trace.launch, cpu, &start);
         } else if (wide_pending(trace.wide)) {
             error = wide_run(trace.wide, cpu, side_pass_fault, service_live_irq,
                              &fault_state, &start);
@@ -1592,6 +1607,7 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
     free(trace.script);
     dos_close_files(&trace.dos);
     report_destroy(trace.report);
+    launch_destroy(trace.launch);
     hires_destroy(trace.hires);
     free(trace.hires_frame);
     wide_destroy(trace.wide);
@@ -1813,6 +1829,7 @@ static void print_help(void)
          "  --lod8        Enable the 8x renderer detail patch in memory.\n"
          "  --hires[=N]   Draw the 3D view at N times 320x200 (2-8, default 4).\n"
          "  --wide        Extend full-width 3D views into the window's sides.\n"
+         "  --set FILE    Skip the menus and start a take of a .SET scene file.\n"
          "  --            Treat all remaining arguments as paths.\n"
          "\n"
          "Set STUNT_TRACE=1 to log guest interrupts and CPU startup state.\n"
@@ -1828,6 +1845,7 @@ int main(int argc, char **argv)
     bool lod8 = false;
     int hires = 0;
     bool wide = false;
+    const char *scene = NULL;
     bool options = true;
     for (int index = 1; index < argc; ++index) {
         const char *argument = argv[index];
@@ -1840,6 +1858,14 @@ int main(int argc, char **argv)
             lod8 = true;
         } else if (options && !strcmp(argument, "--wide")) {
             wide = true;
+        } else if (options && !strcmp(argument, "--set")) {
+            if (++index == argc) {
+                fprintf(stderr, "stunt-sdl3: --set expects a .SET file\n");
+                return 2;
+            }
+            scene = argv[index];
+        } else if (options && !strncmp(argument, "--set=", 6)) {
+            scene = argument + 6;
         } else if (options && !strcmp(argument, "--hires")) {
             hires = 4;
         } else if (options && !strncmp(argument, "--hires=", 8)) {
@@ -1863,6 +1889,21 @@ int main(int argc, char **argv)
     if (!count) {
         fprintf(stderr, "stunt-sdl3: expected a path to STUNT.EXE. See --help.\n");
         return 2;
+    }
+
+    if (scene) {
+        size_t scene_size;
+        void *data = SDL_LoadFile(scene, &scene_size);
+        if (!data) {
+            fprintf(stderr, "stunt-sdl3: could not read '%s': %s\n", scene, SDL_GetError());
+            return 1;
+        }
+        bool valid = launch_valid_set(data, scene_size);
+        SDL_free(data);
+        if (!valid) {
+            fprintf(stderr, "stunt-sdl3: '%s' is not a .SET scene file\n", scene);
+            return 1;
+        }
     }
 
     const char *executable = paths[0];
@@ -1931,7 +1972,8 @@ int main(int argc, char **argv)
                 int config_root, state_root;
                 if (dos_open_user_dirs(&config_root, &state_root)) {
                     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-                        ok = run_game(image, &entry, root, config_root, state_root, output, hires, wide);
+                        ok = run_game(image, &entry, root, config_root, state_root, output, hires, wide,
+                                      scene);
                         SDL_Quit();
                     } else {
                         fprintf(stderr, "stunt-sdl3: could not initialize SDL3: %s\n",

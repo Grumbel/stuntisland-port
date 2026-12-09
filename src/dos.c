@@ -122,6 +122,21 @@ static bool config_path(const char *path)
     return !strcasecmp(path, "GAME.CFG") || !strcasecmp(path, "GAME.VAR");
 }
 
+/* The set designer saves the scene here before a take, and the take setup
+   loads it back. */
+static bool temp_scene_path(const char *path)
+{
+    const char name[] = "SETS\\TEMP.$$$";
+    for (size_t i = 0; i < sizeof(name); ++i) {
+        char c = path[i] == '/' ? '\\' : path[i];
+        if (c >= 'a' && c <= 'z')
+            c -= 'a' - 'A';
+        if (c != name[i])
+            return false;
+    }
+    return true;
+}
+
 static int open_parent(int root, const char *path, char name[13], bool create)
 {
     size_t length = strcspn(path, "\\/");
@@ -358,8 +373,13 @@ static void dos_open(Dos *dos, uc_engine *cpu, DosRegs *regs, bool create)
     const char *operation = create ? "create" : access ? "open for writing" : "open";
     bool config = config_path(relative);
     int root = config ? dos->config_root : dos->state_root;
-    int file = access ? open_writable(dos, root, relative, access_flags[access], create)
-                      : open_file(root, relative, O_RDONLY);
+    bool temp_scene = dos->temp_scene && temp_scene_path(relative);
+    if (temp_scene && access)
+        dos->temp_scene = NULL;
+    int file = temp_scene && !access
+                   ? open(dos->temp_scene, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+               : access ? open_writable(dos, root, relative, access_flags[access], create)
+                        : open_file(root, relative, O_RDONLY);
     if (!access && file < 0 && (errno == ENOENT || (config && errno == EACCES)))
         file = open_default(dos, relative);
     if (file < 0) {
