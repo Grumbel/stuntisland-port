@@ -1083,11 +1083,11 @@ SDL3. The default GeneralUser GS bank approximates the original music.
 MT-32 custom timbres and AdLib synthesis are outside this path.
 
 Set `STUNT_TRACE=1` to log software interrupts. For a bounded headless
-smoke test, supply a BMP path to capture the last visible frame.
+smoke test, pass `--output` with a BMP path to capture the last visible frame.
 
 ```sh
 SDL_VIDEODRIVER=dummy nix run .#stunt-sdl3 -- \
-  /path/to/StuntIsl/STUNT.EXE startup.bmp
+  --output startup.bmp /path/to/StuntIsl/STUNT.EXE
 ```
 
 The archive's executable produces 248,460 relocated bytes and 248

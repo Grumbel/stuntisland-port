@@ -50,7 +50,7 @@ hyphen.
 
 | Nix app | Arguments |
 | --- | --- |
-| `stunt-sdl3` | `[--lod8] [--hires[=N]] [--wide] [--set FILE.SET] STUNT.EXE [OUTPUT.bmp]`. `STUNT.EXE` may be the executable inside the game directory, or the GOG Inno Setup installer. |
+| `stunt-sdl3` | `[--lod8] [--hires[=N]] [--wide] [--set FILE.SET] [-o\|--output FILE.bmp] STUNT.EXE`. `STUNT.EXE` may be the executable inside the game directory, or the GOG Inno Setup installer. |
 | `startup-probe` | Alias for `stunt-sdl3`, with the same arguments. |
 | `patch3` | `GAME_DIRECTORY SIPatch.zip NEW_GAME_DIRECTORY`. Install Disney's official update into a new copy. The destination's parent must exist. |
 | `frame-viewer` | `FRAME [OUTPUT.bmp]`. Display an indexed VGA frame or export a 320×200 BMP. See the [frame format](docs/REVERSE_ENGINEERING.md#native-sdl3-video). |
@@ -81,7 +81,7 @@ scene again, and Set Design edits it. The game reads the file in place
 of `SETS\TEMP.$$$` until it saves its own. The file itself stays
 unchanged. See
 [Starting a take from the command line](docs/REVERSE_ENGINEERING.md#starting-a-take-from-the-command-line).
-`OUTPUT.bmp` puts the SDL3 game in capture mode and saves the last
+`--output FILE.bmp` (or `-o`) puts the SDL3 game in capture mode and saves the last
 visible frame, at 320×200, at the `--hires` size, 426×200 with `--wide`, or both scaled together, from a bounded run of up to five seconds. Set
 `SDL_VIDEODRIVER=dummy` when there is no display server. Set
 `STUNT_TRACE=1` to log startup registers and guest interrupts.
@@ -124,7 +124,7 @@ nix run .#stunt-sdl3 -- --hires /path/to/StuntIsl/STUNT.EXE
 nix run .#stunt-sdl3 -- --wide /path/to/StuntIsl/STUNT.EXE
 nix run .#stunt-sdl3 -- --set /path/to/StuntIsl/SETS/STALL.SET /path/to/StuntIsl/STUNT.EXE
 SDL_VIDEODRIVER=dummy STUNT_TRACE=1 nix run .#stunt-sdl3 -- \
-  /path/to/StuntIsl/STUNT.EXE startup.bmp
+  --output startup.bmp /path/to/StuntIsl/STUNT.EXE
 nix run .#frame-viewer -- capture.frame
 ```
 

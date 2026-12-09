@@ -35,7 +35,7 @@ Use the headless smoke test to verify changes. It runs the game for at most
 it failed.
 
 ```sh
-SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy nix run .#stunt-sdl3 -- ../StuntIsl/STUNT.EXE /tmp/out.bmp
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy nix run .#stunt-sdl3 -- --output /tmp/out.bmp ../StuntIsl/STUNT.EXE
 STUNT_TRACE=1 ...                            # log startup registers and every guest interrupt
 ```
 

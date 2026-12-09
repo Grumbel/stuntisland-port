@@ -1817,15 +1817,17 @@ static void print_help(void)
 {
     puts("Run the original Stunt Island DOS executable with the Linux SDL3 host.\n"
          "\n"
-         "Usage: stunt-sdl3 [OPTIONS] STUNT.EXE [OUTPUT.bmp]\n"
+         "Usage: stunt-sdl3 [OPTIONS] STUNT.EXE\n"
          "\n"
          "  STUNT.EXE     Executable in the game directory, or the GOG\n"
          "                setup_stunt_island_*.exe installer. The installer is\n"
          "                unpacked with innoextract into the XDG cache.\n"
-         "  OUTPUT.bmp    Run headlessly and save the last visible frame.\n"
          "\n"
          "Options:\n"
          "  -h, --help    Show this help and exit.\n"
+         "  -o, --output FILE.bmp\n"
+         "                Run for up to five seconds and save the last visible\n"
+         "                frame.\n"
          "  --lod8        Enable the 8x renderer detail patch in memory.\n"
          "  --hires[=N]   Draw the 3D view at N times 320x200 (2-8, default 4).\n"
          "  --wide        Extend full-width 3D views into the window's sides.\n"
@@ -1834,14 +1836,14 @@ static void print_help(void)
          "\n"
          "Set STUNT_TRACE=1 to log guest interrupts and CPU startup state.\n"
          "Set STUNT_SOUNDFONT to a SoundFont path or an empty value to mute MIDI.\n"
-         "Use SDL_VIDEODRIVER=dummy with an output path on headless systems.\n"
+         "Use SDL_VIDEODRIVER=dummy with --output on headless systems.\n"
          "See README.md for launcher examples and docs/CONTROLS.md for shortcuts.");
 }
 
 int main(int argc, char **argv)
 {
-    const char *paths[2];
-    unsigned count = 0;
+    const char *executable = NULL;
+    const char *output = NULL;
     bool lod8 = false;
     int hires = 0;
     bool wide = false;
@@ -1866,6 +1868,14 @@ int main(int argc, char **argv)
             scene = argv[index];
         } else if (options && !strncmp(argument, "--set=", 6)) {
             scene = argument + 6;
+        } else if (options && (!strcmp(argument, "-o") || !strcmp(argument, "--output"))) {
+            if (++index == argc) {
+                fprintf(stderr, "stunt-sdl3: %s expects a .bmp file\n", argument);
+                return 2;
+            }
+            output = argv[index];
+        } else if (options && !strncmp(argument, "--output=", 9)) {
+            output = argument + 9;
         } else if (options && !strcmp(argument, "--hires")) {
             hires = 4;
         } else if (options && !strncmp(argument, "--hires=", 8)) {
@@ -1879,14 +1889,18 @@ int main(int argc, char **argv)
         } else if (options && argument[0] == '-') {
             fprintf(stderr, "stunt-sdl3: unknown option '%s'. See --help.\n", argument);
             return 2;
-        } else if (count < SDL_arraysize(paths)) {
-            paths[count++] = argument;
+        } else if (!executable) {
+            executable = argument;
         } else {
             fprintf(stderr, "stunt-sdl3: unexpected argument '%s'. See --help.\n", argument);
             return 2;
         }
     }
-    if (!count) {
+    if (output && !*output) {
+        fprintf(stderr, "stunt-sdl3: --output expects a .bmp file\n");
+        return 2;
+    }
+    if (!executable) {
         fprintf(stderr, "stunt-sdl3: expected a path to STUNT.EXE. See --help.\n");
         return 2;
     }
@@ -1906,9 +1920,7 @@ int main(int argc, char **argv)
         }
     }
 
-    const char *executable = paths[0];
     char *extracted = NULL;
-    const char *output = count == 2 ? paths[1] : NULL;
     size_t file_size;
     uint8_t *file = SDL_LoadFile(executable, &file_size);
     if (!file) {
