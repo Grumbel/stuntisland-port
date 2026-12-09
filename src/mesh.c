@@ -1998,51 +1998,67 @@ const char *mesh_archive_file(unsigned shape)
     return NULL;
 }
 
-/* The library archives store a title, then one name per member. The
- * scenery archives store other data there, so the count disagrees. */
-int mesh_shape_name(unsigned shape, char *out, size_t size)
+/* The library archives store a title, such as "Planes", then one
+ * name per model index from 2 on. PLANES.RES names only its first 55
+ * models. The scenery archives store other data there. Finds entry
+ * `want` of a table of printable strings. Entry 0 is the title. */
+static int name_entry(unsigned shape, int want, char *out, size_t size)
 {
     if (!out || !size)
         return 0;
     out[0] = 0;
-    unsigned index = shape & 0xff;
     for (int a = 0; a < archive_count; a++) {
         const Archive *arc = &archives[a];
-        if (arc->id != shape >> 8 || index < 2 || index > (unsigned)arc->count + 1)
+        if (arc->id != shape >> 8)
             continue;
-        const uint8_t *p = arc->data + arc->first_index_offset;
-        const uint8_t *end = arc->data + arc->offs[0];
         if (arc->offs[0] < arc->first_index_offset || arc->offs[0] > arc->size)
             return 0;
+        const uint8_t *end = arc->data + arc->offs[0];
         int names = 0;
-        const uint8_t *want = NULL;
-        size_t want_len = 0;
-        for (const uint8_t *q = p; q < end;) {
+        const uint8_t *found = NULL;
+        size_t found_len = 0;
+        for (const uint8_t *q = arc->data + arc->first_index_offset; q < end;) {
             const uint8_t *z = memchr(q, 0, (size_t)(end - q));
             size_t len = z ? (size_t)(z - q) : (size_t)(end - q);
             if (!len && z && z + 1 == end)
                 break;
+            if (!len)
+                return 0;
             for (size_t i = 0; i < len; i++)
                 if (q[i] < 32 || q[i] > 126)
                     return 0;
-            if (!len)
-                return 0;
-            if (names == (int)index - 1) {
-                want = q;
-                want_len = len;
+            if (names == want) {
+                found = q;
+                found_len = len;
             }
             names++;
             q += len + 1;
         }
-        if (names != arc->count + 1 || !want)
+        if (names < 2 || names > arc->count + 1 || !found)
             return 0;
-        if (want_len >= size)
-            want_len = size - 1;
-        memcpy(out, want, want_len);
-        out[want_len] = 0;
+        if (found_len >= size)
+            found_len = size - 1;
+        memcpy(out, found, found_len);
+        out[found_len] = 0;
         return 1;
     }
     return 0;
+}
+
+int mesh_shape_group(unsigned shape, char *out, size_t size)
+{
+    return name_entry(shape, 0, out, size);
+}
+
+int mesh_shape_name(unsigned shape, char *out, size_t size)
+{
+    unsigned index = shape & 0xff;
+    if (index < 2) {
+        if (out && size)
+            out[0] = 0;
+        return 0;
+    }
+    return name_entry(shape, (int)index - 1, out, size);
 }
 
 int mesh_color(int index, float rgb[3])

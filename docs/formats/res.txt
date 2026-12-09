@@ -31,7 +31,9 @@ are the same object family. A resource usually begins with the word
 0x000C. PLANES.RES is half that and half resources that begin with
 0x0022. Prop names shown in the set editor come from the archive name
 table, indexed by the shape's model index rather than by the RS
-member. The loader's model 0 is the offset directory and model 1
+member. The table's first string is the library title, such as
+"Planes" or "Production Tools". stunt-film shows the title and the
+name together, as in "Planes: Pitts Special". The loader's model 0 is the offset directory and model 1
 starts at the name-table offset. Model N (N >= 2) is member N−2.
 PLANES.RES has fewer names than members, so later models stay
 numbered. GAME.RES uses the model 1 span for its tracer program.

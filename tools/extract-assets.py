@@ -176,21 +176,28 @@ def printable_names(blob: bytes) -> list[str] | None:
 
 
 def member_names(name_blob: bytes, count: int) -> list[str]:
-    """Pair a clean name table with resources when the counts agree.
+    """Pair a clean name table with resources.
 
-    Shape libraries often store a title plus names that do not match
-    the resource count. Those stay numbered.
+    Shape libraries store a title, then one name per resource.
+    PLANES.RES names only its first 55 resources, so the rest stay
+    numbered. Tables that do not fit either shape stay numbered.
     """
     names = printable_names(name_blob)
     if names is None:
         return [f"{index:04d}" for index in range(count)]
-    body = names[1:] if names and len(names) == count + 1 else names
-    if len(body) != count:
+    if len(names) == count:
+        body = names
+    elif 2 <= len(names) <= count + 1:
+        body = names[1:]
+    else:
         return [f"{index:04d}" for index in range(count)]
     used = {}
     result = []
-    for index, name in enumerate(body):
-        stem = safe_name(name, f"{index:04d}")
+    for index in range(count):
+        if index >= len(body):
+            result.append(f"{index:04d}")
+            continue
+        stem = safe_name(body[index], f"{index:04d}")
         used[stem] = used.get(stem, 0) + 1
         if used[stem] > 1:
             stem = f"{stem}_{used[stem]}"

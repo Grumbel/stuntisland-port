@@ -1140,6 +1140,22 @@ static int glyph_row(char c, int row)
         {'\'', {0x04, 0x04, 0x08, 0, 0, 0, 0}},
         {'=', {0, 0, 0x1F, 0, 0x1F, 0, 0}},
         {'/', {0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10}},
+        {'\\', {0x10, 0x10, 0x08, 0x04, 0x02, 0x01, 0x01}},
+        {'!', {0x04, 0x04, 0x04, 0x04, 0x04, 0, 0x04}},
+        {'?', {0x0E, 0x11, 0x01, 0x02, 0x04, 0, 0x04}},
+        {'&', {0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D}},
+        {'$', {0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04}},
+        {'%', {0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03}},
+        {'*', {0, 0x04, 0x15, 0x0E, 0x15, 0x04, 0}},
+        {'<', {0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02}},
+        {'>', {0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08}},
+        {'@', {0x0E, 0x11, 0x17, 0x15, 0x17, 0x10, 0x0E}},
+        {';', {0, 0x0C, 0x0C, 0, 0x0C, 0x04, 0x08}},
+        {'"', {0x0A, 0x0A, 0, 0, 0, 0, 0}},
+        {'{', {0x02, 0x04, 0x04, 0x08, 0x04, 0x04, 0x02}},
+        {'}', {0x08, 0x04, 0x04, 0x02, 0x04, 0x04, 0x08}},
+        {'[', {0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E}},
+        {']', {0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E}},
     };
     for (size_t i = 0; i < sizeof mark / sizeof mark[0]; i++)
         if (mark[i].c == c)
@@ -4503,6 +4519,20 @@ static int model_list(ModelList *list)
     return list->count;
 }
 
+/* The library title and the model's name, as in "Planes: Pitts
+ * Special". Only the title when the table has no name for the model,
+ * and empty for the scenery archives, which have no table. */
+static void shape_label(unsigned shape, char *out, size_t size)
+{
+    char group[64], name[64];
+    mesh_shape_group(shape, group, sizeof group);
+    mesh_shape_name(shape, name, sizeof name);
+    if (group[0] && name[0])
+        snprintf(out, size, "%s: %s", group, name);
+    else
+        snprintf(out, size, "%s", group[0] ? group : name);
+}
+
 /* --list-models prints one row per drawable shape. */
 static int list_models(void)
 {
@@ -4517,8 +4547,8 @@ static int list_models(void)
         Bounds b;
         mesh_bounds(mesh, &b);
         model_places(&list);
-        char name[64];
-        mesh_shape_name(shape, name, sizeof name);
+        char name[160];
+        shape_label(shape, name, sizeof name);
         printf("%04x  %-12s %3u  verts %5d  lines %4d  circles %3d  sprites %3d  "
                "size %6.0f  places %4d  %s\n",
                shape, mesh_archive_file(shape), shape & 0xff, mesh->verts,
@@ -4924,31 +4954,33 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
         }
         glDisable(GL_DEPTH_TEST);
 
-        char name[64];
-        mesh_shape_name(shape, name, sizeof name);
-        char text[4][160];
-        snprintf(text[0], sizeof text[0], "SHAPE %04X  %s %u  %d/%d  %s", shape,
-                 mesh_archive_file(shape), shape & 0xff, list.current + 1, list.count, name);
-        snprintf(text[1], sizeof text[1],
+        char name[160];
+        shape_label(shape, name, sizeof name);
+        char text[5][160];
+        snprintf(text[0], sizeof text[0], "%s", name);
+        snprintf(text[1], sizeof text[1], "SHAPE %04X  %s %u  %d/%d", shape,
+                 mesh_archive_file(shape), shape & 0xff, list.current + 1, list.count);
+        snprintf(text[2], sizeof text[2],
                  "VERTS %d  RANKS %d %d %d %d  LINES %d  CIRCLES %d  SPRITES %d  FACING %d",
                  mesh->verts, mesh->rank_verts[0], mesh->rank_verts[1], mesh->rank_verts[2],
                  mesh->rank_verts[3], mesh->line_verts, mesh->circle_count,
                  mesh->billboard_count, mesh->facing_count);
         if (list.place >= 0)
-            snprintf(text[2], sizeof text[2], "PLACE %d/%d  #%d  X %.0f Y %.0f Z %.0f",
+            snprintf(text[3], sizeof text[3], "PLACE %d/%d  #%d  X %.0f Y %.0f Z %.0f",
                      list.place + 1, list.place_count, list.places[list.place],
                      origin[0], origin[1], origin[2]);
         else
-            snprintf(text[2], sizeof text[2], "ALONE  SIZE %.0f  PLACES %d",
+            snprintf(text[3], sizeof text[3], "ALONE  SIZE %.0f  PLACES %d",
                      2.f * bounds.radius, list.place_count);
-        snprintf(text[3], sizeof text[3], "%s%s%s%s%s%s", cam.on ? "FREE  " : "",
+        snprintf(text[4], sizeof text[4], "%s%s%s%s%s%s", cam.on ? "FREE  " : "",
                  wire ? "WIRE  " : "", tint_steps ? "STEPS  " : "",
                  entering ? "GOTO " : "", entering ? entry : "", status);
         if (capturing) {
             glFinish();
             int failed = save_bmp(shot_path, w, h);
             if (!failed)
-                fprintf(stderr, "%s\n%s\n%s -> %s\n", text[0], text[1], text[2], shot_path);
+                fprintf(stderr, "%s\n%s\n%s\n%s -> %s\n", text[0], text[1], text[2],
+                        text[3], shot_path);
             gl_close(&gl);
             free(list.ids);
             free(list.places);
@@ -4960,7 +4992,7 @@ static int view_models(unsigned start_shape, int start_place, const char *shot_p
         enum { HUD_CAP = 60000 };
         static float hud[HUD_CAP * 6];
         int nhud = 0;
-        for (int row = 0; row < 4; row++)
+        for (int row = 0; row < 5; row++)
             nhud = push_text(hud, nhud, HUD_CAP, 12, (float)h - 26.f - 20.f * row, text[row]);
         if (nhud) {
             bind_colored(hud);
@@ -5008,7 +5040,8 @@ static void print_help(void)
          "  --game GAME      Same as the GAME argument.\n"
          "  --list-models    Print every shape: id, archive, model index,\n"
          "                   vertices, lines, circles, sprites, size, number\n"
-         "                   of island placements, and name. Then exit.\n"
+         "                   of island placements, and library and name, such\n"
+         "                   as \"Planes: Pitts Special\". Then exit.\n"
          "  --model ID       Open the model viewer at the hex shape ID, such\n"
          "                   as 064a. 0 starts at the first shape.\n"
          "  --place N        Show the model at its Nth island placement.\n"

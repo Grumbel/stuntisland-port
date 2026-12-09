@@ -161,8 +161,12 @@ int mesh_shape_ids(unsigned *ids, int cap);
 /* The archive file a shape comes from, or NULL. */
 const char *mesh_archive_file(unsigned shape);
 /* The library archives' member name, such as "Warehouse #1". Returns
- * 0 and stores an empty string when the archive has no name table. */
+ * 0 and stores an empty string when the archive has no name table or
+ * the table ends before this model, as in PLANES.RES. */
 int mesh_shape_name(unsigned shape, char *out, size_t size);
+/* The title of the shape's library, such as "Structures". Returns 0 and stores an empty
+ * string when the archive has no name table. */
+int mesh_shape_group(unsigned shape, char *out, size_t size);
 
 /* World-down Y added to a scenery model's origin. The model header
  * stores the word at file offset 4 and the shift at file byte 6.
