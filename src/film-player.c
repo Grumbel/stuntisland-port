@@ -3045,6 +3045,14 @@ static void step_pad(SDL_Gamepad *pad, double *film_time, double dt,
     }
 }
 
+/* The game projects with the same 256-pixel focal length on both
+ * axes (1a9e), as if its pixels were square, and the 4:3 screen then
+ * shows each 320x200 pixel 1.2 times taller than wide. The models
+ * carry no correction (the Ferris Wheel is 75 by 75 units), so the
+ * game's scene is stretched up by 1.2. Pixel shape Game multiplies
+ * this into the projection's aspect, and Square draws undistorted. */
+static const float GAME_PIXEL_ASPECT = (320.f / 200.f) / (4.f / 3.f);
+
 /* 67c3 uses a 256-pixel focal length at the default camera zoom
  * and global zoom 0x7fff. The horizontal view spans the VGA width. */
 static float flight_fovy(int zoom, float aspect)
@@ -4052,6 +4060,7 @@ typedef struct {
     float eye_distance; /* feet */
     float convergence;  /* feet */
     int vr;             /* 1 for a headset, 2 for the simulated one */
+    int game_pixels;    /* project like the game, see GAME_PIXEL_ASPECT */
 } View3d;
 
 #define EYE_DISTANCE_DEFAULT 5.f
@@ -4428,6 +4437,7 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
     int vr_level = 1;
     Menu menu = {0};
     menu_option(&menu, "Aspect ratio", &aspect43, "Full", "4:3");
+    menu_option(&menu, "Pixel shape", &v3d.game_pixels, "Square", "Game");
     menu_option(&menu, "Wireframe", &wire, "Off", "On");
     menu_option(&menu, "Brightness", &full_bright, "Film", "Full");
     menu_option(&menu, "Fullscreen", &fullscreen, "Off", "On");
@@ -4702,7 +4712,10 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
         float eye_x = -80, eye_y = 40, eye_z = -120;
         float at_x = 0, at_y = 0, at_z = 0;
         float fovy = 0.9f;
-        float aspect = (float)vw / (float)vh;
+        /* The projection's aspect. Pixel shape Game shrinks the view
+         * vertically so the scene comes out stretched like the game's. */
+        float stretch = v3d.game_pixels && !vr_live ? GAME_PIXEL_ASPECT : 1.f;
+        float aspect = (float)vw / (float)vh * stretch;
         int film_view = 0;
         float view[16];
         if (use_film) {
@@ -4991,7 +5004,7 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
                 stereo_region(stereo, e, w, h, &rx, &ry, &rw, &rh);
                 fit43(aspect43, &rx, &ry, &rw, &rh);
                 StereoEye se = {.rot = {1, 0, 0, 0, 1, 0, 0, 0, 1}};
-                se.fov = symmetric_fov(fovy, (float)rw / (float)rh);
+                se.fov = symmetric_fov(fovy, (float)rw / (float)rh * stretch);
                 float ev[16];
                 memcpy(ev, view, sizeof ev);
                 if (eyes == 2) {
@@ -5957,6 +5970,10 @@ static void print_help(void)
          "                   as 064a. 0 starts at the first shape.\n"
          "  --place N        Show the model at its Nth island placement.\n"
          "  --orbit Y,P,D    Orbit yaw and pitch in degrees, and distance.\n"
+         "  --pixels SHAPE   square (default) draws the scene undistorted.\n"
+         "                   game stretches it up by 1.2 like the game,\n"
+         "                   which projects as if its 320x200 pixels were\n"
+         "                   square on a 4:3 screen.\n"
          "  --steps          Tint each painter step in its own hue.\n"
          "  --stereo MODE    Draw the film in 3D: anaglyph (red and cyan\n"
          "                   glasses), sbs (left eye on the left, for 3D\n"
@@ -6141,6 +6158,16 @@ int main(int argc, char **argv)
             }
             i++;
             model_place--;
+        } else if (options && strcmp(argument, "--pixels") == 0) {
+            if (i + 1 < argc && strcmp(argv[i + 1], "square") == 0) {
+                v3d.game_pixels = 0;
+            } else if (i + 1 < argc && strcmp(argv[i + 1], "game") == 0) {
+                v3d.game_pixels = 1;
+            } else {
+                fprintf(stderr, "stunt-film: --pixels needs square or game. See --help.\n");
+                return 2;
+            }
+            i++;
         } else if (options && strcmp(argument, "--stereo") == 0) {
             int mode = -1;
             for (int m = 0; i + 1 < argc && m < STEREO_MODES; m++)

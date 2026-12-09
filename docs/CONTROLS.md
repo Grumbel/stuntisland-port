@@ -177,7 +177,9 @@ timeline does not seek.
 | Escape, M, B | Start | Close (or press OK) |
 
 Aspect ratio Full fills the window, and 4:3 keeps the game's screen
-shape with black bars. Fullscreen switches the window, like
+shape with black bars. Pixel shape Square draws the scene
+undistorted, and Game stretches it up by 1.2 like the game, which
+projects as if its 320x200 pixels were square (`--pixels`). Fullscreen switches the window, like
 Alt+Enter. Model viewer opens the model viewer at the followed object.
 
 ### Film browser
