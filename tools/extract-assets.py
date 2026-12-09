@@ -194,10 +194,17 @@ def member_names(name_blob: bytes, count: int) -> list[str]:
     used = {}
     result = []
     for index in range(count):
-        if index >= len(body):
+        suffix = ""
+        if index >= len(body) and count == 2 * len(body):
+            # PLANES.RES: the second half holds one cockpit script per plane.
+            suffix = " cockpit"
+            index_name = body[index - len(body)]
+        elif index >= len(body):
             result.append(f"{index:04d}")
             continue
-        stem = safe_name(body[index], f"{index:04d}")
+        else:
+            index_name = body[index]
+        stem = safe_name(index_name + suffix, f"{index:04d}")
         used[stem] = used.get(stem, 0) + 1
         if used[stem] > 1:
             stem = f"{stem}_{used[stem]}"
@@ -335,6 +342,149 @@ def write_masked_png(path: Path, width: int, height: int, pixels: bytes,
     for index, covered in zip(pixels, mask):
         rgba += bytes(palette[index]) + (b"\xff" if covered else b"\x00")
     path.write_bytes(png_bytes(width, height, bytes(rgba), alpha=True))
+
+
+# Cockpit script opcodes (PLANES.RES members after the meshes, GAME.RES 15).
+# The interpreter at 1000:1127 fetches a word and jumps through the table
+# at DS:0542, so each opcode is an even number. Value: name, argument words.
+COCKPIT_OPS = {
+    0x00: ("sprite", 3), 0x02: ("sprite_clip", 3), 0x04: ("sprite_save", 3),
+    0x06: ("restore", 0), 0x08: ("unless_changed_goto", 2),
+    0x0A: ("flag_sprite", 5), 0x0C: ("flag_sprite_clip", 5),
+    0x0E: ("yield", 1), 0x10: ("end", 0), 0x12: ("goto", 1),
+    0x14: ("call", 1), 0x16: ("return", 0), 0x18: ("viewport", 7),
+    0x1A: ("draw_3d", 0), 0x1C: ("scheme", 1), 0x1E: ("rect", 4),
+    0x20: ("crosshair", 0), 0x22: ("flight_header", 23),
+    0x24: ("altimeter_needles", 5), 0x26: ("airspeed_needle", 4),
+    0x28: ("mirror", 6), 0x2A: ("throttle", 4), 0x2C: ("clock", 2),
+    0x2E: ("climb_needle", 5), 0x30: ("compass_tape", 5),
+    0x32: ("altitude_digits", 2), 0x34: ("speed_digits", 2),
+    0x36: ("sound", 2),
+}
+
+
+def cockpit_script(data: bytes) -> list[tuple[int, int, tuple[int, ...]]] | None:
+    """Split a cockpit script into (offset, opcode, arguments) steps."""
+    if len(data) < 48 or data[:2] != b"\x22\x00":
+        return None
+    steps = []
+    pos = 0
+    while pos < len(data):
+        if pos + 2 > len(data):
+            return None
+        op = struct.unpack_from("<H", data, pos)[0]
+        if op not in COCKPIT_OPS:
+            return None
+        count = COCKPIT_OPS[op][1]
+        if pos + 2 + 2 * count > len(data):
+            return None
+        args = struct.unpack_from(f"<{count}H", data, pos + 2)
+        steps.append((pos, op, args))
+        pos += 2 + 2 * count
+    return steps
+
+
+def cockpit_listing(steps: list[tuple[int, int, tuple[int, ...]]]) -> str:
+    """Offsets are file offsets. Jump targets in the file are resource
+    addresses (the game loads a resource at ES:2), so they are listed
+    minus 2."""
+    lines = []
+    for pos, op, args in steps:
+        name = COCKPIT_OPS[op][0]
+        shown = list(args)
+        if op in (0x08, 0x12, 0x14):
+            shown[-1] -= 2
+        text = " ".join(f"{value:04x}" for value in shown)
+        lines.append(f"{pos:04x}  {op:02x} {name:<19} {text}".rstrip())
+    return "\n".join(lines) + "\n"
+
+
+def cockpit_image(steps: list[tuple[int, int, tuple[int, ...]]],
+                  fastspr: list[bytes]) -> tuple[bytes, list[str]] | None:
+    """RGBA 320x200 image of the panel the script draws first.
+
+    Every flag reads clear and every change test passes, which is the
+    state when the panel appears. The 3D viewport and the mirror stay
+    transparent; needles, text, and the compass tape are not drawn.
+    """
+    by_offset = {pos: index for index, (pos, _, _) in enumerate(steps)}
+    palette = gray_palette()
+    canvas = bytearray(320 * 200 * 4)
+    missing = []
+    drawn = False
+
+    def blit(key: int, x: int, y: int, clip: tuple[int, int, int, int] | None = None) -> None:
+        nonlocal drawn
+        model = key & 0xFF
+        if key >> 8 != 0x1F or not 1 <= model <= len(fastspr):
+            missing.append(f"sprite {key:#06x}")
+            return
+        member = fastspr[model - 1]
+        decoded = raw_sprite(member)
+        if decoded:
+            width, height, pixels = decoded
+            mask = b"\x01" * (width * height)
+        else:
+            spans = span_sprite(member)
+            if not spans:
+                missing.append(f"sprite {key:#06x}")
+                return
+            width, height, pixels, mask = spans
+        left, top, right, bottom = clip or (0, 0, 320, 200)
+        for row in range(height):
+            sy = y + row
+            if not top <= sy < bottom:
+                continue
+            for col in range(width):
+                sx = x + col
+                offset = row * width + col
+                if left <= sx < right and mask[offset]:
+                    rgb = palette[pixels[offset]]
+                    canvas[(sy * 320 + sx) * 4:(sy * 320 + sx + 1) * 4] = bytes(rgb) + b"\xff"
+        drawn = True
+
+    index, stack, visited = 0, [], set()
+    while 0 <= index < len(steps) and index not in visited:
+        visited.add(index)
+        _, op, args = steps[index]
+        index += 1
+        target = None
+        if op == 0x1C:
+            model = args[0] & 0xFF
+            scheme = (palette_16(fastspr[model - 1])
+                      if args[0] >> 8 == 0x1F and 1 <= model <= len(fastspr) else None)
+            if scheme:
+                palette[0xF0:0x100] = scheme
+            else:
+                missing.append(f"scheme {args[0]:#06x}")
+        elif op in (0x00, 0x02, 0x04):
+            blit(*args)
+        elif op in (0x0A, 0x0C):
+            blit(args[1], args[3], args[4])
+        elif op == 0x2A:
+            blit(args[3], args[0], args[1])
+        elif op == 0x30:
+            key, x, y, width, height = args
+            blit(key, x, y, (x, y, x + width, y + height))
+        elif op == 0x12:
+            target = args[0] - 2
+        elif op == 0x14:
+            stack.append(index)
+            target = args[0] - 2
+        elif op == 0x16:
+            if not stack:
+                break
+            index = stack.pop()
+        elif op == 0x10:
+            break
+        if target is not None:
+            if target not in by_offset:
+                missing.append(f"jump {target:#06x}")
+                break
+            index = by_offset[target]
+    if not drawn:
+        return None
+    return png_bytes(320, 200, bytes(canvas), alpha=True), missing
 
 
 def write_indexed_png(path: Path, width: int, height: int, pixels: bytes,
@@ -1430,6 +1580,19 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
         if gaps:
             report_gap(label or stem, "; ".join(gaps))
         understood = True
+    steps = cockpit_script(data) if suffix == ".res" else None
+    if steps:
+        (out_dir / f"{stem}.txt").write_text(cockpit_listing(steps))
+        note = f"{stem}.txt: cockpit script, {len(steps)} steps"
+        rendered = cockpit_image(steps, fastspr) if fastspr else None
+        if rendered:
+            image, missing = rendered
+            (out_dir / f"{stem}.png").write_bytes(image)
+            note += f"; {stem}.png: 320x200 panel"
+            if missing:
+                report_gap(label or stem, "; ".join(missing))
+        notes.append(note)
+        return
     if suffix == ".res" and data.startswith(b"FORM"):
         try:
             width, height, pixels, palette = decode_ilbm(data)

@@ -205,7 +205,9 @@ and draws one frame:
 `3d63` sets the global zoom `[9204]` to 7FFFh through `67bf`, sets the
 viewport, and calls `64ad` with `AX=[8ea0]`, the camera. When `[8ea0]`
 and the look direction `[91d4]` are both 0, or when `[91d4]` is 6, it
-then draws the instrument panel through `51b3`. `4f9b` runs between
+then draws the aiming cross through `51b3`. The instrument panel
+comes from the aircraft's cockpit script, run by the interpreter at
+`1127` through `110a` (see docs/formats/res.txt). `4f9b` runs between
 the two.
 
 The scouting flight's key handler `3cf1` passes most keys to `3999`.
