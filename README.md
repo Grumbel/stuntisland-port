@@ -177,7 +177,11 @@ cuts, title cards, sounds, explosions, gun bursts, and smoke trails.
 Shapes and sounds are named by library and member, such as
 `VEHICLES:Gas Truck` and `SNDFX2:Machine Gun #1`. The format is
 described at the top of the script, and `--list` prints the slot each
-object gets. `films/cropdust.json` (`films/CROPDUST.FLM`) is an
+object gets. The models are built around their center, so make-film
+places each one by its lowest point. It reads the bounds from
+`stunt-film --list-models`: the `stunt-film` on `PATH`, the one
+`--film-player` names, or else this flake's `film-player` through
+`nix run`. `films/cropdust.json` (`films/CROPDUST.FLM`) is an
 example: a three-minute crop-duster chase at a prairie bus stop. A man
 waits by the highway, a biplane dusts crops where there are none,
 strafes him, chases him into a cornfield and out again, and flies into

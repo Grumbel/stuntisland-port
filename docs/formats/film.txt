@@ -193,6 +193,11 @@ coordinate V is V*10/2^shift feet. The Fokker DR.1 (0x7F04) uses shift 14 and is
 about 20 ft across. The Alcatraz convict, shape 0x3B0F, uses shift
 15 and stands about 6 ft above his origin. A shape with no mesh
 stays a wedge.
+Models are built around their center, not their base: the Schoolbus
+(0x414F) reaches 3.8 ft below its origin and Person #1 (0x3B14)
+3.6 ft. A prop on the ground therefore needs its altitude raised by
+that depth. CITYRDAR places its school buses at 4.0 ft.
+stunt-film --list-models prints each model's bounding box.
 Shape 0 is empty. A definition with shape 0 hides any object, in
 the game and in stunt-film, which draws a mesh shape whose definition
 clears bit 0 or 1, as films define cameras that way. GAME.RES supplies transient models such as gun

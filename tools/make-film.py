@@ -5,13 +5,18 @@
 
     make-film.py GAME_DIR FILM.json -o OUTPUT.FLM
 
-GAME_DIR is the game directory. Shape names such as "ACTORS:Person #1"
+GAME_DIR is the game directory. The model bounds come from
+`stunt-film --list-models`: stunt-film from PATH, the one given with
+--film-player, or else `nix run` of this flake's film-player. Shape names such as "ACTORS:Person #1"
 and sound names such as "SNDFX2:Machine Gun #1" are looked up in the
 name tables of its RES files. The film format is in
 docs/formats/film.txt.
 
 Times are seconds. Positions are [x, y, alt]: feet east and north of
-"origin" ([WE, SN] island feet) and feet above sea level. Headings are
+"origin" ([WE, SN] island feet) and feet above sea level. The
+altitude is that of the model's lowest point: the models are built
+around their center, so the film lifts each one by the depth of its
+bounding box below the origin at the current roll and pitch. Headings are
 compass degrees (0 north, 90 east), pitch is degrees nose up, and roll
 is degrees right wing down.
 
@@ -43,6 +48,8 @@ An OBJECT:
     "slot"       film slot; cameras get 2..7, others 8 and up
     "camera"     true for a camera; it is never drawn
     "shadow"     true to cast a shadow (planes in flight)
+    "ground"     false to place the model's origin, not its lowest
+                 point, at the altitude
     "show"       [[T0, T1], ...] when the object exists; T1 may be null
     "at"         [x, y, alt] for an object that does not move
     "path"       [[T, x, y, alt], ...] keys of a smooth path; the
@@ -72,6 +79,9 @@ import importlib.util
 import json
 import math
 import random
+import re
+import shutil
+import subprocess
 import struct
 import sys
 from pathlib import Path
@@ -89,6 +99,34 @@ spec.loader.exec_module(make_set)
 
 def fail(message: str) -> None:
     sys.exit(f"make-film: {message}")
+
+
+def model_bounds(game: Path, film_player: str | None) -> dict[int, tuple]:
+    """Each shape's bounding box: (x0, x1), (y0, y1), (z0, z1) in feet,
+    x right, y up, and z toward the nose, from stunt-film --list-models."""
+    if film_player:
+        command = [film_player]
+    elif shutil.which("stunt-film"):
+        command = ["stunt-film"]
+    else:
+        flake = Path(__file__).resolve().parent.parent
+        command = ["nix", "run", f"{flake}#film-player", "--"]
+    try:
+        result = subprocess.run(command + ["--list-models", str(game)],
+                                capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        fail(f"cannot list the model bounds with {' '.join(command)}: {error}")
+    number = r"(-?[0-9.]+)\.\.(-?[0-9.]+)"
+    pattern = re.compile(rf"^([0-9a-f]{{4}}) .* x {number}  y {number}  z {number} ")
+    bounds = {}
+    for line in result.stdout.splitlines():
+        match = pattern.match(line)
+        if match:
+            v = [float(g) for g in match.groups()[1:]]
+            bounds[int(match.group(1), 16)] = ((v[0], v[1]), (v[2], v[3]), (v[4], v[5]))
+    if not bounds:
+        fail(f"{' '.join(command)} --list-models printed no model bounds")
+    return bounds
 
 
 def tick(seconds: float) -> int:
@@ -196,6 +234,7 @@ class Object:
         self.desc = desc
         self.camera = desc.get("camera", False)
         self.shadow = desc.get("shadow", False)
+        self.ground = desc.get("ground", True) and not self.camera
         self.slot = desc.get("slot")
         shape = desc.get("shape")
         if self.camera:
@@ -357,14 +396,16 @@ class Object:
 # --- transient effects ---------------------------------------------------
 
 def effect(film, name, shape, show, **desc):
-    obj = Object(film, name, dict(desc, shape=shape, show=[show]))
+    obj = Object(film, name, dict(desc, shape=shape, show=[show], ground=False))
     film.objects[name] = obj
     return obj
 
 
 class Film:
-    def __init__(self, desc: dict, shapes: dict[str, int], sounds: dict[str, int]):
+    def __init__(self, desc: dict, shapes: dict[str, int], sounds: dict[str, int],
+                 bounds: dict[int, tuple]):
         self.desc = desc
+        self.bounds = bounds
         self.shape_names = shapes
         self.sound_names = sounds
         self.origin = desc.get("origin", [100000, 100000])
@@ -583,8 +624,22 @@ class Film:
         """The discrete state at tick time t: definitions per slot."""
         return {slot: self.definition(slot, t) for slot in range(self.count)}
 
+    def lift(self, obj: Object, t: float) -> float:
+        """How far the origin sits above the model's lowest point."""
+        box = self.bounds.get(obj.shape_at(t)) if obj.ground else None
+        if not box:
+            return 0.0
+        roll, pitch, _ = obj.angles(t)
+        r, p = math.radians(roll), math.radians(pitch)
+        lowest = min(
+            # Roll lowers +x, the right wing; pitch raises +z, the nose.
+            (y * math.cos(r) - x * math.sin(r)) * math.cos(p) + z * math.sin(p)
+            for x in box[0] for y in box[1] for z in box[2])
+        return -lowest
+
     def position_bytes(self, obj: Object, t: float) -> bytes:
         x, y, alt = obj.position(t)
+        alt += self.lift(obj, t)
         we = self.origin[0] + x
         sn = self.origin[1] + y
         return struct.pack("<iii", round((we - 100000) * FEET),
@@ -829,9 +884,12 @@ def main() -> None:
     parser.add_argument("-o", "--output", type=Path, required=True,
                         help="the .FLM file to write")
     parser.add_argument("--list", action="store_true", help="print the objects and slots")
+    parser.add_argument("--film-player", metavar="PROGRAM",
+                        help="the stunt-film that lists the model bounds")
     args = parser.parse_args()
     desc = json.loads(args.film.read_text())
-    film = Film(desc, make_set.shape_table(args.game), sound_table(args.game))
+    film = Film(desc, make_set.shape_table(args.game), sound_table(args.game),
+                model_bounds(args.game, args.film_player))
     data = film.build()
     args.output.write_bytes(data)
     if args.list:
