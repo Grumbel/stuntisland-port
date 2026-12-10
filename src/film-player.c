@@ -5253,10 +5253,11 @@ static int list_models(void)
         char name[160];
         shape_label(shape, name, sizeof name);
         printf("%04x  %-12s %3u  verts %5d  lines %4d  circles %3d  sprites %3d  "
-               "size %6.0f  places %4d  %s\n",
+               "size %6.0f  x %.1f..%.1f  y %.1f..%.1f  z %.1f..%.1f  places %4d  %s\n",
                shape, mesh_archive_file(shape), shape & 0xff, mesh->verts,
                mesh->line_verts, mesh->circle_count, mesh->billboard_count,
-               2.f * b.radius, list.place_count, name);
+               2.f * b.radius, b.lo[0], b.hi[0], b.lo[1], b.hi[1], b.lo[2], b.hi[2],
+               list.place_count, name);
     }
     free(list.ids);
     free(list.places);
