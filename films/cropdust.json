@@ -17,7 +17,7 @@
     "stalk4": {"shape": "ACTORS:Cornstalk", "at": [-28, -39, 0], "heading": 290},
     "stalk5": {"shape": "ACTORS:Cornstalk", "at": [-36, 64, 0], "heading": 45},
     "sign": {"shape": "MARKERS:Bus Stop Sign", "at": [16, 0, 0], "heading": 270},
-    "pole1": {"shape": "MISCELLA:Phone Pole #1", "at": [-20, -160, 0]},
+    "pole1": {"shape": "MISCELLA:Phone Pole #1", "at": [-20, -300, 0]},
     "pole2": {"shape": "MISCELLA:Phone Pole #1", "at": [-20, 150, 0]},
     "pole3": {"shape": "MISCELLA:Phone Pole #1", "at": [-20, 460, 0]},
     "hay1": {"shape": "MISCELLA:Haystack", "at": [160, -230, 0]},
@@ -36,8 +36,8 @@
         [70.5, 450, 1080, 55], [73, 300, 900, 20],
         [80, 300, 350, 45], [84, 450, -50, 80], [88, 800, -250, 90],
         [92, 700, 60, 70], [95.5, 330, 0, 30], [98.5, 12, 0, 9],
-        [101, -230, 0, 40], [104, -400, -200, 90], [106.5, -180, -420, 95],
-        [108.5, 15, -300, 60], [111.3, 46, 72, 14], [113.5, 60, 330, 60],
+        [101, -230, 0, 40], [104, -400, -200, 90], [106.5, -224, -511, 95],
+        [108.5, -112, -268, 60], [111.3, 46, 72, 14], [113.5, 60, 330, 60],
         [116.5, -40, 540, 90], [119.5, -260, 520, 95], [122.5, -440, 320, 80],
         [125, -440, 80, 40], [126.5, -340, -10, 16], [130.5, 60, -10, 14],
         [133.5, 320, 60, 60], [136.5, 420, 330, 90], [139.5, 250, 520, 95],
@@ -47,11 +47,11 @@
 
     "roger": {
       "shape": [
-        [0, "ACTORS:Person #1"], [102, "ACTORS:Running Person"],
-        [110, "ACTORS:Person #1"], [112.6, "ACTORS:Running Person"],
-        [116, "ACTORS:Person #1"], [117.2, "ACTORS:Running Person"],
-        [137, "ACTORS:Person #1"], [145.7, "ACTORS:Running Person"],
-        [149.5, "ACTORS:Person #1"], [153.4, "ACTORS:Running Person"]
+        [0, "ACTORS:Record Man #1"], [102, "ACTORS:Running Person"],
+        [110, "ACTORS:Record Man #1"], [112.6, "ACTORS:Running Person"],
+        [116, "ACTORS:Record Man #1"], [117.2, "ACTORS:Running Person"],
+        [137, "ACTORS:Record Man #1"], [145.7, "ACTORS:Running Person"],
+        [149.5, "ACTORS:Record Man #1"], [153.4, "ACTORS:Running Person"]
       ],
       "show": [[8, 122], [131.5, 161.3]],
       "path": [
@@ -160,8 +160,8 @@
     "c_shoulder": {"camera": true, "at": [-3, 14, 6.2], "look": "plane"},
     "c_dive": {"camera": true, "at": [-24, 22, 2], "look": "roger", "aim": [0, 0, 6]},
     "c_turn": {"camera": true, "at": [60, -110, 20], "look": [[100, "roger"], [101.5, "plane"]], "blend": 1.5},
-    "c_run": {"camera": true, "at": [66, 44, 5], "look": "roger", "aim": [0, 0, 3]},
-    "c_strafe": {"camera": true, "at": [30, 140, 4], "look": "roger", "aim": [0, 0, 6]},
+    "c_front": {"camera": true, "at": [60, 118, 3.5], "look": "roger", "aim": [0, 0, 7],
+                "zoom": 1.6},
     "c_car": {"camera": true, "at": [-22, 6, 5], "look": "roger", "aim": [0, 0, 4]},
     "c_corn": {"camera": true, "at": [50, 60, 9], "look": "roger", "aim": [0, 0, 3]},
     "c_dust": {"camera": true, "at": [120, -90, 10], "look": "plane"},
@@ -181,7 +181,7 @@
     [0, "c_title"], [10, "c_reveal"], [17, "c_pov"], [23, "c_wide1"],
     [31, "c_close1"], [38, "c_field"], [47.5, "c_drop"], [56, "c_cross"],
     [63, "c_talk"], [72, "c_bus2"], [80, "c_return"], [88, "c_shoulder"],
-    [95, "c_dive"], [100, "c_turn"], [106, "c_run"], [109.5, "c_strafe"],
+    [95, "c_dive"], [100, "c_turn"], [106, "c_front"],
     [113, "c_car"], [117.5, "c_corn"], [122.5, "c_dust"], [131, "c_out"],
     [134.5, "c_tanker"], [137.5, "c_skid"], [142.5, "c_under"],
     [146.5, "c_crash"], [151, "c_fire"], [157, "c_pickup"],
@@ -233,7 +233,8 @@
 
   "bursts": [
     {"from": "plane", "t0": 108.6, "t1": 110.9, "every": 0.15, "target": "roger",
-     "spread": 14, "speed": 1500, "impact": "0x0105"}
+     "spread": 14, "speed": 1500, "impact": "0x0105",
+     "impact_life": 0.3, "impact_frames": 0.12}
   ],
 
   "trails": [
