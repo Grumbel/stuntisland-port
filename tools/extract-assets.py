@@ -16,8 +16,8 @@ pilot font becomes a PNG sheet, Creative Voice files become WAV, XMIDI
 members are saved without the leading type byte, and .SET scenes,
 pilots, configuration, film headers, and contest briefings become
 text. Sample banks, .ESS music, and dialogue become 6944 Hz WAV, and
-the PC-speaker cues in .ZCR become 22050 Hz WAV. One-byte resources
-are empty slots. 3D objects
+the PC-speaker cues in .ZCR become 22050 Hz WAV. ANIMS.RES scripts
+become opcode listings. One-byte resources are empty slots. 3D objects
 whose bytecode decodes become glTF meshes. Y is flipped so that up
 is positive, and X is flipped with it so the mesh stays right-handed
 and sign text reads left to right. Colors come from the 240-color
@@ -368,9 +368,14 @@ COCKPIT_OPS = {
 }
 
 
-def cockpit_script(data: bytes) -> list[tuple[int, int, tuple[int, ...]]] | None:
-    """Split a cockpit script into (offset, opcode, arguments) steps."""
-    if len(data) < 48 or data[:2] != b"\x22\x00":
+def cockpit_script(data: bytes, anim: bool = False
+                   ) -> list[tuple[int, int, tuple[int, ...]]] | None:
+    """Split a cockpit script into (offset, opcode, arguments) steps.
+
+    A cockpit script starts with the flight model header (op 0x22).
+    ANIMS.RES scripts (anim) use the same opcodes without it.
+    """
+    if not anim and (len(data) < 48 or data[:2] != b"\x22\x00"):
         return None
     steps = []
     pos = 0
@@ -1787,7 +1792,12 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
         if gaps:
             report_gap(label or stem, "; ".join(gaps))
         understood = True
-    steps = cockpit_script(data) if suffix == ".res" else None
+    anim = out_dir.name.upper() == "ANIMS"
+    steps = cockpit_script(data, anim) if suffix == ".res" else None
+    if steps and anim:
+        (out_dir / f"{stem}.txt").write_text(cockpit_listing(steps))
+        notes.append(f"{stem}.txt: animation script, {len(steps)} steps")
+        return
     if steps:
         (out_dir / f"{stem}.txt").write_text(cockpit_listing(steps))
         note = f"{stem}.txt: cockpit script, {len(steps)} steps"
@@ -1995,7 +2005,7 @@ def main() -> None:
              "With --convert, ILBM images and raw width/height sprites are PNG",
              "(raw sprites use the 16-color or 240-color palette stored with them).",
              "Sample WAVs are unsigned 8-bit mono at 6944 Hz; PC-speaker WAVs",
-             "from .ZCR are 22050 Hz.",
+             "from .ZCR are 22050 Hz. ANIMS scripts are opcode listings.",
              "3D objects that decode become .glb meshes. The mesh negates X and Y",
              "so glTF is Y-up and text is not mirrored. Colors come from the",
              "240-color sprite table. Opcodes 56 and 90 use FASTSPR frames",

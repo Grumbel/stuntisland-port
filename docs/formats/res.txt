@@ -248,10 +248,13 @@ Opcodes that stop the walk are not decoded: 22, 31, 32, 41, 51, 52,
 Resources that begin with 0x0022 are not this program. They are
 cockpit scripts.
 
-ANIMS.RES is five binary scripts rather than meshes. Each script is a
-sequence of 8-byte steps (a word opcode, a word, and a dword). That
-step size matches the SET file's THEN action, but the opcodes are not
-confirmed against the event table in docs/MISSIONS.md.
+ANIMS.RES is five scripts in the cockpit script language (see Cockpit
+scripts below) without the 0x0022 flight-model header. They use ops
+02, 04, 06, 0E, 10, 12, 18, and 36. Their sprite keys have high byte
+0x80, which selects SPRITES.RES (member = low byte − 2), where cockpit
+keys use 0x1F for FASTSPR.RES. Members 1 and 2 zoom a full-screen
+viewport. Member 4 blinks sprite 0x803d at (56, 17) and loops.
+stunt-extract writes each one as an opcode listing.
 
 Cockpit scripts
 ---------------
