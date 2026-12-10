@@ -54,7 +54,7 @@ and the headset's field of view replaces the shot's zoom.
 | PageUp, PageDown | Grow and shrink the world. At 1 the island is life size; smaller makes it a model on a table with more depth. |
 
 Title cards show on a panel 2.5 metres ahead, and the HUD and the
-debug menu join them while the film is paused or the menu is open.
+menu join them while the film is paused or the menu is open.
 The window still takes the mouse and the keyboard.
 
 ### NixOS and SteamVR

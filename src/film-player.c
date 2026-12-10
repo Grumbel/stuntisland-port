@@ -1533,8 +1533,10 @@ static const float ui_face_dark[3] = {65 / 255.f, 97 / 255.f, 146 / 255.f};
 static const float ui_face_ink[3] = {32 / 255.f, 32 / 255.f, 81 / 255.f};
 
 /* A menu is a column of rows in a game style dialog: option rows with
- * a label and a button per choice, action rows with one wide button,
- * and the OK button last. */
+ * a label and a button per choice, action and submenu rows with one
+ * wide button, and the OK button last. A submenu takes the place of
+ * its parent, and its OK, Back, Escape, or right click returns there.
+ * The 200 pixel screen has room for MENU_MAX_ROWS rows. */
 enum {
     MENU_MAX_ROWS = 8,
     MENU_MAX_CHOICES = 3,
@@ -1551,40 +1553,99 @@ enum {
     MENU_STICK_RELEASE = 12000,
 };
 
+typedef struct Menu Menu;
+
 typedef struct {
     const char *label;
     /* An option row has choices and a value. An action row has
-     * neither, and choosing it closes the menu with its action. */
+     * neither, and choosing it closes the menu with its action. A
+     * submenu row opens sub. */
     int choices;
     const char *choice[MENU_MAX_CHOICES];
     int *value;
     int action;
+    Menu *sub;
 } MenuRow;
 
-typedef struct {
+struct Menu {
+    const char *title;
     int open;
     int focus;
     int stick_x, stick_y;
     int rows;
     MenuRow row[MENU_MAX_ROWS];
-    /* The action of the row that closed the menu, else 0. */
+    /* The action of the row that closed the menu, else 0. Set on the
+     * top menu, whichever submenu the row is in. */
     int action;
-} Menu;
+    /* The submenu shown in place of this one, else NULL, and the menu
+     * this one is a submenu of. */
+    Menu *child;
+    Menu *parent;
+};
+
+static MenuRow *menu_row(Menu *menu)
+{
+    if (menu->rows >= MENU_MAX_ROWS) {
+        fprintf(stderr, "stunt-film: menu %s has more than %d rows\n", menu->title,
+                MENU_MAX_ROWS);
+        abort();
+    }
+    return &menu->row[menu->rows++];
+}
 
 static void menu_option(Menu *menu, const char *label, int *value, const char *off,
                         const char *on)
 {
-    if (menu->rows >= MENU_MAX_ROWS)
-        return;
-    menu->row[menu->rows++] = (MenuRow){
-        .label = label, .choices = 2, .choice = {off, on}, .value = value};
+    *menu_row(menu) = (MenuRow){.label = label, .choices = 2, .choice = {off, on}, .value = value};
 }
 
 static void menu_action(Menu *menu, const char *label, int action)
 {
-    if (menu->rows >= MENU_MAX_ROWS)
+    *menu_row(menu) = (MenuRow){.label = label, .action = action};
+}
+
+static void menu_submenu(Menu *menu, const char *label, Menu *sub)
+{
+    sub->parent = menu;
+    *menu_row(menu) = (MenuRow){.label = label, .sub = sub};
+}
+
+/* The menu on screen: the deepest open submenu. */
+static Menu *menu_shown(Menu *menu)
+{
+    while (menu->child)
+        menu = menu->child;
+    return menu;
+}
+
+static Menu *menu_root(Menu *menu)
+{
+    while (menu->parent)
+        menu = menu->parent;
+    return menu;
+}
+
+/* Closes the whole menu from any of its submenus. */
+static void menu_close_all(Menu *menu)
+{
+    Menu *root = menu_root(menu);
+    for (Menu *m = root; m; m = m->child)
+        m->open = 0;
+    for (Menu *m = root, *next; m; m = next) {
+        next = m->child;
+        m->child = NULL;
+    }
+}
+
+/* Leaves a submenu for its parent, or closes the top menu. */
+static void menu_back(Menu *menu)
+{
+    if (!menu->parent) {
+        menu_close_all(menu);
         return;
-    menu->row[menu->rows++] = (MenuRow){.label = label, .action = action};
+    }
+    menu->open = 0;
+    menu->parent->child = NULL;
 }
 
 /* The rows and the OK button, top to bottom, in game pixels. */
@@ -1663,12 +1724,13 @@ static int vga_panel(int n, const Frame43 *f, int x, int y, int w, int h, const 
                     ui_title_ink, ui_panel_dark, ui_panel_light);
 }
 
-static int build_menu(const Menu *menu, int win_w, int win_h)
+static int build_menu(Menu *top, int win_w, int win_h)
 {
-    if (!menu->open)
+    if (!top->open)
         return 0;
+    const Menu *menu = menu_shown(top);
     Frame43 f = frame43(win_w, win_h);
-    int n = vga_panel(0, &f, MENU_X, menu_y(menu), MENU_W, menu_h(menu), "DEBUG");
+    int n = vga_panel(0, &f, MENU_X, menu_y(menu), MENU_W, menu_h(menu), menu->title);
     for (int r = 0; r < menu->rows; r++) {
         const MenuRow *row = &menu->row[r];
         int y = menu_row_y(menu, r);
@@ -1690,8 +1752,8 @@ static int build_menu(const Menu *menu, int win_w, int win_h)
             n = vga_button(n, &f, bx + c * (MENU_BUTTON_W + 1), y, MENU_BUTTON_W,
                            MENU_BUTTON_H, row->choice[c], *row->value == c);
     }
-    return vga_framed_button(n, &f, MENU_OK_X, menu_ok_y(menu), MENU_OK_W, "OK",
-                             menu->focus == menu->rows);
+    return vga_framed_button(n, &f, MENU_OK_X, menu_ok_y(menu), MENU_OK_W,
+                             menu->parent ? "Back" : "OK", menu->focus == menu->rows);
 }
 
 /* The row and choice under a point in game pixels. Choice -1 is an
@@ -1748,19 +1810,27 @@ static void menu_move(Menu *menu, int dx, int dy)
         menu_set(menu, menu->focus, *menu->row[menu->focus].value + dx);
 }
 
-/* Enter, Space, A, and a click on OK close the menu. An action row
- * closes it with its action. On an option row they step to the next
+/* Enter, Space, A, and a click on OK close the menu, or go back from
+ * a submenu. An action row closes it with its action, and a submenu
+ * row opens its submenu. On an option row they step to the next
  * choice. */
 static void menu_activate(Menu *menu)
 {
     if (menu->focus >= menu->rows) {
-        menu->open = 0;
+        menu_back(menu);
         return;
     }
     const MenuRow *row = &menu->row[menu->focus];
+    if (row->sub) {
+        menu->child = row->sub;
+        row->sub->open = 1;
+        row->sub->focus = 0;
+        row->sub->child = NULL;
+        return;
+    }
     if (!row->choices) {
-        menu->action = row->action;
-        menu->open = 0;
+        menu_root(menu)->action = row->action;
+        menu_close_all(menu);
         return;
     }
     *row->value = (*row->value + 1) % row->choices;
@@ -1780,15 +1850,20 @@ static int stick_step(int *latched, int value)
     return dir;
 }
 
-/* Handles an event while the menu is open. */
-static void menu_event(Menu *menu, SDL_Window *window, const SDL_Event *event)
+/* Handles an event while the menu is open. Escape, B, and a right
+ * click go back one level, and M and Start close the whole menu. */
+static void menu_event(Menu *top, SDL_Window *window, const SDL_Event *event)
 {
+    Menu *menu = menu_shown(top);
     if (event->type == SDL_EVENT_KEY_DOWN) {
         switch (event->key.key) {
         case SDLK_ESCAPE:
+            if (!event->key.repeat)
+                menu_back(menu);
+            break;
         case SDLK_M:
             if (!event->key.repeat)
-                menu->open = 0;
+                menu_close_all(menu);
             break;
         case SDLK_UP:
         case SDLK_W:
@@ -1818,8 +1893,10 @@ static void menu_event(Menu *menu, SDL_Window *window, const SDL_Event *event)
     } else if (event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
         switch (event->gbutton.button) {
         case SDL_GAMEPAD_BUTTON_START:
+            menu_close_all(menu);
+            break;
         case SDL_GAMEPAD_BUTTON_EAST:
-            menu->open = 0;
+            menu_back(menu);
             break;
         case SDL_GAMEPAD_BUTTON_DPAD_UP:
             menu_move(menu, 0, -1);
@@ -1841,9 +1918,9 @@ static void menu_event(Menu *menu, SDL_Window *window, const SDL_Event *event)
         }
     } else if (event->type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
         if (event->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX)
-            menu_move(menu, stick_step(&menu->stick_x, event->gaxis.value), 0);
+            menu_move(menu, stick_step(&top->stick_x, event->gaxis.value), 0);
         if (event->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)
-            menu_move(menu, 0, stick_step(&menu->stick_y, event->gaxis.value));
+            menu_move(menu, 0, stick_step(&top->stick_y, event->gaxis.value));
     } else if (event->type == SDL_EVENT_MOUSE_MOTION) {
         float gx, gy;
         int row, choice;
@@ -1852,7 +1929,7 @@ static void menu_event(Menu *menu, SDL_Window *window, const SDL_Event *event)
             menu->focus = row;
     } else if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
         if (event->button.button == SDL_BUTTON_RIGHT) {
-            menu->open = 0;
+            menu_back(menu);
             return;
         }
         if (event->button.button != SDL_BUTTON_LEFT)
@@ -1864,7 +1941,7 @@ static void menu_event(Menu *menu, SDL_Window *window, const SDL_Event *event)
             return;
         menu->focus = row;
         if (row == menu->rows)
-            menu->open = 0;
+            menu_back(menu);
         else if (!menu->row[row].choices && choice == 0)
             menu_activate(menu);
         else if (choice >= 0)
@@ -4213,6 +4290,7 @@ static void draw_island(const Gl *gl, const float *view, const float *mvp, int v
 /* The free camera holds the mouse. The menu lends it back. */
 static void menu_open(Menu *menu, SDL_Window *window)
 {
+    menu_close_all(menu);
     menu->open = 1;
     menu->action = 0;
     menu->stick_x = 0;
@@ -4680,16 +4758,22 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
     int fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
     float vr_scale = 1.f;
     int vr_level = 1;
-    Menu menu = {0};
-    menu_option(&menu, "Aspect ratio", &aspect43, "Full", "4:3");
-    menu_option(&menu, "Pixel shape", &v3d.game_pixels, "Square", "Game");
-    menu_option(&menu, "Wireframe", &wire, "Off", "On");
-    menu_option(&menu, "Brightness", &full_bright, "Film", "Full");
-    menu_option(&menu, "Camera models", &show_cameras, "Hidden", "Shown");
-    menu_option(&menu, "Shadows", &all_shadows, "Game", "All");
-    menu_option(&menu, "Haze", &haze_on, "Off", "On");
-    menu_option(&menu, "Speckles", &speckles_on, "Off", "On");
-    menu_option(&menu, "Fullscreen", &fullscreen, "Off", "On");
+    Menu menu = {.title = "MENU"};
+    Menu display_menu = {.title = "DISPLAY"};
+    Menu effects_menu = {.title = "EFFECTS"};
+    Menu debug_menu = {.title = "DEBUG"};
+    menu_option(&display_menu, "Aspect ratio", &aspect43, "Full", "4:3");
+    menu_option(&display_menu, "Pixel shape", &v3d.game_pixels, "Square", "Game");
+    menu_option(&display_menu, "Fullscreen", &fullscreen, "Off", "On");
+    menu_option(&effects_menu, "Haze", &haze_on, "Off", "On");
+    menu_option(&effects_menu, "Speckles", &speckles_on, "Off", "On");
+    menu_option(&debug_menu, "Wireframe", &wire, "Off", "On");
+    menu_option(&debug_menu, "Brightness", &full_bright, "Film", "Full");
+    menu_option(&debug_menu, "Camera models", &show_cameras, "Hidden", "Shown");
+    menu_option(&debug_menu, "Shadows", &all_shadows, "Game", "All");
+    menu_submenu(&menu, "Display...", &display_menu);
+    menu_submenu(&menu, "Effects...", &effects_menu);
+    menu_submenu(&menu, "Debug...", &debug_menu);
     menu_action(&menu, "Model viewer", ACT_MODELS);
     menu_action(&menu, "Open film...", ACT_OPEN);
     browser.open = 0;
@@ -5963,14 +6047,18 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
      * the current shape. */
     int overview = start_overview && list.place < 0, overview_top = 0, follow = 1;
     int fullscreen = (SDL_GetWindowFlags(gl.window) & SDL_WINDOW_FULLSCREEN) != 0;
-    Menu menu = {0};
-    menu_option(&menu, "Wireframe", &wire, "Off", "On");
-    menu_option(&menu, "Bounding box", &box, "Off", "On");
-    menu_option(&menu, "Paint steps", &tint_steps, "Off", "On");
-    menu_option(&menu, "View", &island, "Alone", "Island");
-    menu_option(&menu, "Overview", &overview, "Off", "On");
-    menu_option(&menu, "Free camera", &free_on, "Off", "On");
-    menu_option(&menu, "Fullscreen", &fullscreen, "Off", "On");
+    Menu menu = {.title = "MENU"};
+    Menu view_menu = {.title = "VIEW"};
+    Menu debug_menu = {.title = "DEBUG"};
+    menu_option(&view_menu, "View", &island, "Alone", "Island");
+    menu_option(&view_menu, "Overview", &overview, "Off", "On");
+    menu_option(&view_menu, "Free camera", &free_on, "Off", "On");
+    menu_option(&view_menu, "Fullscreen", &fullscreen, "Off", "On");
+    menu_option(&debug_menu, "Wireframe", &wire, "Off", "On");
+    menu_option(&debug_menu, "Bounding box", &box, "Off", "On");
+    menu_option(&debug_menu, "Paint steps", &tint_steps, "Off", "On");
+    menu_submenu(&menu, "View...", &view_menu);
+    menu_submenu(&menu, "Debug...", &debug_menu);
     menu_action(&menu, "Open film...", ACT_OPEN);
     if (nested)
         menu_action(&menu, "Back to film", ACT_BACK);
@@ -6673,7 +6761,7 @@ static void print_help_input(void)
          "  L                                           Toggle the wireframe\n"
          "  B                                           Hold full brightness\n"
          "  O                                           Open a film\n"
-         "  M, right button         Start               Debug menu\n"
+         "  M, right button         Start               Menu\n"
          "  Escape                                      Quit\n"
          "\n"
          "Free camera (title cards stay off)\n"
@@ -6691,12 +6779,13 @@ static void print_help_input(void)
          "  R                       Y                   VR: center where the head looks\n"
          "  H                                           VR: follow camera pitch and roll\n"
          "\n"
-         "Debug menu\n"
+         "Menu\n"
          "  Keyboard, mouse         Gamepad             Action\n"
          "  Up, Down, W, S, mouse   D-pad, left stick   Pick a row\n"
          "  Left, Right                                 Pick a choice\n"
-         "  Enter, Space, click     A                   Step the choice\n"
-         "  Escape, M, B            Start               Close (or press OK)\n"
+         "  Enter, Space, click     A                   Step the choice, open a submenu\n"
+         "  Escape, right button    B                   Back (or press OK or Back)\n"
+         "  M                       Start               Close\n"
          "\n"
          "Film browser\n"
          "  Keyboard, mouse         Gamepad             Action\n"
@@ -6723,7 +6812,7 @@ static void print_help_input(void)
          "  H                                           Toggle the bounding box\n"
          "  R                       A                   Reset the view\n"
          "  O                                           Open a film\n"
-         "  M, right button         Start               Debug menu\n"
+         "  M, right button         Start               Menu\n"
          "  V                       X                   Overview of all shapes\n"
          "  Escape                  B                   Back to the film, or quit\n"
          "\n"

@@ -142,7 +142,7 @@ fullscreen in the film and in the model viewer.
 | L |  | Toggle the wireframe |
 | B |  | Hold full brightness |
 | O |  | Open a film |
-| M, right button | Start | Debug menu |
+| M, right button | Start | Menu |
 | Escape |  | Quit |
 
 ### Free camera (title cards stay off)
@@ -167,14 +167,20 @@ timeline does not seek.
 | R | Y | VR: center where the head looks |
 | H |  | VR: follow camera pitch and roll |
 
-### Debug menu
+### Menu
 
 | Keyboard, mouse | Gamepad | Action |
 | --- | --- | --- |
 | Up, Down, W, S, mouse | D-pad, left stick | Pick a row |
 | Left, Right |  | Pick a choice |
-| Enter, Space, click | A | Step the choice |
-| Escape, M, B | Start | Close (or press OK) |
+| Enter, Space, click | A | Step the choice, open a submenu |
+| Escape, right button | B | Back (or press OK or Back) |
+| M | Start | Close |
+
+The film's menu opens the Display, Effects, and Debug submenus, the
+model viewer, and the film browser. Display holds Aspect ratio, Pixel
+shape, and Fullscreen; Effects holds Haze and Speckles; Debug holds
+Wireframe, Brightness, Camera models, and Shadows.
 
 Aspect ratio Full fills the window, and 4:3 keeps the game's screen
 shape with black bars. Pixel shape Square draws the scene
@@ -221,7 +227,7 @@ takes the game saved under `$XDG_STATE_HOME`.
 | H |  | Toggle the bounding box |
 | R | A | Reset the view |
 | O |  | Open a film |
-| M, right button | Start | Debug menu |
+| M, right button | Start | Menu |
 | V | X | Overview of all shapes |
 | Escape | B | Back to the film, or quit |
 
@@ -242,6 +248,7 @@ current shape has a yellow frame.
 | Enter, double click | A | Show the shape alone |
 | V, Escape | X, B | Back to the single view |
 
-The model viewer's debug menu also holds View, which shows the shape
-alone or at its first island placement. Shapes without a placement
-stay alone.
+The model viewer's menu opens a View submenu with View, Overview,
+Free camera, and Fullscreen, and a Debug submenu with Wireframe,
+Bounding box, and Paint steps. View shows the shape alone or at its
+first island placement. Shapes without a placement stay alone.
