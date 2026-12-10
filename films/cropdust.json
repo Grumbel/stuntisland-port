@@ -1,0 +1,244 @@
+{
+  "title": "Crop Duster",
+  "origin": [70550, 127300],
+  "time": "15:00",
+  "length": 180,
+  "step": 0.16,
+  "steps": [[95, 0.1], [114, 0.16], [143, 0.1], [153, 0.16]],
+  "fade": [[0, 0], [2.5, 1], [175, 1], [179, 0]],
+  "propeller": ["plane"],
+
+  "objects": {
+    "corn": {"shape": "MISCELLA:Wheat Field", "at": [-175, -40, 0]},
+    "stalk1": {"shape": "ACTORS:Cornstalk", "at": [-27, -26, 0], "heading": 20},
+    "stalk2": {"shape": "ACTORS:Cornstalk", "at": [-28, -13, 0], "heading": 110},
+    "stalk3": {"shape": "ACTORS:Cornstalk", "at": [-27, 0, 0], "heading": 200},
+    "stalk4": {"shape": "ACTORS:Cornstalk", "at": [-28, 13, 0], "heading": 290},
+    "stalk5": {"shape": "ACTORS:Cornstalk", "at": [-27, 26, 0], "heading": 45},
+    "sign": {"shape": "MARKERS:Bus Stop Sign", "at": [16, 0, 0], "heading": 270},
+    "pole1": {"shape": "MISCELLA:Phone Pole #1", "at": [-20, -160, 0]},
+    "pole2": {"shape": "MISCELLA:Phone Pole #1", "at": [-20, 150, 0]},
+    "pole3": {"shape": "MISCELLA:Phone Pole #1", "at": [-20, 460, 0]},
+    "hay1": {"shape": "MISCELLA:Haystack", "at": [160, -230, 0]},
+    "hay2": {"shape": "MISCELLA:Haystack", "at": [420, 260, 0]},
+
+    "plane": {
+      "slot": 0, "shape": "PLANES:Curtis Jenny", "shadow": true,
+      "show": [[0, 149]],
+      "heading": "path", "pitch": "path", "bank": 0.8,
+      "path": [
+        [0, 600, -900, 12], [18, 600, 900, 12],
+        [20.5, 750, 1080, 55], [23, 900, 900, 15],
+        [43, 900, -900, 12],
+        [45.5, 750, -1080, 55], [48, 600, -900, 15],
+        [68, 600, 900, 12],
+        [70.5, 450, 1080, 55], [73, 300, 900, 20],
+        [80, 300, 350, 45], [84, 450, -50, 80], [88, 800, -250, 90],
+        [92, 700, 60, 70], [95.5, 330, 0, 30], [98.5, 12, 0, 9],
+        [101, -230, 0, 40], [104, -400, -200, 90], [106.5, -180, -420, 95],
+        [108.5, 15, -300, 60], [111.3, 46, 72, 14], [113.5, 60, 330, 60],
+        [116.5, -40, 540, 90], [119.5, -260, 520, 95], [122.5, -440, 320, 80],
+        [125, -440, 80, 40], [126.5, -340, -10, 16], [130.5, 60, -10, 14],
+        [133.5, 320, 60, 60], [136.5, 420, 330, 90], [139.5, 250, 520, 95],
+        [142.5, 60, 500, 80], [146, 15, 250, 40], [149, 5, -19, 10]
+      ]
+    },
+
+    "roger": {
+      "shape": [
+        [0, "ACTORS:Person #1"], [102, "ACTORS:Running Person"],
+        [110, "ACTORS:Person #1"], [112.6, "ACTORS:Running Person"],
+        [116, "ACTORS:Person #1"], [117.2, "ACTORS:Running Person"],
+        [137, "ACTORS:Person #1"], [145.7, "ACTORS:Running Person"],
+        [149.5, "ACTORS:Person #1"], [153.4, "ACTORS:Running Person"]
+      ],
+      "show": [[8, 122], [131.5, 161.3]],
+      "path": [
+        [8, 9, -4, 0], [10, 12, 0, 0], [57, 12, 0, 0],
+        [62, -16, -6, 0], [80.5, -16, -6, 0], [85, 12, 0, 0],
+        [102, 12, 0, 0], [107, 40, 60, 0], [110, 46, 72, 0],
+        [112.5, 46, 72, 0], [116, 3, 42, 0], [117, 3, 42, 0],
+        [120.5, -34, 8, 0], [122, -50, -8, 0],
+        [131.5, -36, -10, 0], [134, 4, 0, 0], [145.5, 4, 0, 0],
+        [149.5, 60, 30, 0], [153, 60, 30, 0], [161, -1, 72, 0]
+      ],
+      "heading": [
+        [8, 90], [9.5, 90], [10.5, 270], [56.5, 270], [57, 250],
+        [62, 250], [62.8, 340], [79, 340], [80.5, 340], [81, 95],
+        [96.8, 95], [97.3, 270], [100.5, 270], [101.5, 90], [102, 90],
+        [102.4, 25], [112.5, 25], [112.9, 235], [115.8, 235], [116.2, 270],
+        [117, 270], [117.3, 227], [122, 227],
+        [131.5, 74], [134, 74], [134.4, 180], [145.5, 180], [145.9, 62],
+        [153, 62], [153.4, 305]
+      ],
+      "pitch": [
+        [97.4, 0], [97.8, -90], [100, -90], [100.5, 0],
+        [109.9, 0], [110.4, -90], [112.4, -90], [112.8, 0],
+        [136.9, 0], [137.3, -90], [145.4, -90], [145.8, 0],
+        [149.4, 0], [149.8, -90], [152.9, -90], [153.3, 0]
+      ]
+    },
+
+    "stranger": {
+      "shape": "ACTORS:Person #2",
+      "show": [[49.5, 77.2]],
+      "path": [[49.5, -22, 10, 0], [50.5, -18, 6, 0], [75.5, -18, 6, 0], [77.2, -11, 0, 0]],
+      "heading": [[49.5, 150], [50.5, 90], [62.5, 90], [63, 160], [75, 160], [75.5, 130]]
+    },
+
+    "bus1": {
+      "shape": "VEHICLES:Schoolbus", "show": [[0, 22]], "heading": "path",
+      "path": [[0, 5, -650, 0], [6.5, 5, -6, 0], [9.5, 5, -6, 0], [13, 5, 110, 0], [22, 5, 1100, 0]]
+    },
+    "car1": {
+      "shape": "VEHICLES:Limousine #1", "show": [[21, 34]], "heading": "path",
+      "path": [[21, -5, 700, 0], [34, -5, -700, 0]]
+    },
+    "rig": {
+      "shape": "VEHICLES:Rig #1", "show": [[29, 42]], "heading": "path",
+      "path": [[29, 5, -650, 0], [42, 5, 650, 0]]
+    },
+    "car2": {
+      "shape": "VEHICLES:Range Rover", "show": [[38, 61]], "heading": "path",
+      "path": [
+        [38, -520, 30, 0], [47, -27, 14, 0], [50, -27, 14, 0],
+        [51.8, -10, 22, 0], [53, -11, 38, 0], [54.5, -30, 40, 0], [61, -520, 32, 0]
+      ]
+    },
+    "bus2": {
+      "shape": "VEHICLES:Schoolbus", "show": [[66, 88]], "heading": "path",
+      "path": [[66, -5, 900, 0], [75, -5, 10, 0], [77.5, -5, 10, 0], [81, -5, -110, 0], [88, -5, -900, 0]]
+    },
+    "car3": {
+      "shape": "VEHICLES:Hot Rod Car", "show": [[110, 122]], "heading": "path",
+      "path": [[110, -5, 700, 0], [122, -5, -600, 0]]
+    },
+    "tanker": {
+      "shape": "VEHICLES:Gas Truck", "show": [[126, 149.4]], "heading": 0,
+      "path": [[126, 5, -1050, 0], [134.5, 5, -150, 0], [136.8, 5, -19, 0], [149.4, 5, -19, 0]]
+    },
+    "driver1": {
+      "shape": [[0, "ACTORS:Running Person"], [150, "ACTORS:Person #2"]],
+      "show": [[145, null]], "heading": "path",
+      "path": [[145, 1, -12, 0], [150, -70, -50, 0]]
+    },
+    "driver2": {
+      "shape": [[0, "ACTORS:Running Person"], [150.5, "ACTORS:Person #2"]],
+      "show": [[145.3, null]], "heading": "path",
+      "path": [[145.3, 10, -12, 0], [150.5, 90, -5, 0]]
+    },
+    "pickup": {
+      "shape": "VEHICLES:Pickup Truck", "show": [[149.5, null]], "heading": "path",
+      "path": [
+        [149.5, -5, 800, 0], [157, -5, 70, 0], [161.5, -5, 70, 0],
+        [163.5, -17, 56, 0], [165.5, -30, 72, 0], [167.5, -12, 105, 0],
+        [169.5, -5, 160, 0], [180, -5, 1300, 0]
+      ]
+    },
+    "farmer": {
+      "shape": [[0, "ACTORS:Person #2"], [164.5, "ACTORS:Running Person"]],
+      "show": [[158, null]], "heading": "path",
+      "path": [[158, -11, 66, 0], [163, -14, 40, 0], [164.5, -14, 40, 0], [168, -8, 100, 0]]
+    },
+    "smoke1": {"shape": "PRODTOOL:Smoke", "show": [[149.6, null]], "at": [5, -19, 0]},
+    "smoke2": {"shape": "PRODTOOL:Smoke", "show": [[150, null]], "at": [-4, -27, 0]},
+    "smoke3": {"shape": "PRODTOOL:Smoke", "show": [[150.4, null]], "at": [13, -11, 0]},
+
+    "c_title": {"camera": true, "path": [[0, -120, -260, 120], [10, -90, -200, 90]],
+                "look": [[0, "bus1"], [6, [8, -6, 0]]], "blend": 2},
+    "c_reveal": {"camera": true, "at": [-28, -4, 5.5], "look": "roger", "aim": [0, 0, 4.5]},
+    "c_pov": {"camera": true, "at": [13, 1, 5.8], "look": [-600, 80, 0]},
+    "c_wide1": {"camera": true, "at": [170, 70, 10], "look": "roger", "aim": [0, 0, 3]},
+    "c_close1": {"camera": true, "at": [28, -10, 5.5], "look": "roger", "aim": [0, 0, 5]},
+    "c_field": {"camera": true, "at": [14, 2, 5.8], "look": "car2", "aim": [0, 0, 3]},
+    "c_drop": {"camera": true, "at": [30, -70, 7], "look": [-16, 12, 2]},
+    "c_cross": {"camera": true, "at": [-20, 45, 6], "look": "roger", "aim": [0, 0, 4]},
+    "c_talk": {"camera": true, "at": [-27, -12, 5], "look": [-17, 0, 4.5], "zoom": 1.5},
+    "c_bus2": {"camera": true, "at": [35, 20, 7], "look": [-10, 5, 3]},
+    "c_return": {"camera": true, "at": [-24, -45, 5.5], "look": "roger", "aim": [0, 0, 4]},
+    "c_shoulder": {"camera": true, "at": [-3, 14, 6.2], "look": "plane"},
+    "c_dive": {"camera": true, "at": [-24, 22, 2], "look": "roger", "aim": [0, 0, 6]},
+    "c_turn": {"camera": true, "at": [60, -110, 20], "look": [[100, "roger"], [101.5, "plane"]], "blend": 1.5},
+    "c_run": {"camera": true, "at": [66, 44, 5], "look": "roger", "aim": [0, 0, 3]},
+    "c_strafe": {"camera": true, "at": [30, 140, 4], "look": "roger", "aim": [0, 0, 6]},
+    "c_car": {"camera": true, "at": [-30, 10, 5], "look": "roger", "aim": [0, 0, 4]},
+    "c_corn": {"camera": true, "at": [50, 60, 9], "look": "roger", "aim": [0, 0, 3]},
+    "c_dust": {"camera": true, "at": [120, -90, 10], "look": "plane"},
+    "c_out": {"camera": true, "at": [40, 25, 6], "look": "roger", "aim": [0, 0, 4]},
+    "c_tanker": {"camera": true, "at": [4, 22, 6.2], "look": [4, -60, 5]},
+    "c_skid": {"camera": true, "at": [-24, -2, 2.5], "look": [4, -8, 2]},
+    "c_under": {"camera": true, "at": [5, 1, 1.2], "look": "plane"},
+    "c_crash": {"camera": true, "at": [110, 90, 14], "look": [5, -19, 8]},
+    "c_fire": {"camera": true, "at": [150, -170, 45], "look": [5, -19, 30]},
+    "c_pickup": {"camera": true, "at": [35, 105, 6], "look": "roger", "aim": [0, 0, 4]},
+    "c_uturn": {"camera": true, "at": [70, 60, 9], "look": "pickup"},
+    "c_end": {"camera": true, "path": [[168, 30, -110, 20], [180, 70, -380, 260]],
+              "look": "pickup"}
+  },
+
+  "cuts": [
+    [0, "c_title"], [10, "c_reveal"], [17, "c_pov"], [23, "c_wide1"],
+    [31, "c_close1"], [38, "c_field"], [47.5, "c_drop"], [56, "c_cross"],
+    [63, "c_talk"], [72, "c_bus2"], [80, "c_return"], [88, "c_shoulder"],
+    [95, "c_dive"], [100, "c_turn"], [106, "c_run"], [109.5, "c_strafe"],
+    [113, "c_car"], [117.5, "c_corn"], [122.5, "c_dust"], [131, "c_out"],
+    [134.5, "c_tanker"], [137.5, "c_skid"], [142.5, "c_under"],
+    [146.5, "c_crash"], [151, "c_fire"], [157, "c_pickup"],
+    [162, "c_uturn"], [168, "c_end"]
+  ],
+
+  "titles": [
+    [1, "NORTH BY NORTHWEST", "Prairie Stop, Highway 41"], [6.5, null],
+    [63.5, "That's funny.", ""], [65.3, "What's funny?", ""],
+    [67, "That plane's dustin' crops", "where there ain't no crops."],
+    [71.5, null],
+    [173, "THE END", ""]
+  ],
+
+  "sounds": [
+    [0, "SNDFX2:Wind #2", {"channel": 2, "loop": true, "volume": 10}],
+    [0.5, "SNDFX1:Truck"],
+    [9.5, "SNDFX1:Truck"],
+    [24.5, "SNDFX1:Passing Truck #2"],
+    [32.5, "SNDFX1:Passing Truck #2"],
+    [43, "SNDFX1:Truck"],
+    [56, "SNDFX1:Insect #1"],
+    [66, "SNDFX2:Prop Fly-by #1", {"volume": 6}],
+    [72, "SNDFX1:Truck"],
+    [88, "SNDFX2:Prop", {"loop": true}],
+    [96.8, "SNDFX2:Prop Fly-by #1"],
+    [103, "SNDFX2:Prop", {"loop": true}],
+    [108.6, "SNDFX2:Machine Gun #1"],
+    [111, "SNDFX2:Prop Fly-by #1"],
+    [114.5, "SNDFX1:Passing Truck #2"],
+    [119, "SNDFX2:Prop", {"loop": true}],
+    [127, "SNDFX1:Prop-engine Fly-by"],
+    [132, "SNDFX2:Prop", {"loop": true}],
+    [135.6, "SNDFX1:Car Skid"],
+    [139, "SNDFX2:Prop", {"loop": true}],
+    [147, "SNDFX2:Prop Fly-by #1"],
+    [149, "SNDFX2:Explosion - Big"],
+    [149.4, "SNDFX1:Truck Explode", {"channel": 2}],
+    [153, "SNDFX2:Wind #2", {"channel": 2, "loop": true, "volume": 10}],
+    [156, "SNDFX1:Truck"],
+    [162, "MUSIC1:Chase #1"]
+  ],
+
+  "explosions": [
+    {"t": 149, "object": "tanker", "offset": [0, 0, 10], "shape": "0x0108", "duration": 1.6},
+    {"t": 149.3, "at": [-5, -30, 8], "shape": "0x0107", "duration": 1.2},
+    {"t": 149.7, "at": [14, -10, 8], "shape": "0x0107", "duration": 1.2}
+  ],
+
+  "bursts": [
+    {"from": "plane", "t0": 108.6, "t1": 110.9, "every": 0.15, "target": "roger",
+     "spread": 14, "speed": 1500, "impact": "0x0105"}
+  ],
+
+  "trails": [
+    {"from": "plane", "t0": 0.2, "t1": 18, "every": 1.2, "life": 4, "offset": [0, -5, -4]},
+    {"from": "plane", "t0": 23.3, "t1": 43, "every": 1.2, "life": 4, "offset": [0, -5, -4]},
+    {"from": "plane", "t0": 48.3, "t1": 68, "every": 1.2, "life": 4, "offset": [0, -5, -4]},
+    {"from": "plane", "t0": 126.4, "t1": 129.3, "every": 0.8, "life": 4.5, "offset": [0, -5, -4]}
+  ]
+}

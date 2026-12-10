@@ -169,6 +169,25 @@ SAM launcher waits in the plaza, and helicopters and an F-15 circle
 overhead. Cameras 1–3 watch it from the plaza, the plaza's edge, and the
 bay. Cameras 4–6 ride the monster, the Black Hawk, and the F-15.
 
+### Custom films
+
+`tools/make-film.py GAME_DIRECTORY FILM.json -o OUTPUT.FLM` builds a
+`.FLM` film from a JSON description of objects on smooth paths, camera
+cuts, title cards, sounds, explosions, gun bursts, and smoke trails.
+Shapes and sounds are named by library and member, such as
+`VEHICLES:Gas Truck` and `SNDFX2:Machine Gun #1`. The format is
+described at the top of the script, and `--list` prints the slot each
+object gets. `films/cropdust.json` (`films/CROPDUST.FLM`) is an
+example: a three-minute crop-duster chase at a prairie bus stop. A man
+waits by the highway, a biplane dusts crops where there are none,
+strafes him, chases him into a cornfield and out again, and flies into
+a gas truck. Build it and watch it with:
+
+```sh
+python3 tools/make-film.py ../StuntIsl films/cropdust.json -o films/CROPDUST.FLM
+nix run .#film-player -- films/CROPDUST.FLM ../StuntIsl
+```
+
 `nix build .#capture-reference` builds the DOSBox-X capture shim.
 The [reference capture instructions](docs/REVERSE_ENGINEERING.md#reproduce-the-reference-capture)
 document the emulator flags and the optional `STUNT_REFERENCE_ESCAPE`
