@@ -9,12 +9,13 @@
   "propeller": ["plane"],
 
   "objects": {
-    "corn": {"shape": "MISCELLA:Wheat Field", "at": [-175, -40, 0]},
+    "corn": {"shape": "MISCELLA:Wheat Field", "at": [-175, -234, 0]},
+    "corn2": {"shape": "MISCELLA:Wheat Field", "at": [-183, 300, 0]},
     "stalk1": {"shape": "ACTORS:Cornstalk", "at": [-27, -26, 0], "heading": 20},
     "stalk2": {"shape": "ACTORS:Cornstalk", "at": [-28, -13, 0], "heading": 110},
     "stalk3": {"shape": "ACTORS:Cornstalk", "at": [-27, 0, 0], "heading": 200},
-    "stalk4": {"shape": "ACTORS:Cornstalk", "at": [-28, 13, 0], "heading": 290},
-    "stalk5": {"shape": "ACTORS:Cornstalk", "at": [-27, 26, 0], "heading": 45},
+    "stalk4": {"shape": "ACTORS:Cornstalk", "at": [-28, -39, 0], "heading": 290},
+    "stalk5": {"shape": "ACTORS:Cornstalk", "at": [-36, 64, 0], "heading": 45},
     "sign": {"shape": "MARKERS:Bus Stop Sign", "at": [16, 0, 0], "heading": 270},
     "pole1": {"shape": "MISCELLA:Phone Pole #1", "at": [-20, -160, 0]},
     "pole2": {"shape": "MISCELLA:Phone Pole #1", "at": [-20, 150, 0]},
@@ -101,8 +102,8 @@
     "car2": {
       "shape": "VEHICLES:Range Rover", "show": [[38, 61]], "heading": "path",
       "path": [
-        [38, -520, 30, 0], [47, -27, 14, 0], [50, -27, 14, 0],
-        [51.8, -10, 22, 0], [53, -11, 38, 0], [54.5, -30, 40, 0], [61, -520, 32, 0]
+        [38, -520, 33, 0], [45.3, -70, 33, 0], [47, -27, 22, 0], [50, -27, 22, 0],
+        [51.8, -10, 26, 0], [53, -11, 40, 0], [54.5, -34, 36, 0], [61, -520, 33, 0]
       ]
     },
     "bus2": {
