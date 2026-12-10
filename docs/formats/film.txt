@@ -193,7 +193,9 @@ coordinate V is V*10/2^shift feet. The Fokker DR.1 (0x7F04) uses shift 14 and is
 about 20 ft across. The Alcatraz convict, shape 0x3B0F, uses shift
 15 and stands about 6 ft above his origin. A shape with no mesh
 stays a wedge.
-Shape 0 is empty. GAME.RES supplies transient models such as gun
+Shape 0 is empty. A definition with shape 0 hides any object, in
+the game and in stunt-film, which draws a mesh shape whose definition
+clears bit 0 or 1, as films define cameras that way. GAME.RES supplies transient models such as gun
 tracers (0x0101) and explosions (0x0105–0x010C). A definition with
 either bit 0 or bit 1 clear hides the effect. Each tracer uses the
 position and orientation of its own film slot. Explosions draw
@@ -306,6 +308,18 @@ click on the timeline does not seek, and title cards stay off. The
 picture keeps the zoom from the moment it was turned on. B holds
 palette brightness at full, including fades that are not under a title.
 The HUD says BRIGHT. Press B again to follow the film.
+stunt-film interpolates each object between the packets that key it,
+so a pose that holds still has to be keyed where the hold begins and
+again where it ends, or it drifts toward the next key across the
+hold. tools/make-film.py writes films that way.
+Orientation signs, checked by rendering: positive pitch raises the
+nose, positive roll lowers the right wing, and yaw is the negated
+compass heading. People and vehicles face their heading. A person
+pitched −90° lies flat with the head toward the heading.
+MISCELLA "Wheat Field" (0x3F51) draws as a block about 12 ft tall,
+293 ft west to east and 488 ft south to north, centered on its
+position. A camera inside it sees only its color, and it hides
+whatever stands in it.
 --frame N is a tick index, not a VGA frame.
 
 --frame N FILE.bmp draws frame N at 640×480 and exits. The option can
