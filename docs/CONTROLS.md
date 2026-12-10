@@ -183,7 +183,9 @@ projects as if its 320x200 pixels were square (`--pixels`). Camera
 models Shown draws the camera props, which the game leaves out of a
 film (`--show-cameras`). Shadows All casts a shadow for every object,
 where Game casts one only for objects with flag bit 2, such as the
-planes (`--all-shadows`). Fullscreen switches the window, like
+planes (`--all-shadows`). Haze On fades distant land, objects, and
+sea toward the sky color of the time of day, which the game does not
+do; Off draws the scene like the game (`--haze`). Fullscreen switches the window, like
 Alt+Enter. Model viewer opens the model viewer at the followed object.
 
 ### Film browser

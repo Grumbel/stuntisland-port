@@ -908,12 +908,18 @@ static const char *vertex_src =
     "uniform vec3 u_eye;\n"
     "uniform highp float u_depth_bias;\n"
     "uniform vec4 u_time_colors[31];\n"
+    "uniform mediump float u_haze_mode;\n"
+    "uniform float u_haze_unit;\n"
+    "uniform mat3 u_sky_ray;\n"
     "varying mediump vec3 v_color;\n"
     "varying mediump float v_glow;\n"
+    "varying mediump vec3 v_rel;\n"
     "void main() {\n"
     "  gl_Position = u_mvp * vec4(a_pos - u_eye, 1.0);\n"
     "  gl_Position.z -= u_depth_bias * gl_Position.w;\n"
     "  v_color = a_color;\n"
+    "  v_rel = u_haze_mode > 1.5 ? u_sky_ray * vec3(a_pos.xy, 1.0)\n"
+    "                            : (a_pos - u_eye) * u_haze_unit;\n"
     "  v_glow = 0.0;\n"
     "  if (a_color.r > 1.5) {\n"
     "    vec4 c = u_time_colors[int(a_color.g + 0.5)];\n"
@@ -926,12 +932,26 @@ static const char *vertex_src =
  * channels 14 and 15, divided by 64. Both 0x40 reproduce the color.
  * Brightness 0 is black. The title is index 255 and skips this.
  * u_bri is dimmed at night, and the colors the night leaves out use
- * u_glow_bri. */
+ * u_glow_bri.
+ *
+ * The haze is not the game's. It thins out with height: v_rel is the
+ * way from the eye to the point in units of the haze's scale height,
+ * and u_haze_eye the eye's height in those units. The optical depth
+ * along that way is u_haze_density * |rel| * exp(-h0) times the mean
+ * of exp(-y) over the climb y = rel.y. Mode 1 hazes geometry. Mode 2
+ * is the sea below the sky's bands: v_rel is then the ray through the
+ * pixel, which meets sea level at u_haze_eye below the eye. The haze
+ * color is a sky color, dimmed at night like the ground it covers. */
 static const char *fragment_src =
     "#version 100\n"
     "precision mediump float;\n"
     "varying mediump vec3 v_color;\n"
     "varying mediump float v_glow;\n"
+    "varying mediump vec3 v_rel;\n"
+    "uniform mediump float u_haze_mode;\n"
+    "uniform mediump float u_haze_density;\n"
+    "uniform mediump float u_haze_eye;\n"
+    "uniform mediump vec3 u_haze_color;\n"
     "uniform mediump float u_sat;\n"
     "uniform mediump float u_bri;\n"
     "uniform mediump float u_glow_bri;\n"
@@ -952,8 +972,24 @@ static const char *fragment_src =
     "  r = (grey + (r - grey) * u_sat) * bri;\n"
     "  g = (grey + (g - grey) * u_sat) * bri;\n"
     "  b = (grey + (b - grey) * u_sat) * bri;\n"
-    "  gl_FragColor = vec4(clamp(r, 0.0, 1.0), clamp(g, 0.0, 1.0),\n"
-    "                      clamp(b, 0.0, 1.0), 1.0);\n"
+    "  mediump vec3 rgb = vec3(r, g, b);\n"
+    "  if (u_haze_mode > 0.5) {\n"
+    "    mediump vec3 rel = v_rel;\n"
+    "    mediump float len = length(rel);\n"
+    "    if (u_haze_mode > 1.5) {\n"
+    "      mediump float down = -rel.y / max(len, 1e-6);\n"
+    "      len = u_haze_eye / max(down, u_haze_eye / 64.0 + 1e-3);\n"
+    "      rel.y = -u_haze_eye;\n"
+    "    }\n"
+    "    mediump float y = rel.y;\n"
+    "    mediump float mean = abs(y) < 1e-3 ? 1.0 - 0.5 * y : (1.0 - exp(-y)) / y;\n"
+    "    mediump float depth = u_haze_density * len * exp(-u_haze_eye) * mean;\n"
+    "    mediump vec3 haze = u_haze_color;\n"
+    "    mediump float hgrey = (3.0 * haze.r + 4.0 * haze.g + haze.b) / 8.0;\n"
+    "    haze = (vec3(hgrey) + (haze - vec3(hgrey)) * u_sat) * u_bri;\n"
+    "    rgb = mix(rgb, haze, 1.0 - exp(-depth));\n"
+    "  }\n"
+    "  gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);\n"
     "}\n";
 
 static GLuint compile_shader(GLenum type, const char *source)
@@ -2573,7 +2609,18 @@ static void index_rgb(int index, float rgb[3])
 typedef struct {
     float sat, bri, glow_bri;
     float pal[MESH_TIME_COLORS][4];
+    float haze[3];
 } Grade;
+
+/* The haze is not the game's. Haze is the sea-level distance in feet
+ * over which it covers about two thirds of a color, and 0 turns it
+ * off. HAZE_HEIGHT is its scale height: it thins by e every so many
+ * feet up, so a view down from high up stays clear. Its color is the
+ * sky this far from the horizon toward the zenith, a pale blue by day
+ * that follows the sky through dusk and night. */
+#define HAZE_DEFAULT 20000.f
+#define HAZE_HEIGHT 3000.f
+#define HAZE_SKY_BLEND 0.3f
 
 /* 6f33 points the light 0x4000 back from the sun angle and tilts it
  * by 0x071c. In file axes it is (cos a cos b, -sin a, -cos a sin b);
@@ -2659,6 +2706,10 @@ static void grade_build(Grade *g, int sat, int bri, int sun_word)
         }
         out[3] = index >= glow_first ? 1.f : 0.f;
     }
+    const float *horizon = g->pal[SKY_HORIZON_COLOR - MESH_TIME_FIRST];
+    const float *zenith = g->pal[SKY_ZENITH_COLOR - MESH_TIME_FIRST];
+    for (int c = 0; c < 3; c++)
+        g->haze[c] = horizon[c] + (zenith[c] - horizon[c]) * HAZE_SKY_BLEND;
 
     int a = (sun_word - 0x4000) & 0xffff;
     float ca = sun_cos(a), sa = sun_sin(a);
@@ -2717,10 +2768,15 @@ static void draw_fan(const SkyPt *p, int n, float r, float g, float b)
     glDrawArrays(GL_TRIANGLE_FAN, 0, n);
 }
 
+/* The haze mode uniform, for draw_span to haze the sea fill. -1
+ * while the haze is off. */
+static GLint sea_haze_mode = -1;
+
 static void draw_span(float nx, float ny, float lo, float hi, int color)
 {
     if (lo > hi)
         return;
+    int sea = color == OCEAN_COLOR && sea_haze_mode >= 0;
     SkyPt a[16], b[16];
     a[0] = (SkyPt){-1.f, -1.f};
     a[1] = (SkyPt){1.f, -1.f};
@@ -2731,7 +2787,11 @@ static void draw_span(float nx, float ny, float lo, float hi, int color)
     float rgb[3];
     index_rgb(color, rgb);
     mesh_vertex_color(color, rgb);
+    if (sea)
+        glUniform1f(sea_haze_mode, 2.f);
     draw_fan(a, n, rgb[0], rgb[1], rgb[2]);
+    if (sea)
+        glUniform1f(sea_haze_mode, 0.f);
 }
 
 static int sky_front(int x, int yd, int z, int fx15, int fy15, int fz15)
@@ -3441,6 +3501,10 @@ static int tint_steps;
 static int show_cameras;
 static int all_shadows;
 
+/* The film's haze, on by default: the menu's switch and --haze. */
+static int haze_on = 1;
+static float haze_feet = HAZE_DEFAULT;
+
 static void tint_triangles(float *xyzrgb, int count, int steps)
 {
     static const float hue[8][3] = {
@@ -3860,6 +3924,7 @@ typedef struct {
     SDL_GLContext context;
     GLuint program;
     GLint mvp, eye, bias, sat, bri, glow_bri, time_colors, textured;
+    GLint haze_mode, haze_unit, haze_density, haze_eye, haze_color, sky_ray;
 } Gl;
 
 _Static_assert(MESH_TIME_COLORS == 31, "u_time_colors in vertex_src");
@@ -3949,6 +4014,12 @@ static int gl_open(Gl *gl, const char *title, int capturing, int desktop)
     gl->glow_bri = glGetUniformLocation(program, "u_glow_bri");
     gl->time_colors = glGetUniformLocation(program, "u_time_colors");
     gl->textured = glGetUniformLocation(program, "u_textured");
+    gl->haze_mode = glGetUniformLocation(program, "u_haze_mode");
+    gl->haze_unit = glGetUniformLocation(program, "u_haze_unit");
+    gl->haze_density = glGetUniformLocation(program, "u_haze_density");
+    gl->haze_eye = glGetUniformLocation(program, "u_haze_eye");
+    gl->haze_color = glGetUniformLocation(program, "u_haze_color");
+    gl->sky_ray = glGetUniformLocation(program, "u_sky_ray");
     return 0;
 }
 
@@ -4143,6 +4214,7 @@ typedef struct {
     const Grade *grade;
     int wire;
     int island;
+    float haze; /* feet, 0 for none; see HAZE_DEFAULT */
     float eye_w[3];
     float *const *obj_verts;
     const int *obj_count;
@@ -4183,7 +4255,34 @@ static void draw_scene(const Gl *gl, const Scene *sc, const float *view, Fov fov
     ident[0] = ident[5] = ident[10] = ident[15] = 1.f;
     glUniformMatrix4fv(gl->mvp, 1, GL_FALSE, ident);
     glUniform3f(gl->eye, 0.f, 0.f, 0.f);
+    /* The haze needs the eye's height, which only a scene on the
+     * island has. */
+    int haze = sc->haze > 0.f && sc->island && !sc->wire;
+    if (haze) {
+        float eye_h = fmaxf(sc->eye_w[1], 1.f) / HAZE_HEIGHT;
+        glUniform1f(gl->haze_unit, 1.f / HAZE_HEIGHT);
+        glUniform1f(gl->haze_density, HAZE_HEIGHT / sc->haze);
+        glUniform1f(gl->haze_eye, eye_h);
+        glUniform3fv(gl->haze_color, 1, sc->grade->haze);
+        /* NDC (sx, sy, 1) to the world direction of its ray: right
+         * and up scaled by the frustum's half extent, plus forward
+         * and the frustum's off-center shift. */
+        float ray[9];
+        float hx = (fov.right - fov.left) * 0.5f, cx = (fov.right + fov.left) * 0.5f;
+        float hy = (fov.up - fov.down) * 0.5f, cy = (fov.up + fov.down) * 0.5f;
+        for (int k = 0; k < 3; k++) {
+            float right = view[k * 4], up = view[k * 4 + 1], fwd = -view[k * 4 + 2];
+            ray[k] = right * hx;
+            ray[3 + k] = up * hy;
+            ray[6 + k] = fwd + right * cx + up * cy;
+        }
+        glUniformMatrix3fv(gl->sky_ray, 1, GL_FALSE, ray);
+        sea_haze_mode = gl->haze_mode;
+    }
     draw_sky(view, fov);
+    sea_haze_mode = -1;
+    if (haze)
+        glUniform1f(gl->haze_mode, 1.f);
     glDepthMask(GL_TRUE);
     glEnable(GL_DEPTH_TEST);
     glClear(GL_DEPTH_BUFFER_BIT);
@@ -4226,6 +4325,7 @@ static void draw_scene(const Gl *gl, const Scene *sc, const float *view, Fov fov
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SCISSOR_TEST);
     glUniform3f(gl->eye, 0.f, 0.f, 0.f);
+    glUniform1f(gl->haze_mode, 0.f);
     ungraded(gl);
 }
 
@@ -4447,6 +4547,7 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
     menu_option(&menu, "Brightness", &full_bright, "Film", "Full");
     menu_option(&menu, "Camera models", &show_cameras, "Hidden", "Shown");
     menu_option(&menu, "Shadows", &all_shadows, "Game", "All");
+    menu_option(&menu, "Haze", &haze_on, "Off", "On");
     menu_option(&menu, "Fullscreen", &fullscreen, "Off", "On");
     menu_action(&menu, "Model viewer", ACT_MODELS);
     menu_action(&menu, "Open film...", ACT_OPEN);
@@ -4928,6 +5029,7 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
             .grade = &grade,
             .wire = wire,
             .island = hero.has_pos || cam.on,
+            .haze = haze_on ? haze_feet : 0.f,
             .eye_w = {cam.on ? cam.x : hero.x, cam.on ? cam.y : hero.y,
                       cam.on ? cam.z : hero.z},
             .obj_verts = obj_verts,
@@ -6382,6 +6484,11 @@ static void print_help(void)
          "  --all-shadows    Cast a shadow for every object. The game casts\n"
          "                   one only for objects with flag bit 2, such as\n"
          "                   the planes, and none for props or bombs.\n"
+         "  --haze FEET      Atmospheric haze, which the game does not draw:\n"
+         "                   the distance at sea level over which it covers\n"
+         "                   about two thirds of a color, 20000 by default.\n"
+         "                   It thins with height and takes the sky's color\n"
+         "                   for the time of day. 0 turns it off.\n"
          "  --stereo MODE    Draw the film in 3D: anaglyph (red and cyan\n"
          "                   glasses), sbs (left eye on the left, for 3D\n"
          "                   displays and parallel viewing), cross (left\n"
@@ -6625,6 +6732,19 @@ int main(int argc, char **argv)
             show_cameras = 1;
         } else if (options && strcmp(argument, "--all-shadows") == 0) {
             all_shadows = 1;
+        } else if (options && strcmp(argument, "--haze") == 0) {
+            char *end = NULL;
+            float value = i + 1 < argc ? strtof(argv[i + 1], &end) : -1.f;
+            if (i + 1 >= argc || !argv[i + 1][0] || !end || *end || !(value >= 0.f) ||
+                value > 1e7f) {
+                fprintf(stderr, "stunt-film: --haze needs a distance in feet, or 0 "
+                                "for none. See --help.\n");
+                return 2;
+            }
+            i++;
+            haze_on = value > 0.f;
+            if (haze_on)
+                haze_feet = value;
         } else if (options && strcmp(argument, "--orbit") == 0) {
             if (i + 1 >= argc ||
                 sscanf(argv[i + 1], "%f,%f,%f", &orbit[0], &orbit[1], &orbit[2]) != 3) {
