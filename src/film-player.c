@@ -3436,6 +3436,11 @@ static void painter_offset(int steps)
  * tie between two polygons on one step shows as one flat color. */
 static int tint_steps;
 
+/* Debug overrides for the film. The game draws no camera props in a
+ * film, and it casts a shadow only for objects with flag bit 2. */
+static int show_cameras;
+static int all_shadows;
+
 static void tint_triangles(float *xyzrgb, int count, int steps)
 {
     static const float hue[8][3] = {
@@ -4440,6 +4445,8 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
     menu_option(&menu, "Pixel shape", &v3d.game_pixels, "Square", "Game");
     menu_option(&menu, "Wireframe", &wire, "Off", "On");
     menu_option(&menu, "Brightness", &full_bright, "Film", "Full");
+    menu_option(&menu, "Camera models", &show_cameras, "Hidden", "Shown");
+    menu_option(&menu, "Shadows", &all_shadows, "Game", "All");
     menu_option(&menu, "Fullscreen", &fullscreen, "Off", "On");
     menu_action(&menu, "Model viewer", ACT_MODELS);
     menu_action(&menu, "Open film...", ACT_OPEN);
@@ -4795,6 +4802,8 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
             unsigned shape = shape_at(&film->slots[i], film_time);
             if (!shape)
                 continue;
+            if (film->slots[i].camera && !show_cameras)
+                continue;
             bool game_shape = (shape >> 8) == GAME_RES_BANK;
             unsigned flags = word_at_time(&film->slots[i].definitions, film_time);
             unsigned active = FILM_HAS_DEFINITION | FILM_HAS_SHAPE;
@@ -4806,8 +4815,10 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
                 /* 739c runs the shadow pass 6fc3 only for an object
                  * whose flags have bit 2, and it does that for the
                  * object the camera sits in too. Cameras, most props,
-                 * and the bombs leave the bit clear. */
-                if ((flags & (active | FILM_SHADOW)) == (active | FILM_SHADOW) &&
+                 * and the bombs leave the bit clear. The Shadows
+                 * override casts one for every object drawn. */
+                if ((all_shadows ||
+                     (flags & (active | FILM_SHADOW)) == (active | FILM_SHADOW)) &&
                     mesh->verts) {
                     float gy = 0.f;
                     island_ground(pose.x, pose.y, pose.z, &gy);
@@ -6366,6 +6377,11 @@ static void print_help(void)
          "                   which projects as if its 320x200 pixels were\n"
          "                   square on a 4:3 screen.\n"
          "  --steps          Tint each painter step in its own hue.\n"
+         "  --show-cameras   Draw the camera props as models. The game\n"
+         "                   leaves them out of a film.\n"
+         "  --all-shadows    Cast a shadow for every object. The game casts\n"
+         "                   one only for objects with flag bit 2, such as\n"
+         "                   the planes, and none for props or bombs.\n"
          "  --stereo MODE    Draw the film in 3D: anaglyph (red and cyan\n"
          "                   glasses), sbs (left eye on the left, for 3D\n"
          "                   displays and parallel viewing), cross (left\n"
@@ -6605,6 +6621,10 @@ int main(int argc, char **argv)
             v3d.vr = sim && sim[0] && strcmp(sim, "0") != 0 ? 2 : 1;
         } else if (options && strcmp(argument, "--steps") == 0) {
             tint_steps = 1;
+        } else if (options && strcmp(argument, "--show-cameras") == 0) {
+            show_cameras = 1;
+        } else if (options && strcmp(argument, "--all-shadows") == 0) {
+            all_shadows = 1;
         } else if (options && strcmp(argument, "--orbit") == 0) {
             if (i + 1 >= argc ||
                 sscanf(argv[i + 1], "%f,%f,%f", &orbit[0], &orbit[1], &orbit[2]) != 3) {

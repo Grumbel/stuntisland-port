@@ -655,7 +655,8 @@ shadow pass `6fc3` when flag bit 2 is set. The eye's own object
 therefore keeps its shadow. Planes set bit 2. Cameras, most props,
 and the bombs leave it clear, which is why the game's bombs cast no
 shadow although their models are several times the size of a real
-bomb. `stunt-film` follows the same flags. It draws the shadow in
+bomb. `stunt-film` follows the same flags (`--all-shadows` overrides
+them). It draws the shadow in
 black, flattened onto the terrain height under the object's origin,
 after the ground and the flat scenery lying on it, such as fields,
 and before the other scenery. The

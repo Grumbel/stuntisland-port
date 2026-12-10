@@ -179,7 +179,11 @@ timeline does not seek.
 Aspect ratio Full fills the window, and 4:3 keeps the game's screen
 shape with black bars. Pixel shape Square draws the scene
 undistorted, and Game stretches it up by 1.2 like the game, which
-projects as if its 320x200 pixels were square (`--pixels`). Fullscreen switches the window, like
+projects as if its 320x200 pixels were square (`--pixels`). Camera
+models Shown draws the camera props, which the game leaves out of a
+film (`--show-cameras`). Shadows All casts a shadow for every object,
+where Game casts one only for objects with flag bit 2, such as the
+planes (`--all-shadows`). Fullscreen switches the window, like
 Alt+Enter. Model viewer opens the model viewer at the followed object.
 
 ### Film browser
