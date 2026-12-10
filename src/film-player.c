@@ -956,11 +956,12 @@ static const char *vertex_src =
  * layer puts a dot at a random place in some of its square cells,
  * lighter or darker than the ground, and measures the way to it on
  * the screen: along the view the ground is foreshortened by the sine
- * of the angle it is seen at. The cells grow with the eye's height in
- * steps of two, and two layers blend across a step. A layer reaches
- * SPK_REACH cells, and no farther than u_spk_reach. u_spk_eye.xz is
- * the eye modulo a period of 1024 of the largest cells, so the cell
- * numbers stay small. */
+ * of the angle it is seen at. A dot shrinks with distance to one
+ * pixel of the window, and then fades out. The cells grow with the
+ * eye's height in steps of two, and two layers blend across a step.
+ * A layer reaches SPK_REACH cells, and no farther than u_spk_reach.
+ * u_spk_eye.xz is the eye modulo a period of 1024 of the largest
+ * cells, so the cell numbers stay small. */
 static const char *fragment_src =
     "#version 100\n"
     "#ifdef GL_OES_standard_derivatives\n"
@@ -1001,9 +1002,11 @@ static const char *fragment_src =
     "  SPK vec2 dir = horiz > 1e-3 ? rel.xz / horiz : vec2(1.0, 0.0);\n"
     "  SPK float sine = max(abs(rel.y) / dist, 1e-3);\n"
     "  SPK vec2 s = vec2(dot(d, dir) * sine, dir.x * d.y - dir.y * d.x) / dist;\n"
-    "  SPK float cover = clamp((u_spk_dot - length(s)) / u_spk_px + 0.5, 0.0, 1.0);\n"
-    "  SPK float margin = 0.2 * size * sine / (u_spk_dot * dist);\n"
-    "  SPK float fade = (1.0 - smoothstep(0.25 * reach, reach, dist)) *\n"
+    "  SPK float far = smoothstep(0.1 * reach, 0.6 * reach, dist);\n"
+    "  SPK float dot = mix(max(u_spk_dot, 0.5 * u_spk_px), 0.5 * u_spk_px, far);\n"
+    "  SPK float cover = clamp((dot - length(s)) / u_spk_px + 0.5, 0.0, 1.0);\n"
+    "  SPK float margin = 0.2 * size * sine / (dot * dist);\n"
+    "  SPK float fade = (1.0 - smoothstep(0.6 * reach, reach, dist)) *\n"
     "                   clamp(margin - 1.0, 0.0, 1.0);\n"
     "  return cover * fade * (pick < 0.3 ? 1.0 : -1.0);\n"
     "}\n"
