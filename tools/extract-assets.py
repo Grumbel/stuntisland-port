@@ -5,7 +5,10 @@
 
 Reads a game directory (the extracted 1992 release) and writes one
 directory of resources. RS archives (.RES, .SMP, .ZCR, .ESS, .XMI,
-.XMA, .XMM, .XMP) are unpacked. Other files are copied.
+.XMA, .XMM, .XMP) are unpacked into a directory named after the
+archive. .RES archives drop the extension; the sound banks keep it,
+because MUSIC1.ESS, MUSIC1.XMI, and the rest share a stem. Other
+files are copied.
 
 With --convert, payloads whose layout is documented are also written
 in a common form: IFF ILBM and raw indexed sprites become PNG, the
@@ -1648,7 +1651,10 @@ def extract_rs(path: Path, out_root: Path, game: Path, convert: bool,
                notes: list[str]) -> None:
     archive_id, resources, name_blob = rs_parse(path.read_bytes())
     relative = path.relative_to(game)
-    dest = out_root / relative.with_suffix("")
+    # Sound banks share stems (MUSIC1.ESS, MUSIC1.XMI, ...), so only
+    # .RES archives drop the extension.
+    dest = out_root / (relative.with_suffix("") if path.suffix.lower() == ".res"
+                       else relative)
     dest.mkdir(parents=True, exist_ok=True)
     schemes = [parsed for blob in resources if (parsed := palette_16(blob))]
     colors240 = next((parsed for blob in resources if (parsed := palette_240(blob))),
@@ -1774,6 +1780,7 @@ def main() -> None:
              f"convert: {'yes' if args.convert else 'no'}",
              "",
              "RS archives are directories of numbered resources plus index.txt.",
+             "Sound banks keep their extension in the directory name.",
              "With --convert, ILBM images and raw width/height sprites are PNG",
              "(raw sprites use the 16-color or 240-color palette stored with them).",
              "Sample WAVs are unsigned 8-bit mono at 6944 Hz.",
