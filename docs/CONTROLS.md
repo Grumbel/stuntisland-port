@@ -185,7 +185,9 @@ film (`--show-cameras`). Shadows All casts a shadow for every object,
 where Game casts one only for objects with flag bit 2, such as the
 planes (`--all-shadows`). Haze On fades distant land, objects, and
 sea toward the sky color of the time of day, which the game does not
-do; Off draws the scene like the game (`--haze`). Fullscreen switches the window, like
+do; Off draws the scene like the game (`--haze`). Speckles On scatters
+small dots over the ground and sea near the camera to show movement,
+which the game does not draw either (`--speckles`). Fullscreen switches the window, like
 Alt+Enter. Model viewer opens the model viewer at the followed object.
 
 ### Film browser

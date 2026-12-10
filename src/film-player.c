@@ -911,15 +911,18 @@ static const char *vertex_src =
     "uniform mediump float u_haze_mode;\n"
     "uniform float u_haze_unit;\n"
     "uniform mat3 u_sky_ray;\n"
+    "uniform mediump float u_speckle;\n"
     "varying mediump vec3 v_color;\n"
     "varying mediump float v_glow;\n"
     "varying mediump vec3 v_rel;\n"
+    "varying highp vec3 v_spk;\n"
     "void main() {\n"
     "  gl_Position = u_mvp * vec4(a_pos - u_eye, 1.0);\n"
     "  gl_Position.z -= u_depth_bias * gl_Position.w;\n"
     "  v_color = a_color;\n"
     "  v_rel = u_haze_mode > 1.5 ? u_sky_ray * vec3(a_pos.xy, 1.0)\n"
     "                            : (a_pos - u_eye) * u_haze_unit;\n"
+    "  v_spk = u_speckle > 1.5 ? u_sky_ray * vec3(a_pos.xy, 1.0) : a_pos - u_eye;\n"
     "  v_glow = 0.0;\n"
     "  if (a_color.r > 1.5) {\n"
     "    vec4 c = u_time_colors[int(a_color.g + 0.5)];\n"
@@ -941,13 +944,89 @@ static const char *vertex_src =
  * of exp(-y) over the climb y = rel.y. Mode 1 hazes geometry. Mode 2
  * is the sea below the sky's bands: v_rel is then the ray through the
  * pixel, which meets sea level at u_haze_eye below the eye. The haze
- * color is a sky color, dimmed at night like the ground it covers. */
+ * color is a sky color, dimmed at night like the ground it covers.
+ *
+ * The speckles are not the game's either. They show movement on the
+ * flat ground and sea near the eye, like the dots of some flight
+ * games of the time. v_spk is the way from the eye to the point in
+ * feet, and in mode 2, the sea, the ray through the pixel, which meets
+ * sea level u_spk_eye.y below the eye. Mode 1 is the terrain and the
+ * fields on it, and mode 3 the other scenery, which only the faces
+ * that look up take, so it needs the derivatives to find them. A
+ * layer puts a dot at a random place in some of its square cells,
+ * lighter or darker than the ground, and measures the way to it on
+ * the screen: along the view the ground is foreshortened by the sine
+ * of the angle it is seen at. The cells grow with the eye's height in
+ * steps of two, and two layers blend across a step. A layer reaches
+ * SPK_REACH cells, and no farther than u_spk_reach. u_spk_eye.xz is
+ * the eye modulo a period of 1024 of the largest cells, so the cell
+ * numbers stay small. */
 static const char *fragment_src =
     "#version 100\n"
+    "#ifdef GL_OES_standard_derivatives\n"
+    "#extension GL_OES_standard_derivatives : enable\n"
+    "#define SPK_NORMAL 1\n"
+    "#endif\n"
     "precision mediump float;\n"
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "#define SPK highp\n"
+    "#else\n"
+    "#define SPK mediump\n"
+    "#endif\n"
+    "#define SPK_REACH 40.0\n"
     "varying mediump vec3 v_color;\n"
     "varying mediump float v_glow;\n"
     "varying mediump vec3 v_rel;\n"
+    "varying SPK vec3 v_spk;\n"
+    "uniform mediump float u_speckle;\n"
+    "uniform SPK vec3 u_spk_eye;\n"
+    "uniform SPK float u_spk_px;\n"
+    "uniform SPK float u_spk_dot;\n"
+    "uniform SPK float u_spk_reach;\n"
+    "SPK float spk_hash(SPK vec2 c) {\n"
+    "  SPK vec3 p = fract(vec3(c.xyx) * 0.1031);\n"
+    "  p += dot(p, p.yzx + 33.33);\n"
+    "  return fract((p.x + p.y) * p.z);\n"
+    "}\n"
+    "SPK float spk_layer(SPK vec3 rel, SPK float dist, SPK float size) {\n"
+    "  SPK float reach = min(SPK_REACH * size, u_spk_reach);\n"
+    "  if (dist > reach) return 0.0;\n"
+    "  SPK vec2 w = (rel.xz + u_spk_eye.xz) / size;\n"
+    "  SPK vec2 cell = mod(floor(w), 1024.0);\n"
+    "  SPK float pick = spk_hash(cell);\n"
+    "  if (pick > 0.6) return 0.0;\n"
+    "  SPK vec2 at = vec2(spk_hash(cell + 17.0), spk_hash(cell + 41.0));\n"
+    "  SPK vec2 d = (fract(w) - 0.2 - 0.6 * at) * size;\n"
+    "  SPK float horiz = length(rel.xz);\n"
+    "  SPK vec2 dir = horiz > 1e-3 ? rel.xz / horiz : vec2(1.0, 0.0);\n"
+    "  SPK float sine = max(abs(rel.y) / dist, 1e-3);\n"
+    "  SPK vec2 s = vec2(dot(d, dir) * sine, dir.x * d.y - dir.y * d.x) / dist;\n"
+    "  SPK float cover = clamp((u_spk_dot - length(s)) / u_spk_px + 0.5, 0.0, 1.0);\n"
+    "  SPK float margin = 0.2 * size * sine / (u_spk_dot * dist);\n"
+    "  SPK float fade = (1.0 - smoothstep(0.25 * reach, reach, dist)) *\n"
+    "                   clamp(margin - 1.0, 0.0, 1.0);\n"
+    "  return cover * fade * (pick < 0.3 ? 1.0 : -1.0);\n"
+    "}\n"
+    "mediump float speckle() {\n"
+    "  SPK vec3 rel = v_spk;\n"
+    "  if (u_speckle < 1.5 || u_speckle > 2.5) {\n"
+    "#ifdef SPK_NORMAL\n"
+    "    SPK vec3 n = cross(dFdx(rel), dFdy(rel));\n"
+    "    if (abs(n.y) < 0.8 * length(n)) return 0.0;\n"
+    "#else\n"
+    "    if (u_speckle > 2.5) return 0.0;\n"
+    "#endif\n"
+    "  } else {\n"
+    "    if (rel.y > -1e-4) return 0.0;\n"
+    "    rel *= u_spk_eye.y / -rel.y;\n"
+    "  }\n"
+    "  SPK float dist = max(length(rel), 1.0);\n"
+    "  SPK float level = log2(clamp(u_spk_eye.y * 0.3, 4.0, 128.0));\n"
+    "  SPK float size = exp2(floor(level));\n"
+    "  SPK float t = level - floor(level);\n"
+    "  return spk_layer(rel, dist, size) * min(1.0, 2.0 - 2.0 * t) +\n"
+    "         spk_layer(rel, dist, 2.0 * size) * min(1.0, 2.0 * t);\n"
+    "}\n"
     "uniform mediump float u_haze_mode;\n"
     "uniform mediump float u_haze_density;\n"
     "uniform mediump float u_haze_eye;\n"
@@ -973,6 +1052,10 @@ static const char *fragment_src =
     "  g = (grey + (g - grey) * u_sat) * bri;\n"
     "  b = (grey + (b - grey) * u_sat) * bri;\n"
     "  mediump vec3 rgb = vec3(r, g, b);\n"
+    "  if (u_speckle > 0.5) {\n"
+    "    mediump float k = speckle();\n"
+    "    rgb = k > 0.0 ? mix(rgb, vec3(bri), 0.3 * k) : rgb * (1.0 + 0.35 * k);\n"
+    "  }\n"
     "  if (u_haze_mode > 0.5) {\n"
     "    mediump vec3 rel = v_rel;\n"
     "    mediump float len = length(rel);\n"
@@ -2622,6 +2705,15 @@ typedef struct {
 #define HAZE_HEIGHT 3000.f
 #define HAZE_SKY_BLEND 0.3f
 
+/* The speckles are not the game's. They reach this many feet from
+ * the eye, and 0 turns them off. Their dots are about one game pixel
+ * wide, SPECKLE_DOT in pixels of its 200 lines. */
+#define SPECKLE_DEFAULT 6000.f
+#define SPECKLE_DOT 0.6f
+/* The period of the eye position passed to the shader: 1024 of the
+ * largest cells, 256 feet, which all the smaller ones divide. */
+#define SPECKLE_PERIOD (1024.0 * 256.0)
+
 /* 6f33 points the light 0x4000 back from the sun angle and tilts it
  * by 0x071c. In file axes it is (cos a cos b, -sin a, -cos a sin b);
  * here Y is up. Noon lights straight down, and midnight straight up. */
@@ -2772,11 +2864,16 @@ static void draw_fan(const SkyPt *p, int n, float r, float g, float b)
  * while the haze is off. */
 static GLint sea_haze_mode = -1;
 
+/* The speckle mode uniform, for draw_span and draw_island to speckle
+ * the sea and the ground. -1 while the speckles are off. */
+static GLint speckle_mode = -1;
+
 static void draw_span(float nx, float ny, float lo, float hi, int color)
 {
     if (lo > hi)
         return;
     int sea = color == OCEAN_COLOR && sea_haze_mode >= 0;
+    int speckled = color == OCEAN_COLOR && speckle_mode >= 0;
     SkyPt a[16], b[16];
     a[0] = (SkyPt){-1.f, -1.f};
     a[1] = (SkyPt){1.f, -1.f};
@@ -2789,9 +2886,13 @@ static void draw_span(float nx, float ny, float lo, float hi, int color)
     mesh_vertex_color(color, rgb);
     if (sea)
         glUniform1f(sea_haze_mode, 2.f);
+    if (speckled)
+        glUniform1f(speckle_mode, 2.f);
     draw_fan(a, n, rgb[0], rgb[1], rgb[2]);
     if (sea)
         glUniform1f(sea_haze_mode, 0.f);
+    if (speckled)
+        glUniform1f(speckle_mode, 0.f);
 }
 
 static int sky_front(int x, int yd, int z, int fx15, int fy15, int fz15)
@@ -3505,6 +3606,10 @@ static int all_shadows;
 static int haze_on = 1;
 static float haze_feet = HAZE_DEFAULT;
 
+/* The ground speckles, on by default: the menu's switch and --speckles. */
+static int speckles_on = 1;
+static float speckle_feet = SPECKLE_DEFAULT;
+
 static void tint_triangles(float *xyzrgb, int count, int steps)
 {
     static const float hue[8][3] = {
@@ -3925,6 +4030,7 @@ typedef struct {
     GLuint program;
     GLint mvp, eye, bias, sat, bri, glow_bri, time_colors, textured;
     GLint haze_mode, haze_unit, haze_density, haze_eye, haze_color, sky_ray;
+    GLint speckle, spk_eye, spk_px, spk_dot, spk_reach;
 } Gl;
 
 _Static_assert(MESH_TIME_COLORS == 31, "u_time_colors in vertex_src");
@@ -4020,6 +4126,11 @@ static int gl_open(Gl *gl, const char *title, int capturing, int desktop)
     gl->haze_eye = glGetUniformLocation(program, "u_haze_eye");
     gl->haze_color = glGetUniformLocation(program, "u_haze_color");
     gl->sky_ray = glGetUniformLocation(program, "u_sky_ray");
+    gl->speckle = glGetUniformLocation(program, "u_speckle");
+    gl->spk_eye = glGetUniformLocation(program, "u_spk_eye");
+    gl->spk_px = glGetUniformLocation(program, "u_spk_px");
+    gl->spk_dot = glGetUniformLocation(program, "u_spk_dot");
+    gl->spk_reach = glGetUniformLocation(program, "u_spk_reach");
     return 0;
 }
 
@@ -4041,6 +4152,8 @@ static void draw_island(const Gl *gl, const float *view, const float *mvp, int v
 {
     const int model_steps = island_terrain_ranks();
     glUniform3f(gl->eye, eye_x, eye_y, eye_z);
+    if (speckle_mode >= 0)
+        glUniform1f(speckle_mode, 1.f);
     for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
         int ground_n = 0;
         const float *ground = island_terrain(eye_x, eye_y, eye_z, rank, &ground_n);
@@ -4063,12 +4176,15 @@ static void draw_island(const Gl *gl, const float *view, const float *mvp, int v
         draw_layered(decals, decal_n, model_steps, 0, wire, eye_x, eye_y, eye_z);
         glDepthMask(GL_TRUE);
     }
+
     if (!wire && shadow_count > 0) {
         glDisable(GL_POLYGON_OFFSET_FILL);
         glDisable(GL_DEPTH_TEST);
         draw_colored(shadow, shadow_count, 0);
         glEnable(GL_DEPTH_TEST);
     }
+    if (speckle_mode >= 0)
+        glUniform1f(speckle_mode, 3.f);
     for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
         int scenery_n = 0;
         const float *scenery = island_scenery(0, rank, &scenery_n);
@@ -4076,6 +4192,8 @@ static void draw_island(const Gl *gl, const float *view, const float *mvp, int v
             draw_layered(scenery, scenery_n, model_steps + rank,
                          rank == MESH_PAINTER_RANKS - 1, wire, eye_x, eye_y, eye_z);
     }
+    if (speckle_mode >= 0)
+        glUniform1f(speckle_mode, 0.f);
     int sprite_count;
     const MeshBillboard *sprites = island_billboards(&sprite_count);
     if (!wire)
@@ -4215,6 +4333,7 @@ typedef struct {
     int wire;
     int island;
     float haze; /* feet, 0 for none; see HAZE_DEFAULT */
+    float speckles; /* feet, 0 for none; see SPECKLE_DEFAULT */
     float eye_w[3];
     float *const *obj_verts;
     const int *obj_count;
@@ -4258,12 +4377,28 @@ static void draw_scene(const Gl *gl, const Scene *sc, const float *view, Fov fov
     /* The haze needs the eye's height, which only a scene on the
      * island has. */
     int haze = sc->haze > 0.f && sc->island && !sc->wire;
+    int speckles = sc->speckles > 0.f && sc->island && !sc->wire;
     if (haze) {
         float eye_h = fmaxf(sc->eye_w[1], 1.f) / HAZE_HEIGHT;
         glUniform1f(gl->haze_unit, 1.f / HAZE_HEIGHT);
         glUniform1f(gl->haze_density, HAZE_HEIGHT / sc->haze);
         glUniform1f(gl->haze_eye, eye_h);
         glUniform3fv(gl->haze_color, 1, sc->grade->haze);
+        sea_haze_mode = gl->haze_mode;
+    }
+    if (speckles) {
+        /* The fov is in tangents, so a pixel is its height over the
+         * rows. */
+        float span = fov.up - fov.down;
+        glUniform3f(gl->spk_eye, (float)fmod(fmod(sc->eye_w[0], SPECKLE_PERIOD) + SPECKLE_PERIOD, SPECKLE_PERIOD),
+                    fmaxf(sc->eye_w[1], 1.f),
+                    (float)fmod(fmod(sc->eye_w[2], SPECKLE_PERIOD) + SPECKLE_PERIOD, SPECKLE_PERIOD));
+        glUniform1f(gl->spk_px, span / (float)(h > 0 ? h : 1));
+        glUniform1f(gl->spk_dot, span / 200.f * SPECKLE_DOT);
+        glUniform1f(gl->spk_reach, sc->speckles);
+        speckle_mode = gl->speckle;
+    }
+    if (haze || speckles) {
         /* NDC (sx, sy, 1) to the world direction of its ray: right
          * and up scaled by the frustum's half extent, plus forward
          * and the frustum's off-center shift. */
@@ -4277,7 +4412,6 @@ static void draw_scene(const Gl *gl, const Scene *sc, const float *view, Fov fov
             ray[6 + k] = fwd + right * cx + up * cy;
         }
         glUniformMatrix3fv(gl->sky_ray, 1, GL_FALSE, ray);
-        sea_haze_mode = gl->haze_mode;
     }
     draw_sky(view, fov);
     sea_haze_mode = -1;
@@ -4300,6 +4434,7 @@ static void draw_scene(const Gl *gl, const Scene *sc, const float *view, Fov fov
     if (sc->island) {
         draw_island(gl, view, mvp, h, sc->eye_w[0], sc->eye_w[1], sc->eye_w[2], sc->wire,
                     sc->textures, sc->shadow, sc->shadow_count);
+        speckle_mode = -1;
         glUniform3f(gl->eye, 0.f, 0.f, 0.f);
     }
     for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
@@ -4326,6 +4461,8 @@ static void draw_scene(const Gl *gl, const Scene *sc, const float *view, Fov fov
     glDisable(GL_SCISSOR_TEST);
     glUniform3f(gl->eye, 0.f, 0.f, 0.f);
     glUniform1f(gl->haze_mode, 0.f);
+    glUniform1f(gl->speckle, 0.f);
+    speckle_mode = -1;
     ungraded(gl);
 }
 
@@ -4548,6 +4685,7 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
     menu_option(&menu, "Camera models", &show_cameras, "Hidden", "Shown");
     menu_option(&menu, "Shadows", &all_shadows, "Game", "All");
     menu_option(&menu, "Haze", &haze_on, "Off", "On");
+    menu_option(&menu, "Speckles", &speckles_on, "Off", "On");
     menu_option(&menu, "Fullscreen", &fullscreen, "Off", "On");
     menu_action(&menu, "Model viewer", ACT_MODELS);
     menu_action(&menu, "Open film...", ACT_OPEN);
@@ -5030,6 +5168,7 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
             .wire = wire,
             .island = hero.has_pos || cam.on,
             .haze = haze_on ? haze_feet : 0.f,
+            .speckles = speckles_on ? speckle_feet : 0.f,
             .eye_w = {cam.on ? cam.x : hero.x, cam.on ? cam.y : hero.y,
                       cam.on ? cam.z : hero.z},
             .obj_verts = obj_verts,
@@ -6489,6 +6628,10 @@ static void print_help(void)
          "                   about two thirds of a color, 20000 by default.\n"
          "                   It thins with height and takes the sky's color\n"
          "                   for the time of day. 0 turns it off.\n"
+         "  --speckles FEET  Dots on the ground and the sea near the eye,\n"
+         "                   which the game does not draw, to show movement:\n"
+         "                   how far they reach, 6000 by default. 0 turns\n"
+         "                   them off.\n"
          "  --stereo MODE    Draw the film in 3D: anaglyph (red and cyan\n"
          "                   glasses), sbs (left eye on the left, for 3D\n"
          "                   displays and parallel viewing), cross (left\n"
@@ -6745,6 +6888,19 @@ int main(int argc, char **argv)
             haze_on = value > 0.f;
             if (haze_on)
                 haze_feet = value;
+        } else if (options && strcmp(argument, "--speckles") == 0) {
+            char *end = NULL;
+            float value = i + 1 < argc ? strtof(argv[i + 1], &end) : -1.f;
+            if (i + 1 >= argc || !argv[i + 1][0] || !end || *end || !(value >= 0.f) ||
+                value > 1e6f) {
+                fprintf(stderr, "stunt-film: --speckles needs a distance in feet, or 0 "
+                                "for none. See --help.\n");
+                return 2;
+            }
+            i++;
+            speckles_on = value > 0.f;
+            if (speckles_on)
+                speckle_feet = value;
         } else if (options && strcmp(argument, "--orbit") == 0) {
             if (i + 1 >= argc ||
                 sscanf(argv[i + 1], "%f,%f,%f", &orbit[0], &orbit[1], &orbit[2]) != 3) {
