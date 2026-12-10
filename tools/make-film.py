@@ -67,9 +67,11 @@ An OBJECT:
 
 An EXPLOSION is {"t", "at" or "object" (+ "offset"), "shape",
 "duration"}; its shape plays its frames once. A BURST of gunfire is
-{"from", "t0", "t1", "every", "target", "spread", "speed", "impact"}:
-tracers leave the object's nose and fly to points around the target,
-where a small explosion marks the hit. A TRAIL drops smoke columns
+{"from", "t0", "t1", "every", "target", "spread", "speed", "impact",
+"impact_life", "impact_frames"}: tracers leave the object's nose and
+fly to points around the target, where a small explosion marks the
+hit. "impact_frames" is the fraction of that explosion's animation to
+play; its first frames are a small flash. A TRAIL drops smoke columns
 behind an object: {"from", "t0", "t1", "every", "life", "offset",
 "shape", "pitch"}.
 """
@@ -490,7 +492,8 @@ class Film:
                     name = f"_impact{b}_{n}"
                     life = burst.get("impact_life", 0.5)
                     effect(self, name, impact, [t + flight, t + flight + life], at=list(end))
-                    self.params[name] = [t + flight, life]
+                    self.params[name] = [t + flight, life,
+                                         burst.get("impact_frames", 1.0)]
                 t += float(burst.get("every", 0.12))
                 n += 1
         for b, trail in enumerate(self.desc.get("trails", [])):
@@ -651,8 +654,8 @@ class Film:
                            angle_word(-heading))
 
     def param(self, obj: Object, t: float) -> int:
-        start, duration = self.params[obj.name]
-        f = min(max((t - start) / duration, 0.0), 0.999)
+        start, duration, *frames = self.params[obj.name]
+        f = min(max((t - start) / duration, 0.0), 0.999) * (frames[0] if frames else 1.0)
         return int(f * 65536) & 0xFFFF
 
     def keyframe(self, slot: int, t: float) -> bytes | None:
