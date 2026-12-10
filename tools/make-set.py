@@ -3,7 +3,7 @@
 
 """Build a Stunt Island .SET scene from a JSON description.
 
-    make-set.py GAME_DIR SCENE.json OUTPUT.SET
+    make-set.py GAME_DIR SCENE.json -o OUTPUT.SET
 
 GAME_DIR is the game directory. Shape names such as
 "MILITARY:Battleship" are looked up in its RES/*.RES name tables.
@@ -320,7 +320,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("game", type=Path)
     parser.add_argument("scene", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("-o", "--output", type=Path, required=True,
+                        help="the .SET file to write")
     parser.add_argument("--list", action="store_true", help="print the props")
     args = parser.parse_args()
     scene = Scene(json.loads(args.scene.read_text()), shape_table(args.game))

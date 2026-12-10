@@ -31,7 +31,8 @@ def pack_frame(rgb: bytes) -> bytes:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Pack a 320×200 RGB capture as an indexed VGA frame.")
     parser.add_argument("rgb", type=Path)
-    parser.add_argument("frame", type=Path)
+    parser.add_argument("-o", "--output", dest="frame", type=Path, required=True,
+                        help="the indexed .frame file to write")
     args = parser.parse_args()
     try:
         args.frame.write_bytes(pack_frame(args.rgb.read_bytes()))

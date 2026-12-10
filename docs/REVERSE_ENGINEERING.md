@@ -1035,7 +1035,7 @@ fresh palette indices.
 
 ```sh
 magick capture.bmp -sample '320x200!' -depth 8 RGB:capture.rgb
-python3 tools/pack-vga-frame.py capture.rgb capture.frame
+python3 tools/pack-vga-frame.py capture.rgb -o capture.frame
 nix run .#frame-viewer -- capture.frame
 SDL_VIDEODRIVER=dummy nix run .#frame-viewer -- capture.frame rendered.bmp
 magick rendered.bmp -depth 8 RGB:rendered.rgb

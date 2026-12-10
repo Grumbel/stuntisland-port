@@ -140,7 +140,7 @@ nix run .#stunt-sdl3 -- /path/to/StuntIsl-patch3/STUNT.EXE
 
 ### Custom scenes
 
-`tools/make-set.py GAME_DIRECTORY SCENE.json OUTPUT.SET` builds a `.SET`
+`tools/make-set.py GAME_DIRECTORY SCENE.json -o OUTPUT.SET` builds a `.SET`
 scene from a JSON description of its props and timed events. Shapes are
 named by library and member, such as `MILITARY:Battleship`. Run
 `python3 tools/make-set.py --help` for the arguments; the format is
@@ -150,7 +150,7 @@ beach full of tanks, with a circling flight of Corsairs and no goal.
 It is free flight with a gun. Prepare it and fly it with:
 
 ```sh
-python3 tools/make-set.py ../StuntIsl sets/normandy.json sets/NORMANDY.SET
+python3 tools/make-set.py ../StuntIsl sets/normandy.json -o sets/NORMANDY.SET
 nix run .#stunt-map -- --set sets/NORMANDY.SET --center 85000,79000 --size 20000 ../StuntIsl map.bmp
 nix run .#stunt-sdl3 -- --set sets/NORMANDY.SET ../StuntIsl/STUNT.EXE
 ```
