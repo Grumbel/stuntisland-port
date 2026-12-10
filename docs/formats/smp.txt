@@ -8,8 +8,7 @@ RES\SNDFX2.SMP   id 0x6AC5   105 resources   "Sound Effects #2"
 RES\COMMNSND.SMP id 0x21C3   32 resources    "Common Sounds"
 
 Names are the cue names in the name table ("Explosion", engine loops,
-and the spoken lines whose text is also in COMMNSND.ZCR). A resource
-of length 1 is a placeholder. Playback is unsigned 8-bit mono. The center sample is 0x80. The
+and the spoken lines whose text is also in COMMNSND.ZCR). Playback is unsigned 8-bit mono. The center sample is 0x80. The
 Sound Blaster is programmed once with DSP time constant 0xB8, a DMA
 clock of 1000000/72 Hz (about 13889 Hz). The mixer writes every voice
 sample to the DMA buffer twice, so the cue itself plays at 6944 Hz.
@@ -28,10 +27,60 @@ The first byte selects the encoding:
   the low nibble. Nibble 8 is a zero step on every row, so 0x88 is
   silence once a row is selected. A 0x00 byte whose following byte also
   has a high nibble of 0 ends the cue.
-- 0x01 0x01 0x00 0x00, then a little-endian length, then 0x0F, then a
-  command stream rather than this nibble codec. The same header is
-  used by .ESS. It is not raw PCM.
-- 0x04, then bytes the PC-speaker player reads as pitches. Not PCM.
+- 0x01, the granular codec described below. .ESS music uses it too.
+- 0x04, PC-speaker edge timings. Only COMMNSND.ZCR uses it (zcr.txt).
+
+A resource of length 1 (0x00, 0x01, 0x02, or 0x04 alone) is an empty
+slot.
+
+Granular codec (0x01)
+---------------------
+
+The Sound Blaster driver plays these (original release: driver segment
+399e, command handler at 1003, block decoder at 1572). Offsets below
+are relative to the byte after the type byte.
+
+    u32     entry count (1 in every shipped cue)
+    u32[n]  offset of each entry's command list
+    ...     sample blocks
+    ...     command lists, at the end of the file
+
+A command's low three bits are the operation, bit 3 ends the list, and
+bits 4–6 select the block coding:
+
+    0x00  plain unsigned bytes, ending at a 0x00 byte; grain stride 20
+    0x30  3-bit codes; 8-byte blocks of 20 codes
+    0x40  4-bit codes; 10-byte blocks of 19 codes
+    0x50  5-bit codes; 13-byte blocks (in the driver, never used)
+
+A coded block starts with a nibble that picks one of 16 level tables
+(3-bit at driver CS:1d03, 16 × 8 bytes; 4-bit at CS:1d83, 16 × 16).
+The codes follow LSB first from bit 4. Each code is an absolute
+unsigned sample, the table entry at that index. Code 0 ends the run;
+reading resumes at the byte after the one that holds the end code's
+last bit. Table entry 8 (4-bit) or 4 (3-bit) is 0x80, and the outer
+rows run from 1 to 255, so the tables are coarse-to-fine amplitude
+steps rather than deltas.
+
+    op 0, 7  no operation (1 byte)
+    op 6     no operation (2 bytes)
+    op 1     silence (2 bytes): 0x10000 − ((0xF0 | b0 >> 4) << 8 | b1)
+             samples of 0x80
+    op 2     play once (4 bytes): b1 | b2 << 8 | (b3 & 7) << 16 is the
+             offset of the blocks
+    op 3     grain loop (5 bytes): same offset. 32 − (b3 >> 3) rounds.
+             Each round plays 8 − ((b4 >> 2) & 7) grains, plus one
+             when the running sum of (b4 & 3) << 6 carries past 255.
+             Grain i starts at offset + (i mod ((b4 >> 5) + 1)) ×
+             stride, and the next round's offset is where the round's
+             last grain ended.
+    op 4     like op 3, but each grain starts where the last ended
+    op 5     grains spaced by a pitch table (never used)
+
+The music cues and the long effects use op 2 and op 3 with 3-bit and
+4-bit codes. stunt-extract decodes them to 6944 Hz WAV; the output
+matches the driver's mixer input byte for byte for all 69 shipped 0x01
+cues.
 
 DIALOG.RES speech uses the 0x02 nibble stream. See res.txt.
 

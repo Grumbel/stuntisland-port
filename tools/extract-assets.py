@@ -15,7 +15,9 @@ in a common form: IFF ILBM and raw indexed sprites become PNG, the
 pilot font becomes a PNG sheet, Creative Voice files become WAV, XMIDI
 members are saved without the leading type byte, and .SET scenes,
 pilots, configuration, film headers, and contest briefings become
-text. Sample banks and dialogue become 6944 Hz WAV. 3D objects
+text. Sample banks, .ESS music, and dialogue become 6944 Hz WAV, and
+the PC-speaker cues in .ZCR become 22050 Hz WAV. One-byte resources
+are empty slots. 3D objects
 whose bytecode decodes become glTF meshes. Y is flipped so that up
 is positive, and X is flipped with it so the mesh stays right-handed
 and sign text reads left to right. Colors come from the 240-color
@@ -705,6 +707,204 @@ def decode_adpcm(data: bytes) -> bytes:
     return bytes(samples)
 
 
+# A 0x01 cue is the granular codec of the Sound Blaster driver (driver
+# segment 399e in the original release, handlers 1003 and 1572). Each
+# code is an absolute level from one of 16 tables (CS:1d03 for 3-bit,
+# CS:1d83 for 4-bit); the block's first nibble picks the table.
+GRAIN_LEVELS3 = (
+    (128, 125, 126, 127, 128, 129, 130, 131),
+    (128, 124, 125, 127, 128, 129, 131, 132),
+    (128, 123, 125, 126, 128, 130, 131, 133),
+    (128, 122, 124, 126, 128, 130, 132, 134),
+    (128, 120, 123, 125, 128, 131, 133, 136),
+    (128, 118, 121, 125, 128, 131, 135, 138),
+    (128, 115, 119, 124, 128, 132, 137, 141),
+    (128, 111, 117, 122, 128, 134, 139, 145),
+    (128, 106, 113, 121, 128, 135, 143, 150),
+    (128, 100, 109, 119, 128, 137, 147, 156),
+    (128, 92, 104, 116, 128, 140, 152, 164),
+    (128, 81, 97, 112, 128, 144, 159, 175),
+    (128, 68, 88, 108, 128, 148, 168, 188),
+    (128, 51, 77, 102, 128, 154, 179, 205),
+    (128, 29, 62, 95, 128, 161, 194, 227),
+    (128, 1, 43, 86, 128, 170, 213, 255),
+)
+GRAIN_LEVELS4 = (
+    (128, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135),
+    (128, 120, 121, 122, 123, 124, 126, 127, 128, 129, 130, 132, 133, 134, 135, 136),
+    (128, 118, 119, 121, 122, 124, 125, 127, 128, 129, 131, 132, 134, 135, 137, 138),
+    (128, 116, 117, 119, 121, 123, 124, 126, 128, 130, 132, 133, 135, 137, 139, 140),
+    (128, 113, 115, 117, 119, 122, 124, 126, 128, 130, 132, 134, 137, 139, 141, 143),
+    (128, 110, 112, 115, 117, 120, 123, 125, 128, 131, 133, 136, 139, 141, 144, 146),
+    (128, 106, 109, 112, 115, 118, 122, 125, 128, 131, 134, 138, 141, 144, 147, 150),
+    (128, 101, 105, 109, 113, 116, 120, 124, 128, 132, 136, 140, 143, 147, 151, 155),
+    (128, 95, 100, 105, 109, 114, 119, 123, 128, 133, 137, 142, 147, 151, 156, 161),
+    (128, 88, 94, 100, 105, 111, 117, 122, 128, 134, 139, 145, 151, 156, 162, 168),
+    (128, 80, 87, 93, 100, 107, 114, 121, 128, 135, 142, 149, 156, 163, 169, 176),
+    (128, 69, 78, 86, 94, 103, 111, 120, 128, 136, 145, 153, 162, 170, 178, 187),
+    (128, 57, 67, 77, 87, 98, 108, 118, 128, 138, 148, 158, 169, 179, 189, 199),
+    (128, 42, 54, 66, 79, 91, 103, 116, 128, 140, 153, 165, 177, 190, 202, 214),
+    (128, 23, 38, 53, 68, 83, 98, 113, 128, 143, 158, 173, 188, 203, 218, 233),
+    (128, 1, 19, 37, 55, 74, 92, 110, 128, 146, 164, 182, 201, 219, 237, 255),
+)
+# Command bits 4-6 select the block coding: (bytes per block, code
+# width, codes per block). 0x00 is plain bytes ending at a zero byte.
+# 0x50 (5-bit codes) exists in the driver but no shipped cue uses it.
+GRAIN_CODINGS = {0x00: (20, 8, 0), 0x30: (8, 3, 20), 0x40: (10, 4, 19)}
+
+
+def grain_segment(data: bytes, pos: int, coding: int, out: bytearray) -> int:
+    """Decode blocks from pos up to a zero code; return the next position.
+
+    Codes are read LSB first after the block's table nibble. The
+    returned position is the byte after the one holding the last bit
+    of the zero code, which is where the driver leaves its pointer.
+    """
+    _, width, codes = GRAIN_CODINGS[coding]
+    if width == 8:
+        while pos < len(data):
+            byte = data[pos]
+            pos += 1
+            if byte == 0:
+                break
+            out.append(byte)
+        return pos
+    tables = GRAIN_LEVELS3 if width == 3 else GRAIN_LEVELS4
+    mask = (1 << width) - 1
+    while pos < len(data):
+        levels = tables[data[pos] & 0x0F]
+        bit = pos * 8 + 4
+        for _ in range(codes):
+            end = bit + width
+            if end > len(data) * 8:
+                return len(data)
+            word = int.from_bytes(data[bit // 8:(end + 7) // 8], "little")
+            code = (word >> (bit % 8)) & mask
+            if code == 0:
+                return (end + 7) // 8
+            out.append(levels[code])
+            bit = end
+        pos = bit // 8
+    return pos
+
+
+def decode_granular(data: bytes) -> bytes | None:
+    """Decode a 0x01 cue the way the Sound Blaster driver plays entry 0.
+
+    After the type byte: a u32 entry count and u32 offsets, relative to
+    the byte after the type, of command lists. A command's low three
+    bits are the operation, bit 3 ends the list, and bits 4-6 pick the
+    block coding:
+
+    0, 7  no operation (1 byte)
+    1     silence: 2 bytes, 0x10000 - (0xF000 | (b0 >> 4) << 8 | b1)
+          samples of 0x80
+    2     play the blocks at a 19-bit offset once (4 bytes)
+    3     loop grains (5 bytes): bytes 3 and 4 give the round count
+          32 - (b3 >> 3), the group size (b4 >> 5) + 1, and a per-round
+          grain count of 8 - ((b4 >> 2) & 7) plus the carry of a
+          fraction (b4 & 3) << 6 added each round. A round plays that
+          many fixed-stride grains, cycling through the group, and the
+          next round starts where the last grain ended.
+    4     like 3, but the grains run on without cycling
+    6     no operation (2 bytes)
+
+    Operation 5 (grains spaced by a pitch table) is not used by any
+    shipped cue and returns None, like the 5-bit coding.
+    """
+    if len(data) < 9:
+        return None
+    count = struct.unpack_from("<I", data, 1)[0]
+    if count < 1 or 5 + 4 * count > len(data):
+        return None
+    pos = 1 + struct.unpack_from("<I", data, 5)[0]
+    out = bytearray()
+    while pos < len(data):
+        command = data[pos]
+        op = command & 7
+        coding = command & 0x70
+        if op in (0, 7):
+            pos += 1
+        elif op == 6:
+            pos += 2
+        elif op == 1:
+            if pos + 2 > len(data):
+                return None
+            value = (0xF0 | command >> 4) << 8 | data[pos + 1]
+            out.extend(b"\x80" * (0x10000 - value))
+            pos += 2
+        elif op in (2, 3, 4) and coding in GRAIN_CODINGS:
+            if pos + (4 if op == 2 else 5) > len(data):
+                return None
+            start = 1 + (data[pos + 1] | data[pos + 2] << 8 | (data[pos + 3] & 7) << 16)
+            if op == 2:
+                grain_segment(data, start, coding, out)
+                pos += 4
+            else:
+                rounds = 32 - (data[pos + 3] >> 3)
+                group = data[pos + 4] >> 5
+                fraction = (data[pos + 4] & 3) << 6
+                whole = 8 - ((data[pos + 4] >> 2) & 7)
+                stride = GRAIN_CODINGS[coding][0]
+                carry = 0
+                for _ in range(rounds):
+                    carry += fraction
+                    grains = whole + (carry >> 8)
+                    carry &= 0xFF
+                    index = 0
+                    for _ in range(grains):
+                        if op == 3:
+                            end = grain_segment(data, start + index * stride, coding, out)
+                            index = 0 if index >= group else index + 1
+                        else:
+                            start = end = grain_segment(data, start, coding, out)
+                    start = end
+                pos += 5
+        else:
+            return None
+        if command & 8:
+            break
+    return bytes(out)
+
+
+# A 0x04 cue (.ZCR) drives the PC speaker from the timer interrupt
+# (STUNT.EXE 1000:a457). Each byte toggles the speaker (port 61h bit 1)
+# and reprograms PIT channel 0 so the next interrupt comes byte * 16
+# ticks later. A zero byte waits 0x1000 ticks without a toggle.
+PIT_HZ = 1_193_182
+SPEAKER_RATE = 22050
+
+
+def decode_speaker(data: bytes) -> bytes | None:
+    """Render a 0x04 cue as unsigned 8-bit PCM at SPEAKER_RATE.
+
+    Each output sample is the average speaker level over its span, so
+    the square wave is box filtered rather than aliased.
+    """
+    if len(data) < 2 or data[0] != 4:
+        return None
+    edges = []
+    level = -1
+    ticks = 0
+    for byte in data[1:]:
+        if byte:
+            level = -level
+        period = byte * 16 if byte else 0x1000
+        edges.append((ticks, ticks + period, level))
+        ticks += period
+    length = ticks * SPEAKER_RATE // PIT_HZ + 1
+    sums = [0.0] * length
+    for start, end, level in edges:
+        first = start * SPEAKER_RATE / PIT_HZ
+        last = end * SPEAKER_RATE / PIT_HZ
+        index = int(first)
+        while index < last and index < length:
+            overlap = min(last, index + 1) - max(first, index)
+            sums[index] += overlap * level
+            index += 1
+    return bytes(max(0, min(255, round(0x80 + 0x50 * value))) for value in sums)
+
+
 def write_wav(path: Path, samples: bytes, rate: int) -> None:
     header = struct.pack("<4sI4s4sIHHIIHH4sI",
                          b"RIFF", 36 + len(samples), b"WAVE",
@@ -714,7 +914,7 @@ def write_wav(path: Path, samples: bytes, rate: int) -> None:
 
 
 def pcm_samples(data: bytes, suffix: str, archive: str) -> bytes | None:
-    """Return unsigned 8-bit samples, or None when this is not raw or 0x02 audio.
+    """Return unsigned 8-bit samples, or None when this is not digital audio.
 
     A 0x02 resource is the type byte followed by the nibble stream.
     The first stream byte is usually a row-select escape (high nibble
@@ -722,14 +922,16 @@ def pcm_samples(data: bytes, suffix: str, archive: str) -> bytes | None:
     predictor on row 0, so the clip integrates the wrong steps until
     the next row change and then stays off center, which wraps loud
     files. Engine loops in a .SMP bank start with 0x00 and then raw
-    samples. A 0x01 resource is a different bitstream and is left as
-    the .bin. A one-byte resource is an empty slot.
+    samples. A 0x01 resource, in a .SMP bank or .ESS music, is the
+    granular codec. A one-byte resource is an empty slot.
     """
-    audio = suffix == ".smp" or archive.upper() == "DIALOG"
+    audio = suffix in {".smp", ".ess"} or archive.upper() == "DIALOG"
     if not audio or len(data) <= 1:
         return None
     if data[0] == 2 and len(data) > 2:
         return decode_adpcm(data[1:])
+    if data[0] == 1:
+        return decode_granular(data)
     if suffix == ".smp" and data[0] == 0 and len(data) > 32:
         return data[1:]
     return None
@@ -1558,6 +1760,8 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
                      label: str = "") -> None:
     del index
     (out_dir / f"{stem}.bin").write_bytes(data)
+    if len(data) <= 1:
+        return
     understood = False
     if suffix == ".res" and len(data) >= 2 and data[:2] == b"\x0c\x00":
         polygons, sprites, points, gaps = model_polygons(data)
@@ -1638,6 +1842,13 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
             data, out_dir / f"{stem}.xmi"):
         notes.append(f"{stem}.xmi: XMIDI")
         understood = True
+    if suffix == ".zcr":
+        samples = decode_speaker(data)
+        if samples:
+            write_wav(out_dir / f"{stem}.wav", samples, SPEAKER_RATE)
+            notes.append(f"{stem}.wav: PC speaker, {len(samples)} bytes at "
+                         f"{SPEAKER_RATE} Hz")
+            return
     samples = pcm_samples(data, suffix, out_dir.name)
     if samples:
         write_wav(out_dir / f"{stem}.wav", samples, SAMPLE_RATE)
@@ -1783,7 +1994,8 @@ def main() -> None:
              "Sound banks keep their extension in the directory name.",
              "With --convert, ILBM images and raw width/height sprites are PNG",
              "(raw sprites use the 16-color or 240-color palette stored with them).",
-             "Sample WAVs are unsigned 8-bit mono at 6944 Hz.",
+             "Sample WAVs are unsigned 8-bit mono at 6944 Hz; PC-speaker WAVs",
+             "from .ZCR are 22050 Hz.",
              "3D objects that decode become .glb meshes. The mesh negates X and Y",
              "so glTF is Y-up and text is not mirrored. Colors come from the",
              "240-color sprite table. Opcodes 56 and 90 use FASTSPR frames",

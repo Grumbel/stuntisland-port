@@ -1,13 +1,25 @@
-.ZCR commentary index
+.ZCR PC-speaker sounds
 ======================
 
 RES\COMMNSND.ZCR is an RS archive (rs.txt) with the same archive id as
-RES\COMMNSND.SMP (0x21C3). It is the text side of the common-sound bank.
+RES\COMMNSND.SMP (0x21C3). It is the PC-speaker version of the common
+sound bank, and the game loads it in place of the .SMP bank when no
+Sound Blaster is configured (STUNT.EXE 1000:a294 opens res\*.zcr).
 
-The name table is the spoken lines and engine categories, for example
-"Common Sounds", "(*Jet)", "(Wait a minute...)", "(Cut.)".
+There are 32 resources with the same names as COMMNSND.SMP ("Common
+Sounds", "(*Jet)", "(Wait a minute...)", ...). Most are a single byte
+0x04, an empty slot. Four hold data: "Explosion 7", "M.Gun Blast",
+"Clapper", and "Beep".
 
-There are 32 resources, matching COMMNSND.SMP. Most resources are a
-single byte 0x04. A few are longer binary records beginning with 0x04.
-Those bytes are not decoded. They line up with the sample slots of the
-same index in COMMNSND.SMP.
+The cue dispatcher at 1000:9fcb sends type 0x04 to the PC-speaker
+player. The bytes after the type byte are edge timings, played by the
+timer interrupt handler at 1000:a457, one byte per interrupt:
+
+- A nonzero byte N toggles the speaker (port 61h bit 1) and programs
+  PIT channel 0 so the next interrupt comes N × 16 ticks later. The
+  PIT clock is 1193182 Hz, so a unit is about 13.4 µs.
+- A zero byte waits 0x1000 ticks without toggling.
+
+The cue ends after the last byte. A looping cue restarts at file
+offset 3. stunt-extract renders the square wave, box filtered, to an
+unsigned 8-bit WAV at 22050 Hz.

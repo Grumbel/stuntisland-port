@@ -9,8 +9,8 @@ as XMIDI.
 Cue names match the other music banks: "Music #1", "action1", "bump1",
 "chase1", "country", and so on.
 
-Each resource begins with 01 01 00 00, a little-endian length, and
-0x0F. Sizes run from about 17 KB to about 100 KB. This is the same
-command stream as a 0x01 .SMP cue (smp.txt), not the 0x02 nibble codec
-and not raw PCM. The length is close to the remaining byte count and
-is not exact for every cue.
+Each resource is a 0x01 granular cue (smp.txt): the type byte, an
+entry count of 1, the offset of the command list near the end of the
+file, then the sample blocks. Sizes run from about 17 KB to about
+100 KB. The game loads res\*.ess at STUNT.EXE 1000:a2da when the byte at
+DS:91b3 (set from the sound configuration) is below 7.
