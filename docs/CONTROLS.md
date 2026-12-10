@@ -214,7 +214,25 @@ takes the game saved under `$XDG_STATE_HOME`.
 | R | A | Reset the view |
 | O |  | Open a film |
 | M, right button | Start | Debug menu |
+| V | X | Overview of all shapes |
 | Escape | B | Back to the film, or quit |
+
+### Model overview
+
+The overview shows every shape in a grid like an image gallery, each
+one spinning in its own cell with its id and name under it. The
+current shape has a yellow frame.
+
+| Keyboard, mouse | Gamepad | Action |
+| --- | --- | --- |
+| Arrows, click | D-pad | Pick a shape |
+| PageUp, PageDown, wheel | LB, RB | Page, scroll |
+| \] \[, Shift+PageDown/PageUp |  | Next, previous archive |
+| Home, End |  | First, last shape |
+| G, hex digits, Enter |  | Jump to a shape |
+| L |  | Toggle the wireframe |
+| Enter, double click | A | Show the shape alone |
+| V, Escape | X, B | Back to the single view |
 
 The model viewer's debug menu also holds View, which shows the shape
 alone or at its first island placement. Shapes without a placement

@@ -4388,7 +4388,7 @@ static int browse_take(Browser *b, Film *next)
 
 static int view_models(const Gl *glp, unsigned start_shape, int start_place,
                        const char *shot_path, const float *start_orbit, int nested, int browse,
-                       const char *film_path, Film *next);
+                       int start_overview, const char *film_path, Film *next);
 
 /* Plays film in the window of glp. Returns 0 on quit, 1 on an error,
  * or APP_FILM with the film picked in the browser in next. The 3D
@@ -4631,7 +4631,7 @@ static int play(const Gl *glp, Vr *vr, Film *film, const int *capture_frame,
             want_models = 0;
             film_audio_update(audio, film_time, false);
             unsigned shape = shape_at(&film->slots[chase], film_time);
-            int r = view_models(&gl, shape, -1, NULL, NULL, 1, 0, film->path, next);
+            int r = view_models(&gl, shape, -1, NULL, NULL, 1, 0, 0, film->path, next);
             if (r != APP_BACK) {
                 result = r;
                 break;
@@ -5264,6 +5264,93 @@ static int list_models(void)
     return 0;
 }
 
+/* The buffers that draw_model_alone keeps from one draw to the next. */
+typedef struct {
+    float *obj_verts[MESH_PAINTER_RANKS];
+    int obj_cap[MESH_PAINTER_RANKS];
+    MeshCircle *circles;
+    MeshBillboard *sprites;
+} ModelBuffers;
+
+static void model_buffers_free(ModelBuffers *mb)
+{
+    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
+        free(mb->obj_verts[rank]);
+    free(mb->circles);
+    free(mb->sprites);
+    memset(mb, 0, sizeof *mb);
+}
+
+/* Draws mesh at the origin, seen from -rel, with the mvp already
+ * set. viewport_h is the height of the viewport in pixels, for the
+ * width of lines and circles. */
+static void draw_model_alone(const Gl *gl, ModelBuffers *mb, const Mesh *mesh,
+                             const float view[16], const float mvp[16], float fovy,
+                             int viewport_h, const float rel[3], int wire, GLuint textures[256])
+{
+    const int model_steps = island_terrain_ranks();
+    int obj_count[MESH_PAINTER_RANKS] = {0};
+    const uint8_t *facing = facing_tests(mesh, 0, 0, 0, rel[0], rel[1], rel[2]);
+    int begin = 0;
+    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
+        int n = mesh->rank_verts[rank];
+        if (n)
+            append_object_vertices(&mb->obj_verts[rank], &obj_count[rank], &mb->obj_cap[rank],
+                                   mesh->xyzrgb + begin * 6, n,
+                                   mesh->light ? mesh->light + begin : NULL, facing,
+                                   0, 0, 0, rel[0], rel[1], rel[2]);
+        begin += n;
+    }
+    const float pixel = 2.f * tanf(fovy * 0.5f) / (float)(viewport_h > 0 ? viewport_h : 1);
+    append_strokes(mb->obj_verts, obj_count, mb->obj_cap, mesh, facing, pixel,
+                   0, 0, 0, rel[0], rel[1], rel[2]);
+    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
+        draw_layered(mb->obj_verts[rank], obj_count[rank], model_steps + rank,
+                     rank == MESH_PAINTER_RANKS - 1, wire,
+                     0.f, 0.f, 0.f);
+    int model_lines = 0;
+    static float *model_line_buf;
+    static int model_line_cap;
+    append_object_vertices(&model_line_buf, &model_lines, &model_line_cap,
+                           mesh->line_xyzrgb, mesh->line_verts, NULL, NULL,
+                           0, 0, 0, rel[0], rel[1], rel[2]);
+    static float *model_line_tris;
+    static int model_line_tri_cap;
+    int model_tris = 0;
+    append_wide_lines(&model_line_tris, &model_tris, &model_line_tri_cap, model_line_buf,
+                      model_lines, pixel, line_half_width(mesh));
+    if (model_tris) {
+        glUniform1f(gl->bias, (float)(model_steps + 1) * DEPTH_STEP);
+        draw_wide_lines(model_line_tris, model_tris);
+        glUniform1f(gl->bias, 0.f);
+    }
+    free(mb->circles);
+    free(mb->sprites);
+    mb->circles = malloc((size_t)(mesh->circle_count + 1) * sizeof *mb->circles);
+    mb->sprites = malloc((size_t)(mesh->billboard_count + 1) * sizeof *mb->sprites);
+    if (mb->circles && mb->sprites) {
+        for (int i = 0; i < mesh->circle_count; i++) {
+            mb->circles[i] = mesh->circles[i];
+            mb->circles[i].x += rel[0];
+            mb->circles[i].y += rel[1];
+            mb->circles[i].z += rel[2];
+        }
+        for (int i = 0; i < mesh->billboard_count; i++) {
+            mb->sprites[i] = mesh->billboards[i];
+            mb->sprites[i].x += rel[0];
+            mb->sprites[i].y += rel[1];
+            mb->sprites[i].z += rel[2];
+        }
+        if (!wire)
+            painter_offset(model_steps);
+        const float origin[3] = {0.f, 0.f, 0.f};
+        draw_circles(mb->circles, mesh->circle_count, view, mvp, origin, viewport_h, wire);
+        glUniform1i(gl->textured, wire ? 0 : 1);
+        draw_billboards(mb->sprites, mesh->billboard_count, view, textures, wire);
+        glUniform1i(gl->textured, 0);
+    }
+}
+
 typedef struct {
     float yaw, pitch, distance;
 } Orbit;
@@ -5342,14 +5429,229 @@ static void orbit_reset(Orbit *orbit, const Bounds *b)
         orbit->distance = 12.f;
 }
 
+/* The overview lays the shapes out in a grid like an image gallery,
+ * each one spinning in its own cell with its id and name under it.
+ * Sizes are in window pixels, y down from the top. */
+enum {
+    OVERVIEW_HEADER = 52,
+    OVERVIEW_LABEL = 22,
+    OVERVIEW_CELL = 200,
+};
+
+typedef struct {
+    int x0, top;
+    int cols, rows;
+    int cell_w, cell_h;
+} Grid;
+
+static Grid overview_grid(int w, int h)
+{
+    Grid g;
+    g.cols = w / OVERVIEW_CELL;
+    if (g.cols < 1)
+        g.cols = 1;
+    g.cell_w = w / g.cols;
+    if (g.cell_w < 16)
+        g.cell_w = 16;
+    g.x0 = (w - g.cell_w * g.cols) / 2;
+    g.cell_h = g.cell_w * 3 / 4 + OVERVIEW_LABEL;
+    g.top = OVERVIEW_HEADER;
+    g.rows = (h - g.top) / g.cell_h;
+    if (g.rows < 1)
+        g.rows = 1;
+    return g;
+}
+
+/* Keeps the first row in range, and with follow scrolls the current
+ * shape into view. */
+static void overview_scroll(const Grid *g, int count, int current, int follow, int *top_row)
+{
+    int total_rows = (count + g->cols - 1) / g->cols;
+    if (follow) {
+        int row = current / g->cols;
+        if (row < *top_row)
+            *top_row = row;
+        if (row >= *top_row + g->rows)
+            *top_row = row - g->rows + 1;
+    }
+    if (*top_row > total_rows - g->rows)
+        *top_row = total_rows - g->rows;
+    if (*top_row < 0)
+        *top_row = 0;
+}
+
+/* The shape under the pixel px, py, or -1. */
+static int overview_hit(const Grid *g, int count, int top_row, float px, float py)
+{
+    if (px < g->x0 || py < g->top)
+        return -1;
+    int col = (int)((px - g->x0) / g->cell_w);
+    int row = (int)((py - g->top) / g->cell_h);
+    if (col >= g->cols)
+        return -1;
+    int at = (top_row + row) * g->cols + col;
+    return at < count ? at : -1;
+}
+
+/* The cell's label: the id and the model's name, or its library's
+ * title, or the archive, cut to max_chars. */
+static void overview_label(unsigned shape, char *out, size_t size, int max_chars)
+{
+    char name[64];
+    mesh_shape_name(shape, name, sizeof name);
+    if (!name[0])
+        mesh_shape_group(shape, name, sizeof name);
+    if (!name[0]) {
+        snprintf(name, sizeof name, "%s", mesh_archive_file(shape));
+        char *dot = strchr(name, '.');
+        if (dot)
+            *dot = 0;
+    }
+    snprintf(out, size, "%04X %s", shape, name);
+    if (max_chars >= 0 && (size_t)max_chars < size)
+        out[max_chars] = 0;
+}
+
+/* Draws every visible cell of the grid with its model spinning at
+ * angle spin, then the labels, the frame around the current shape,
+ * and the header lines over the whole window. */
+static void draw_overview(const Gl *gl, ModelBuffers *mb, const ModelList *list, int top_row,
+                          int w, int h, float spin, int wire, GLuint textures[256],
+                          const char *header0, const char *header1)
+{
+    Grid g = overview_grid(w, h);
+    float bg[3];
+    index_rgb(OCEAN_COLOR, bg);
+    glViewport(0, 0, w, h);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(bg[0] * 0.35f, bg[1] * 0.35f, bg[2] * 0.35f, 1.f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glUseProgram(gl->program);
+    Grade noon;
+    grade_build(&noon, PALETTE_GRADE_UNITY, PALETTE_GRADE_UNITY, 0);
+    use_grade(gl, &noon);
+    glUniform1f(gl->bias, 0.f);
+    glUniform1i(gl->textured, 0);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    glEnable(GL_SCISSOR_TEST);
+    int visible_rows = (h - g.top + g.cell_h - 1) / g.cell_h;
+    for (int r = 0; r < visible_rows; r++) {
+        for (int c = 0; c < g.cols; c++) {
+            int at = (top_row + r) * g.cols + c;
+            if (at >= list->count)
+                break;
+            const Mesh *mesh = mesh_shape(list->ids[at]);
+            if (!mesh)
+                continue;
+            int mx = g.x0 + c * g.cell_w + 4;
+            int my = g.top + r * g.cell_h + 4;
+            int mw = g.cell_w - 8, mh = g.cell_h - OVERVIEW_LABEL - 4;
+            if (mw < 1 || mh < 1)
+                continue;
+            int gy = h - (my + mh);
+            glViewport(mx, gy, mw, mh);
+            glScissor(mx, gy, mw, mh);
+            float aspect = (float)mw / (float)mh;
+            float fovy = flight_fovy(FLIGHT_DEFAULT_ZOOM, aspect);
+            Bounds b;
+            mesh_bounds(mesh, &b);
+            /* Far enough that the bounding sphere fits the narrower
+             * side of the cell. */
+            float half = fovy * 0.5f;
+            float half_x = atanf(tanf(half) * aspect);
+            if (half_x < half)
+                half = half_x;
+            float distance = b.radius / sinf(half) * 1.05f;
+            float yaw = 0.6f + spin, pitch = 0.35f;
+            float eye[3] = {
+                b.cx + distance * sinf(yaw) * cosf(pitch),
+                b.cy + distance * sinf(pitch),
+                b.cz + distance * cosf(yaw) * cosf(pitch),
+            };
+            float view[16];
+            look(view, 0, 0, 0, b.cx - eye[0], b.cy - eye[1], b.cz - eye[2]);
+            /* Mirrored like the single view in view_models. */
+            view[0] = -view[0];
+            view[4] = -view[4];
+            view[8] = -view[8];
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_POLYGON_OFFSET_FILL);
+            glDepthMask(GL_FALSE);
+            float ident[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            glUniformMatrix4fv(gl->mvp, 1, GL_FALSE, ident);
+            glUniform3f(gl->eye, 0.f, 0.f, 0.f);
+            draw_sky(view, symmetric_fov(fovy, aspect));
+            glDepthMask(GL_TRUE);
+            glEnable(GL_DEPTH_TEST);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            glDepthFunc(GL_LEQUAL);
+            float proj[16], mvp[16];
+            perspective(proj, fovy, aspect, distance > 2000.f ? 4.f : 0.5f, 800000.f);
+            multiply(mvp, proj, view);
+            glUniformMatrix4fv(gl->mvp, 1, GL_FALSE, mvp);
+            float rel[3] = {-eye[0], -eye[1], -eye[2]};
+            draw_model_alone(gl, mb, mesh, view, mvp, fovy, mh, rel, wire, textures);
+            glDisable(GL_POLYGON_OFFSET_FILL);
+            glDisable(GL_DEPTH_TEST);
+        }
+    }
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, w, h);
+    float hud_m[16];
+    ortho(hud_m, (float)w, (float)h);
+    glUniformMatrix4fv(gl->mvp, 1, GL_FALSE, hud_m);
+    static float *hud;
+    static int hud_cap;
+    int max_chars = (g.cell_w - 8) / 12;
+    int cells = visible_rows * g.cols;
+    /* At most 35 pixel quads a character. */
+    int need = (cells * (max_chars + 1) + 2 * 160) * 35 * 6 + 64;
+    if (need > hud_cap) {
+        float *grown = realloc(hud, (size_t)need * 6 * sizeof *hud);
+        if (!grown)
+            return;
+        hud = grown;
+        hud_cap = need;
+    }
+    int n = 0;
+    for (int r = 0; r < visible_rows; r++) {
+        for (int c = 0; c < g.cols; c++) {
+            int at = (top_row + r) * g.cols + c;
+            if (at >= list->count)
+                break;
+            int cx = g.x0 + c * g.cell_w, cy = g.top + r * g.cell_h;
+            char label[80];
+            overview_label(list->ids[at], label, sizeof label, max_chars);
+            n = push_text(hud, n, hud_cap, (float)cx + 6.f,
+                          (float)(h - (cy + g.cell_h - 4)), label);
+            if (at == list->current) {
+                float x = (float)cx + 1.f, y = (float)(h - (cy + g.cell_h)) + 1.f;
+                float fw = (float)g.cell_w - 2.f, fh = (float)g.cell_h - 2.f;
+                n = push_quad(hud, n, hud_cap, x, y, fw, 3.f, 1.f, 0.9f, 0.2f);
+                n = push_quad(hud, n, hud_cap, x, y + fh - 3.f, fw, 3.f, 1.f, 0.9f, 0.2f);
+                n = push_quad(hud, n, hud_cap, x, y, 3.f, fh, 1.f, 0.9f, 0.2f);
+                n = push_quad(hud, n, hud_cap, x + fw - 3.f, y, 3.f, fh, 1.f, 0.9f, 0.2f);
+            }
+        }
+    }
+    n = push_text(hud, n, hud_cap, 12, (float)h - 26.f, header0);
+    n = push_text(hud, n, hud_cap, 12, (float)h - 46.f, header1);
+    if (n) {
+        bind_colored(hud);
+        glDrawArrays(GL_TRIANGLES, 0, n);
+    }
+}
+
 /* The model viewer in the window of glp. nested means the film player
  * called it, so Escape, B, and the menu go back to the film with
- * APP_BACK. browse opens the file browser first. Returns 0 on quit, an
+ * APP_BACK. browse opens the file browser first, and start_overview
+ * the overview of all shapes. Returns 0 on quit, an
  * error status, or APP_FILM with the film picked in the browser in
  * next. */
 static int view_models(const Gl *glp, unsigned start_shape, int start_place,
                        const char *shot_path, const float *start_orbit, int nested, int browse,
-                       const char *film_path, Film *next)
+                       int start_overview, const char *film_path, Film *next)
 {
     ModelList list;
     if (!model_list(&list)) {
@@ -5402,12 +5704,16 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
     cam.zoom = FLIGHT_DEFAULT_ZOOM;
     int wire = 0, box = 1, changed = 0;
     int island = 0, free_on = 0;
+    /* The overview, its first visible row, and whether it scrolls to
+     * the current shape. */
+    int overview = start_overview && list.place < 0, overview_top = 0, follow = 1;
     int fullscreen = (SDL_GetWindowFlags(gl.window) & SDL_WINDOW_FULLSCREEN) != 0;
     Menu menu = {0};
     menu_option(&menu, "Wireframe", &wire, "Off", "On");
     menu_option(&menu, "Bounding box", &box, "Off", "On");
     menu_option(&menu, "Paint steps", &tint_steps, "Off", "On");
     menu_option(&menu, "View", &island, "Alone", "Island");
+    menu_option(&menu, "Overview", &overview, "Off", "On");
     menu_option(&menu, "Free camera", &free_on, "Off", "On");
     menu_option(&menu, "Fullscreen", &fullscreen, "Off", "On");
     menu_action(&menu, "Open film...", ACT_OPEN);
@@ -5421,12 +5727,9 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
     int entering = 0;
     char entry[8] = {0};
     char status[64] = {0};
-    float *obj_verts[MESH_PAINTER_RANKS] = {0};
-    int obj_cap[MESH_PAINTER_RANKS] = {0};
+    ModelBuffers mb = {0};
     float *lines = NULL;
     int line_cap = 0;
-    MeshCircle *circles = NULL;
-    MeshBillboard *sprites = NULL;
     Uint64 last = SDL_GetTicks();
     int running = 1;
     while (running) {
@@ -5477,7 +5780,7 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
             if (menu.open) {
                 if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED)
                     continue;
-                int was_fullscreen = fullscreen;
+                int was_fullscreen = fullscreen, was_overview = overview;
                 menu_event(&menu, gl.window, &event);
                 menu_fullscreen(gl.window, was_fullscreen, fullscreen);
                 if (island && !list.place_count) {
@@ -5486,6 +5789,13 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
                 } else if (island != (list.place >= 0)) {
                     list.place = island ? 0 : -1;
                     changed = 2;
+                }
+                if (overview && !was_overview) {
+                    list.place = -1;
+                    free_on = 0;
+                    follow = 1;
+                } else if (!overview && was_overview) {
+                    changed = 1;
                 }
                 if (menu.open)
                     continue;
@@ -5514,6 +5824,102 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
                 island = list.place >= 0;
                 free_on = cam.on;
                 menu_open(&menu, gl.window);
+                continue;
+            }
+            /* V and X toggle the overview. In it the arrows, the d-pad,
+             * and a click pick a shape, and Enter, A, or a double
+             * click show it alone. */
+            int toggle_overview =
+                (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_V && !entering &&
+                 !event.key.repeat) ||
+                (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                 event.gbutton.button == SDL_GAMEPAD_BUTTON_WEST);
+            if (toggle_overview) {
+                overview = !overview;
+                if (overview) {
+                    free_set(gl.window, &cam, 0);
+                    list.place = -1;
+                    follow = 1;
+                } else {
+                    changed = 1;
+                }
+                continue;
+            }
+            if (overview && !(entering && event.type == SDL_EVENT_KEY_DOWN)) {
+                int w = 1, h = 1, ww = 1, wh = 1;
+                SDL_GetWindowSizeInPixels(gl.window, &w, &h);
+                SDL_GetWindowSize(gl.window, &ww, &wh);
+                Grid g = overview_grid(w, h);
+                int move = 0, open = 0;
+                if (event.type == SDL_EVENT_KEY_DOWN) {
+                    SDL_Keycode key = event.key.key;
+                    int shift = (event.key.mod & SDL_KMOD_SHIFT) != 0;
+                    SDL_Scancode code = event.key.scancode;
+                    if (key == SDLK_LEFT)
+                        move = -1;
+                    else if (key == SDLK_RIGHT)
+                        move = 1;
+                    else if (key == SDLK_UP)
+                        move = -g.cols;
+                    else if (key == SDLK_DOWN)
+                        move = g.cols;
+                    else if (key == SDLK_PAGEUP && !shift)
+                        move = -g.cols * g.rows;
+                    else if (key == SDLK_PAGEDOWN && !shift)
+                        move = g.cols * g.rows;
+                    else if (key == SDLK_HOME)
+                        move = -list.count;
+                    else if (key == SDLK_END)
+                        move = list.count;
+                    else if (key == SDLK_RETURN || key == SDLK_KP_ENTER)
+                        open = 1;
+                    else if (key == SDLK_ESCAPE)
+                        open = 1;
+                    else if (code == SDL_SCANCODE_LEFTBRACKET ||
+                             code == SDL_SCANCODE_RIGHTBRACKET ||
+                             key == SDLK_PAGEUP || key == SDLK_PAGEDOWN) {
+                        /* The arrows step the shapes, so these step
+                         * the archives. */
+                        int dir = code == SDL_SCANCODE_RIGHTBRACKET || key == SDLK_PAGEDOWN
+                                      ? 1 : -1;
+                        model_step(&list, dir, 1);
+                        follow = 1;
+                    } else if (key == SDLK_G && !event.key.repeat) {
+                        entering = 1;
+                        entry[0] = 0;
+                    } else if (key == SDLK_L && !event.key.repeat) {
+                        wire = !wire;
+                    } else if (key == SDLK_K && !event.key.repeat) {
+                        tint_steps = !tint_steps;
+                    }
+                } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+                    if (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH ||
+                        event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST)
+                        open = 1;
+                } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                    overview_top -= (int)(event.wheel.y > 0 ? ceilf(event.wheel.y)
+                                                            : floorf(event.wheel.y));
+                    follow = 0;
+                } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+                           event.button.button == SDL_BUTTON_LEFT) {
+                    float px = ww ? event.button.x * (float)w / (float)ww : 0;
+                    float py = wh ? event.button.y * (float)h / (float)wh : 0;
+                    int at = overview_hit(&g, list.count, overview_top, px, py);
+                    if (at >= 0) {
+                        list.current = at;
+                        open = event.button.clicks >= 2;
+                    }
+                }
+                if (move) {
+                    int at = list.current + move;
+                    list.current = at < 0 ? 0 : at >= list.count ? list.count - 1 : at;
+                    follow = 1;
+                }
+                if (open) {
+                    overview = 0;
+                    list.place = -1;
+                    changed = 1;
+                }
                 continue;
             }
             if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_O && !entering &&
@@ -5562,6 +5968,7 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
                         list.current = found;
                         list.place = -1;
                         changed = 1;
+                        follow = 1;
                         status[0] = 0;
                     } else {
                         snprintf(status, sizeof status, "NO MESH %04X", shape);
@@ -5664,26 +6071,41 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
          * the triggers zoom. The free camera takes the sticks and the
          * triggers. */
         SDL_Gamepad *view_pad = menu.open || browser.open || entering ? NULL : pad;
+        int win_w = 1, win_h = 1;
+        SDL_GetWindowSizeInPixels(gl.window, &win_w, &win_h);
+        Grid grid = overview_grid(win_w, win_h);
         int dir = pad_repeat(view_pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
                              SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, dt, &pad_shape, &pad_shape_until);
-        if (dir) {
+        int dx = 0, dy = 0;
+        if (dir && overview) {
+            dy = dir * grid.rows;
+        } else if (dir) {
             model_step(&list, dir, 0);
             changed = 1;
         }
         dir = pad_repeat(view_pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, dt,
                          &pad_archive, &pad_archive_until);
-        if (dir) {
+        if (dir && overview) {
+            dx = dir;
+        } else if (dir) {
             model_step(&list, dir, 1);
             changed = 1;
         }
         dir = pad_repeat(view_pad, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN, dt,
                          &pad_place, &pad_place_until);
-        if (dir && list.place_count) {
+        if (dir && overview) {
+            dy += dir;
+        } else if (dir && list.place_count) {
             list.place = list.place < 0 ? 0
                          : (list.place + dir + list.place_count) % list.place_count;
             changed = 2;
         }
-        if (view_pad && !cam.on) {
+        if (dx || dy) {
+            int at = list.current + dx + dy * grid.cols;
+            list.current = at < 0 ? 0 : at >= list.count ? list.count - 1 : at;
+            follow = 1;
+        }
+        if (view_pad && !cam.on && !overview) {
             float rx = stick_unit(SDL_GetGamepadAxis(view_pad, SDL_GAMEPAD_AXIS_RIGHTX));
             float ry = stick_unit(SDL_GetGamepadAxis(view_pad, SDL_GAMEPAD_AXIS_RIGHTY));
             float lx = stick_unit(SDL_GetGamepadAxis(view_pad, SDL_GAMEPAD_AXIS_LEFTX));
@@ -5711,6 +6133,33 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
             cam.ready = 0;
             changed = 0;
             status[0] = 0;
+        }
+        if (overview) {
+            overview_scroll(&grid, list.count, list.current, follow, &overview_top);
+            char header[2][160], name[160];
+            shape_label(shape, name, sizeof name);
+            snprintf(header[0], sizeof header[0], "%s", name);
+            snprintf(header[1], sizeof header[1], "OVERVIEW  SHAPE %04X  %s %u  %d/%d  %s%s%s%s",
+                     shape, mesh_archive_file(shape), shape & 0xff, list.current + 1, list.count,
+                     wire ? "WIRE  " : "", entering ? "GOTO " : "", entering ? entry : "",
+                     status);
+            /* A turn every eight seconds; a still one in --shot. */
+            float spin = capturing ? 0.f
+                                   : (float)fmod(SDL_GetTicks() / 8000.0, 1.0) * radians_per_turn;
+            draw_overview(&gl, &mb, &list, overview_top, win_w, win_h, spin, wire, textures,
+                          header[0], header[1]);
+            if (capturing) {
+                glFinish();
+                int failed = save_bmp(shot_path, win_w, win_h);
+                if (!failed)
+                    fprintf(stderr, "%s\n%s -> %s\n", header[0], header[1], shot_path);
+                result = failed ? 1 : 0;
+                break;
+            }
+            draw_tris(title_verts, build_menu(&menu, win_w, win_h));
+            draw_tris(title_verts, build_browser(&browser, win_w, win_h));
+            SDL_GL_SwapWindow(gl.window);
+            continue;
         }
         /* The model origin in world feet when placed, else 0. */
         float origin[3] = {0, 0, 0};
@@ -5775,7 +6224,6 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
         perspective(proj, fovy, aspect, near, 800000.f);
         multiply(mvp, proj, view);
         glUniformMatrix4fv(gl.mvp, 1, GL_FALSE, mvp);
-        const int model_steps = island_terrain_ranks();
         int nlines = 0;
         float rel[3] = {-eye[0], -eye[1], -eye[2]};
         if (list.place >= 0) {
@@ -5799,66 +6247,7 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
                 float e[3] = {half * step + rel[0], rel[1], i * step + rel[2]};
                 nlines = push_line(&lines, nlines, &line_cap, d, e, c, c, c);
             }
-            int obj_count[MESH_PAINTER_RANKS] = {0};
-            const uint8_t *facing = facing_tests(mesh, 0, 0, 0, rel[0], rel[1], rel[2]);
-            int begin = 0;
-            for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++) {
-                int n = mesh->rank_verts[rank];
-                if (n)
-                    append_object_vertices(&obj_verts[rank], &obj_count[rank], &obj_cap[rank],
-                                           mesh->xyzrgb + begin * 6, n,
-                                           mesh->light ? mesh->light + begin : NULL, facing,
-                                           0, 0, 0, rel[0], rel[1], rel[2]);
-                begin += n;
-            }
-            const float pixel = 2.f * tanf(fovy * 0.5f) / (float)(h > 0 ? h : 1);
-            append_strokes(obj_verts, obj_count, obj_cap, mesh, facing, pixel,
-                           0, 0, 0, rel[0], rel[1], rel[2]);
-            for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
-                draw_layered(obj_verts[rank], obj_count[rank], model_steps + rank,
-                             rank == MESH_PAINTER_RANKS - 1, wire,
-                             0.f, 0.f, 0.f);
-            int model_lines = 0;
-            static float *model_line_buf;
-            static int model_line_cap;
-            append_object_vertices(&model_line_buf, &model_lines, &model_line_cap,
-                                   mesh->line_xyzrgb, mesh->line_verts, NULL, NULL,
-                                   0, 0, 0, rel[0], rel[1], rel[2]);
-            static float *model_line_tris;
-            static int model_line_tri_cap;
-            int model_tris = 0;
-            append_wide_lines(&model_line_tris, &model_tris, &model_line_tri_cap, model_line_buf,
-                              model_lines, pixel, line_half_width(mesh));
-            if (model_tris) {
-                glUniform1f(gl.bias, (float)(model_steps + 1) * DEPTH_STEP);
-                draw_wide_lines(model_line_tris, model_tris);
-                glUniform1f(gl.bias, 0.f);
-            }
-            free(circles);
-            free(sprites);
-            circles = malloc((size_t)(mesh->circle_count + 1) * sizeof *circles);
-            sprites = malloc((size_t)(mesh->billboard_count + 1) * sizeof *sprites);
-            if (circles && sprites) {
-                for (int i = 0; i < mesh->circle_count; i++) {
-                    circles[i] = mesh->circles[i];
-                    circles[i].x += rel[0];
-                    circles[i].y += rel[1];
-                    circles[i].z += rel[2];
-                }
-                for (int i = 0; i < mesh->billboard_count; i++) {
-                    sprites[i] = mesh->billboards[i];
-                    sprites[i].x += rel[0];
-                    sprites[i].y += rel[1];
-                    sprites[i].z += rel[2];
-                }
-                if (!wire)
-                    painter_offset(model_steps);
-                const float origin[3] = {0.f, 0.f, 0.f};
-                draw_circles(circles, mesh->circle_count, view, mvp, origin, h, wire);
-                glUniform1i(gl.textured, wire ? 0 : 1);
-                draw_billboards(sprites, mesh->billboard_count, view, textures, wire);
-                glUniform1i(gl.textured, 0);
-            }
+            draw_model_alone(&gl, &mb, mesh, view, mvp, fovy, h, rel, wire, textures);
         }
         glDisable(GL_POLYGON_OFFSET_FILL);
         if (box) {
@@ -5924,11 +6313,8 @@ static int view_models(const Gl *glp, unsigned start_shape, int start_place,
     free_set(gl.window, &cam, 0);
     if (pad)
         SDL_CloseGamepad(pad);
-    for (int rank = 0; rank < MESH_PAINTER_RANKS; rank++)
-        free(obj_verts[rank]);
+    model_buffers_free(&mb);
     free(lines);
-    free(circles);
-    free(sprites);
     free(list.ids);
     free(list.places);
     glDeleteTextures(256, textures);
@@ -5941,6 +6327,7 @@ static void print_help(void)
          "\n"
          "Usage: stunt-film [OPTIONS] FILM [GAME]\n"
          "       stunt-film --model ID [MODEL OPTIONS] [GAME]\n"
+         "       stunt-film --overview [--model ID] [--shot FILE] [GAME]\n"
          "       stunt-film --list-models [GAME]\n"
          "       stunt-film [--game] GAME\n"
          "\n"
@@ -5969,6 +6356,9 @@ static void print_help(void)
          "                   as \"Planes: Pitts Special\". Then exit.\n"
          "  --model ID       Open the model viewer at the hex shape ID, such\n"
          "                   as 064a. 0 starts at the first shape.\n"
+         "  --overview       Open the model viewer on the overview, a grid of\n"
+         "                   all shapes spinning, with ID as the current one.\n"
+         "                   --model is optional with it.\n"
          "  --place N        Show the model at its Nth island placement.\n"
          "  --orbit Y,P,D    Orbit yaw and pitch in degrees, and distance.\n"
          "  --pixels SHAPE   square (default) draws the scene undistorted.\n"
@@ -6065,7 +6455,18 @@ static void print_help_input(void)
          "  R                       A                   Reset the view\n"
          "  O                                           Open a film\n"
          "  M, right button         Start               Debug menu\n"
-         "  Escape                  B                   Back to the film, or quit");
+         "  V                       X                   Overview of all shapes\n"
+         "  Escape                  B                   Back to the film, or quit\n"
+         "\n"
+         "Model overview\n"
+         "  Keyboard, mouse         Gamepad             Action\n"
+         "  Arrows, click           D-pad               Pick a shape\n"
+         "  PageUp, PageDown, wheel LB, RB              Page, scroll\n"
+         "  ] [, Shift+PgDn/PgUp                        Next, previous archive\n"
+         "  Home, End                                   First, last shape\n"
+         "  G, hex digits, Enter                        Jump to a shape\n"
+         "  Enter, double click     A                   Show the shape alone\n"
+         "  V, Escape               X, B                Back to the single view");
 }
 
 static void use_software_mesa(void)
@@ -6110,6 +6511,7 @@ int main(int argc, char **argv)
     int dump = 0;
     int models = 0;
     int list = 0;
+    int overview = 0;
     unsigned model_shape = 0;
     long model_place = -1;
     const char *shot = NULL;
@@ -6149,6 +6551,8 @@ int main(int argc, char **argv)
             i++;
             models = 1;
             model_shape = (unsigned)shape;
+        } else if (options && strcmp(argument, "--overview") == 0) {
+            overview = 1;
         } else if (options && strcmp(argument, "--place") == 0) {
             char *end = NULL;
             model_place = i + 1 < argc ? strtol(argv[i + 1], &end, 10) : -1;
@@ -6277,8 +6681,15 @@ int main(int argc, char **argv)
         fprintf(stderr, "stunt-film: --dump and --frame cannot be combined. See --help.\n");
         return 2;
     }
-    if ((model_place >= 0 || shot || has_orbit) && !models) {
-        fprintf(stderr, "stunt-film: --place, --orbit, and --shot need --model. "
+    if (overview && (model_place >= 0 || has_orbit)) {
+        fprintf(stderr, "stunt-film: --overview cannot be combined with --place or --orbit. "
+                        "See --help.\n");
+        return 2;
+    }
+    if (overview && !list && !dump && !capture_n)
+        models = 1;
+    if ((model_place >= 0 || shot || has_orbit || overview) && !models) {
+        fprintf(stderr, "stunt-film: --place, --orbit, --overview, and --shot need --model. "
                         "See --help.\n");
         return 2;
     }
@@ -6396,7 +6807,7 @@ int main(int argc, char **argv)
             status = play(&gl, vr, &film, capture_frame, capture_path, capture_n, &v3d, &next);
         else
             status = view_models(&gl, model_shape, (int)model_place, shot,
-                                 has_orbit ? orbit : NULL, 0, browse, NULL, &next);
+                                 has_orbit ? orbit : NULL, 0, browse, overview, NULL, &next);
         if (status != APP_FILM)
             break;
         if (have_film)
