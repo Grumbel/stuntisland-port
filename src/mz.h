@@ -13,6 +13,9 @@ typedef struct {
 } MzEntry;
 
 /* The output image starts at offset zero and is relocated to load_segment. */
+const char *mz_load(const uint8_t *file, size_t size, uint16_t load_segment,
+                    uint8_t *image, size_t capacity, MzEntry *entry);
+
 const char *mz_load_lz91(const uint8_t *file, size_t size, uint16_t load_segment,
                          uint8_t *image, size_t capacity, MzEntry *entry);
 

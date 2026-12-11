@@ -21,6 +21,9 @@ file positions. It lasts until the game closes. Quickload does not
 undo files already written to disk, and saving is unavailable while
 the game holds a writable DOS file open.
 
+With `stunt-editor-sdl3`, the mouse works directly inside the editor
+window. Alt+Enter, F11, Shift+F5, and Shift+F8 work as listed above.
+
 ## Game shortcuts
 
 | Keyboard | Action |

@@ -59,6 +59,7 @@ hyphen.
 | `stunt-map` | `[--set FILE.SET] [--center WE,SN] [--size FEET] [--pixels N] [--grid FEET] [--travel SECONDS] GAME_DIRECTORY OUTPUT.bmp`. Draw a top-down map of the island in `.SET` coordinates (feet, north up) as a 24-bit BMP with a labeled grid: the terrain and scenery from `STUNT.EXE` and the shapes from `RES`. With `--set`, the scene's props are drawn at their place and heading, props 1–8 (the ones that can be cameras) are marked with a red cross, each prop is listed on stdout, and moving props get a yellow line to where they will be after `--travel` seconds (60 by default). `--ground WE,SN GAME_DIRECTORY` prints the terrain altitude at a point, and `--shape ID GAME_DIRECTORY` (a hex id such as `3e03`) prints a shape's name and its extent in feet, which gives the altitude that puts a hull on the water. Both options can be repeated. |
 | `stunt`, `playone`, `makeone` | `[GAME_DIRECTORY [DOS_ARGUMENTS...]]`. Run the corresponding original executable through DOSBox-X. The directory defaults to `./StuntIsl`. Additional arguments are simple DOS tokens containing letters, digits, underscores, periods, slashes, backslashes, or hyphens. |
 | `stunt-editor` | `[EDITOR_DIRECTORY [DOS_ARGUMENTS...]]`. Run the original Stunt Island development editor (`SD.EXE`) through DOSBox-X. The directory defaults to `../sitools`. |
+| `stunt-editor-sdl3` | `[-o OUTPUT.bmp] [SD.EXE]`. Run the same editor with the SDL3 and Unicorn host. The executable defaults to `../sitools/SD.EXE`. |
 | Default (`nix run .`) | Alias for the DOSBox-X `stunt` app. |
 
 Run `nix run .#stunt-editor` from the checkout, or pass a different
@@ -66,6 +67,12 @@ editor directory with `nix run .#stunt-editor -- /path/to/sitools`.
 DOSBox-X mounts that directory as a writable `C:` drive, giving the
 editor access to its companion files and keeping saved work on disk.
 The editor's original instructions are in `EDITOR.DOC` in that directory.
+
+Run `nix run .#stunt-editor-sdl3` to use the SDL3 host. Pass a path to
+`SD.EXE` to use a different installation. The host gives the editor read
+and write access to the directory containing the executable and its
+companion files. The editor uses the mouse directly in the window.
+Alt+Enter toggles fullscreen.
 
 `--lod8` enables the optional 8× level-of-detail patch in memory.
 Numbered scene takes are stored as `VAULT\SCN00.TKE` instead of

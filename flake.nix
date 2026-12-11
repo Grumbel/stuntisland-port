@@ -140,6 +140,12 @@ HELP
                   "${pkgs.soundfont-generaluser-gs}/share/soundfonts/GeneralUser-GS.sf2"
               '';
             });
+          stunt-editor-sdl3 = pkgs.writeShellApplication {
+            name = "stunt-editor-sdl3";
+            text = ''
+              exec ${pkgs.lib.getExe stunt-sdl3} --editor "$@"
+            '';
+          };
           capture-reference = pkgs.stdenv.mkDerivation {
             pname = "stunt-island-reference-capture";
             version = "0.1.0";
@@ -161,11 +167,11 @@ HELP
             '';
           };
         in {
-          inherit stunt playone makeone stunt-editor capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract stunt-map;
+          inherit stunt playone makeone stunt-editor stunt-editor-sdl3 capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract stunt-map;
           startup-probe = stunt-sdl3;
           default = pkgs.symlinkJoin {
             name = "stunt-island-reference";
-            paths = [ stunt playone makeone stunt-editor capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract stunt-map ];
+            paths = [ stunt playone makeone stunt-editor stunt-editor-sdl3 capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract stunt-map ];
             meta.mainProgram = "stunt";
           };
         });
@@ -191,6 +197,11 @@ HELP
             meta.description = "Run the Stunt Island development editor in DOSBox-X";
           };
           stunt-sdl3 = native;
+          stunt-editor-sdl3 = {
+            type = "app";
+            program = nixpkgs.lib.getExe self.packages.${system}.stunt-editor-sdl3;
+            meta.description = "Run the Stunt Island development editor with SDL3 and Unicorn";
+          };
           startup-probe = native;
           patch3 = {
             type = "app";

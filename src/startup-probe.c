@@ -66,6 +66,7 @@ typedef struct {
     /* F10 switches between the enhanced view (--hires, widescreen) and the
        original 320x200 frame. */
     bool enhanced;
+    bool editor;
     /* The DOS handles the running side pass opened. */
     bool side_pass_files[DOS_FILE_HANDLES];
     /* Columns left of the 320-pixel frame in the presented texture. */
@@ -76,6 +77,7 @@ typedef struct {
     uint8_t joystick_buttons;
     uint16_t mouse_buttons, mouse_clicks;
     float mouse_dx, mouse_dy, mouse_x, mouse_y;
+    uint16_t mouse_min_x, mouse_max_x, mouse_min_y, mouse_max_y;
     uint16_t mouse_presses[3], mouse_releases[3];
     uint64_t clock_real, clock_guest;
     unsigned speed;
@@ -118,8 +120,11 @@ static void set_title(Trace *trace)
 {
     char title[128];
     bool enhancements = trace->hires || trace->wide;
-    SDL_snprintf(title, sizeof(title), "Stunt Island [F12 to %s mouse | Alt+Enter fullscreen | F11 %s%s]",
-                 SDL_GetWindowRelativeMouseMode(trace->window) ? "release" : "capture",
+    const char *capture = SDL_GetWindowRelativeMouseMode(trace->window)
+                          ? "F12 to release mouse | " : "F12 to capture mouse | ";
+    SDL_snprintf(title, sizeof(title), "%s [%sAlt+Enter fullscreen | F11 %s%s]",
+                 trace->editor ? "Stunt Island Editor" : "Stunt Island",
+                 trace->editor ? "" : capture,
                  trace->speed == 1 ? "fast-forward" : "4x fast-forward on",
                  !enhancements ? "" : trace->enhanced ? " | F10 original view" : " | F10 enhanced view");
     SDL_SetWindowTitle(trace->window, title);
@@ -197,6 +202,8 @@ static bool start_video(Trace *trace, uc_engine *cpu)
     }
     update_side(trace);
     set_title(trace);
+    if (trace->editor && !trace->snapshot)
+        SDL_HideCursor(); /* The editor draws its own pointer into VGA memory. */
     uint8_t blank[STUNT_FRAME_BYTES] = {0};
     trace->palette_changed = true;
     trace->error = uc_mem_write(cpu, 0xa0000, blank, sizeof(blank));
@@ -381,6 +388,9 @@ static uint16_t bios_key(SDL_Keycode key, SDL_Keymod modifiers)
     case SDLK_TAB: return modifiers & SDL_KMOD_SHIFT ? 0x0f00 : 0x0f09;
     case SDLK_SPACE: return 0x3920;
     case SDLK_SLASH: return 0x352f;
+    case SDLK_BACKSLASH: return 0x2b5c;
+    case SDLK_PERIOD:
+    case SDLK_KP_PERIOD: return 0x342e;
     case SDLK_MINUS: return 0x0c2d;
     case SDLK_EQUALS: return modifiers & SDL_KMOD_SHIFT ? 0x0d2b : 0x0d3d;
     case SDLK_PLUS: return 0x0d2b;
@@ -476,14 +486,37 @@ static void mouse_event(Trace *trace, SDL_Event *event)
 
 static bool mouse_interrupt(Trace *trace, DosRegs *r)
 {
+    /* SD uses pixel coordinates for its software cursor. Stunt Island
+       expects the mouse driver's double-width coordinates in mode 13h. */
+    unsigned horizontal_scale = trace->editor ? 1 : 2;
     switch (r->ax) {
     case 0:
+        trace->mouse_min_x = trace->mouse_min_y = 0;
+        trace->mouse_max_x = STUNT_WIDTH * 2 - 2;
+        trace->mouse_max_y = STUNT_HEIGHT - 1;
         r->ax = 0xffff;
         r->bx = 3;
         return true;
     case 3:
         r->bx = trace->mouse_buttons;
+        if (trace->editor) {
+            /* Keep a press visible if SDL delivered both events in one poll. */
+            r->bx |= trace->mouse_clicks;
+            trace->mouse_clicks = 0;
+        }
         break;
+    case 4: {
+        trace->mouse_x = SDL_clamp(r->cx, trace->mouse_min_x, trace->mouse_max_x)
+                         / horizontal_scale;
+        trace->mouse_y = SDL_clamp(r->dx, trace->mouse_min_y, trace->mouse_max_y);
+        float x, y;
+        if (trace->window && !trace->snapshot && !trace->script &&
+            SDL_RenderCoordinatesToWindow(trace->renderer, trace->mouse_x + trace->display_side,
+                                          trace->mouse_y * STUNT_DISPLAY_HEIGHT / STUNT_HEIGHT,
+                                          &x, &y))
+            SDL_WarpMouseInWindow(trace->window, x, y);
+        return true;
+    }
     case 5:
     case 6: {
         unsigned button = r->bx;
@@ -505,11 +538,20 @@ static bool mouse_interrupt(Trace *trace, DosRegs *r)
         trace->mouse_dy -= (float)y;
         return true;
     }
+    case 7:
+        trace->mouse_min_x = SDL_min(r->cx, r->dx);
+        trace->mouse_max_x = SDL_max(r->cx, r->dx);
+        return true;
+    case 8:
+        trace->mouse_min_y = SDL_min(r->cx, r->dx);
+        trace->mouse_max_y = SDL_max(r->cx, r->dx);
+        return true;
     default:
         return false;
     }
-    r->cx = (uint16_t)trace->mouse_x * 2;
-    r->dx = (uint16_t)trace->mouse_y;
+    r->cx = (uint16_t)trace->mouse_x * horizontal_scale;
+    r->cx = SDL_clamp(r->cx, trace->mouse_min_x, trace->mouse_max_x);
+    r->dx = SDL_clamp((uint16_t)trace->mouse_y, trace->mouse_min_y, trace->mouse_max_y);
     return true;
 }
 
@@ -812,7 +854,7 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
             }
             continue;
         }
-        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F12) {
+        if (!trace->editor && event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F12) {
             if (!trace->snapshot && !event.key.repeat)
                 set_mouse_capture(trace, !SDL_GetWindowRelativeMouseMode(trace->window));
             continue;
@@ -828,7 +870,7 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
             SDL_CloseGamepad(trace->gamepad);
             trace->gamepad = NULL;
             open_gamepad(trace);
-        } else if (event.type == SDL_EVENT_GAMEPAD_ADDED && !trace->gamepad) {
+        } else if (!trace->editor && event.type == SDL_EVENT_GAMEPAD_ADDED && !trace->gamepad) {
             open_gamepad(trace);
         } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && trace->gamepad &&
                    event.gbutton.which == SDL_GetGamepadID(trace->gamepad)) {
@@ -839,7 +881,7 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
         } else if ((event.type == SDL_EVENT_MOUSE_MOTION ||
                     event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
                     event.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
-                   SDL_GetWindowRelativeMouseMode(trace->window)) {
+                   (trace->editor || SDL_GetWindowRelativeMouseMode(trace->window))) {
             mouse_event(trace, &event);
         }
         trace->redraw |= event.type == SDL_EVENT_WINDOW_EXPOSED;
@@ -1417,7 +1459,7 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
 
 static bool run_game(uint8_t *image, const MzEntry *entry, int root,
                      int config_root, int state_root, const char *snapshot, int hires,
-                     bool wide, const char *scene)
+                     bool wide, const char *scene, bool editor)
 {
     const char *script = getenv("STUNT_SCRIPT");
     uc_engine *cpu = NULL;
@@ -1450,9 +1492,12 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
         .sound = { .rate = 11025, .block_samples = 1 },
         .mouse_x = STUNT_WIDTH / 2,
         .mouse_y = STUNT_HEIGHT / 2,
+        .mouse_max_x = STUNT_WIDTH * 2 - 2,
+        .mouse_max_y = STUNT_HEIGHT - 1,
         .clock_real = SDL_GetTicksNS(),
         .speed = 1,
         .enhanced = true,
+        .editor = editor,
         .log_interrupts = getenv("STUNT_TRACE") != NULL,
         .dos = {
             .root = root, .config_root = config_root, .state_root = state_root,
@@ -1470,7 +1515,8 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
     if (trace.script)
         snapshot = trace.snapshot = NULL;
     stunt_midi_reset(&trace.midi, NULL);
-    open_gamepad(&trace);
+    if (!editor)
+        open_gamepad(&trace);
     trace.dos.gamepad_config = trace.gamepad != NULL;
     if (trace.gamepad) {
         if (controls_patch(image, entry->image_size, &trace.controls))
@@ -1479,7 +1525,7 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
             fprintf(stderr, "stunt-sdl3: no matching joystick routines; rudder and throttle are unavailable\n");
         trace.dos.gamepad_throttle = trace.controls.active;
     }
-    if (!render_find(image, entry->image_size, (uint32_t)image_address, &trace.render))
+    if (!editor && !render_find(image, entry->image_size, (uint32_t)image_address, &trace.render))
         fprintf(stderr, "stunt-sdl3: no matching flip routine; frames are polled from VGA memory\n");
     uc_hook interrupt_hook, input_hook, output_hook, block_hook, flip_hook;
 
@@ -1534,7 +1580,7 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
         }
     }
     const char *report = getenv("STUNT_REPORT");
-    if (error == UC_ERR_OK && report && *report) {
+    if (error == UC_ERR_OK && !editor && report && *report) {
         trace.report = report_create(cpu, image, entry->image_size, (uint32_t)image_address,
                                      atoi(report) > 1 ? 2 : 1);
         if (!trace.report)
@@ -1813,8 +1859,17 @@ fail:
     return NULL;
 }
 
-static void print_help(void)
+static void print_help(bool editor)
 {
+    if (editor) {
+        puts("Run the Stunt Island development editor with SDL3 and Unicorn.\n"
+             "\nUsage: stunt-editor-sdl3 [-o FILE.bmp] [SD.EXE]\n"
+             "\n  SD.EXE        Defaults to ../sitools/SD.EXE.\n"
+             "  -o, --output  Run for up to five seconds and save the last visible frame.\n"
+             "  -h, --help    Show this help and exit.\n"
+             "  --            Treat all remaining arguments as paths.");
+        return;
+    }
     puts("Run the original Stunt Island DOS executable with the Linux SDL3 host.\n"
          "\n"
          "Usage: stunt-sdl3 [OPTIONS] STUNT.EXE\n"
@@ -1842,6 +1897,7 @@ static void print_help(void)
 
 int main(int argc, char **argv)
 {
+    bool editor = argc > 1 && !strcmp(argv[1], "--editor");
     const char *executable = NULL;
     const char *output = NULL;
     bool lod8 = false;
@@ -1849,24 +1905,24 @@ int main(int argc, char **argv)
     bool wide = false;
     const char *scene = NULL;
     bool options = true;
-    for (int index = 1; index < argc; ++index) {
+    for (int index = editor ? 2 : 1; index < argc; ++index) {
         const char *argument = argv[index];
         if (options && !strcmp(argument, "--")) {
             options = false;
         } else if (options && (!strcmp(argument, "-h") || !strcmp(argument, "--help"))) {
-            print_help();
+            print_help(editor);
             return 0;
-        } else if (options && !strcmp(argument, "--lod8")) {
+        } else if (options && !editor && !strcmp(argument, "--lod8")) {
             lod8 = true;
-        } else if (options && !strcmp(argument, "--wide")) {
+        } else if (options && !editor && !strcmp(argument, "--wide")) {
             wide = true;
-        } else if (options && !strcmp(argument, "--set")) {
+        } else if (options && !editor && !strcmp(argument, "--set")) {
             if (++index == argc) {
                 fprintf(stderr, "stunt-sdl3: --set expects a .SET file\n");
                 return 2;
             }
             scene = argv[index];
-        } else if (options && !strncmp(argument, "--set=", 6)) {
+        } else if (options && !editor && !strncmp(argument, "--set=", 6)) {
             scene = argument + 6;
         } else if (options && (!strcmp(argument, "-o") || !strcmp(argument, "--output"))) {
             if (++index == argc) {
@@ -1876,9 +1932,9 @@ int main(int argc, char **argv)
             output = argv[index];
         } else if (options && !strncmp(argument, "--output=", 9)) {
             output = argument + 9;
-        } else if (options && !strcmp(argument, "--hires")) {
+        } else if (options && !editor && !strcmp(argument, "--hires")) {
             hires = 4;
-        } else if (options && !strncmp(argument, "--hires=", 8)) {
+        } else if (options && !editor && !strncmp(argument, "--hires=", 8)) {
             char *end;
             long scale = strtol(argument + 8, &end, 10);
             if (*end || end == argument + 8 || scale < 2 || scale > HIRES_MAX_SCALE) {
@@ -1900,6 +1956,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "stunt-sdl3: --output expects a .bmp file\n");
         return 2;
     }
+    if (!executable && editor)
+        executable = "../sitools/SD.EXE";
     if (!executable) {
         fprintf(stderr, "stunt-sdl3: expected a path to STUNT.EXE. See --help.\n");
         return 2;
@@ -1927,7 +1985,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "stunt-sdl3: could not read '%s': %s\n", executable, SDL_GetError());
         return 1;
     }
-    if (is_inno_setup(file, file_size)) {
+    if (!editor && is_inno_setup(file, file_size)) {
         SDL_free(file);
         file = NULL;
         extracted = extract_gog_installer(executable);
@@ -1951,21 +2009,23 @@ int main(int argc, char **argv)
         return 1;
     }
     MzEntry entry;
-    const char *error = mz_load_lz91(file, file_size, LOAD_SEGMENT, image, capacity, &entry);
+    const char *error = editor
+                        ? mz_load(file, file_size, LOAD_SEGMENT, image, capacity, &entry)
+                        : mz_load_lz91(file, file_size, LOAD_SEGMENT, image, capacity, &entry);
     SDL_free(file);
 
     bool ok = false;
     if (error) {
         fprintf(stderr, "stunt-sdl3: could not load '%s': %s\n", executable, error);
-    } else if (!shorten_scene_takes(image, entry.image_size)) {
+    } else if (!editor && !shorten_scene_takes(image, entry.image_size)) {
         fprintf(stderr, "stunt-sdl3: could not retarget scene takes to SCN00.TKE in '%s'\n",
                 executable);
     } else if (lod8 && !enable_lod8(image, entry.image_size)) {
         fprintf(stderr, "stunt-sdl3: --lod8 requires one matching renderer routine in '%s'\n",
                 executable);
     } else {
-        printf("Loaded '%s'%s; scene takes use SCN00.TKE\n",
-               executable, lod8 ? " with 8x renderer detail" : "");
+        printf("Loaded '%s'%s%s\n", executable, lod8 ? " with 8x renderer detail" : "",
+               editor ? "" : "; scene takes use SCN00.TKE");
         if (getenv("STUNT_TRACE"))
             printf("Guest image: %zu bytes, %zu relocations, entry %04x:%04x, stack %04x:%04x, PSP %04x\n",
                    entry.image_size, entry.relocations, entry.cs, entry.ip,
@@ -1981,18 +2041,20 @@ int main(int argc, char **argv)
                 fprintf(stderr, "stunt-sdl3: could not open game directory '%s': %s\n",
                         directory, strerror(errno));
             } else {
-                int config_root, state_root;
-                if (dos_open_user_dirs(&config_root, &state_root)) {
+                int config_root = root, state_root = root;
+                if (editor || dos_open_user_dirs(&config_root, &state_root)) {
                     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
                         ok = run_game(image, &entry, root, config_root, state_root, output, hires, wide,
-                                      scene);
+                                      scene, editor);
                         SDL_Quit();
                     } else {
                         fprintf(stderr, "stunt-sdl3: could not initialize SDL3: %s\n",
                                 SDL_GetError());
                     }
-                    close(state_root);
-                    close(config_root);
+                    if (!editor) {
+                        close(state_root);
+                        close(config_root);
+                    }
                 }
                 close(root);
             }
