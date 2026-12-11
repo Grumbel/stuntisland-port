@@ -10,7 +10,9 @@
       packages = forLinux (system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          mkLauncher = name: executable: pkgs.writeShellApplication {
+          mkLauncher = { name, executable, directoryArg ? "GAME_DIRECTORY",
+                         directoryDescription ? "Extracted game directory",
+                         defaultDirectory ? "StuntIsl" }: pkgs.writeShellApplication {
             inherit name;
             runtimeInputs = [ pkgs.dosbox-x ];
             text = ''
@@ -19,12 +21,12 @@
                   cat <<'HELP'
 Run ${executable} in DOSBox-X.
 
-Usage: ${name} [--] [GAME_DIRECTORY [DOS_ARGUMENTS...]]
+Usage: ${name} [--] [${directoryArg} [DOS_ARGUMENTS...]]
 
-  GAME_DIRECTORY   Extracted game directory. Defaults to ./StuntIsl.
+  ${directoryArg}   ${directoryDescription}. Defaults to ${defaultDirectory}.
   DOS_ARGUMENTS    Additional simple DOS argument tokens.
   -h, --help       Show this help and exit.
-  --               Treat the next argument as the game directory.
+  --               Treat the next argument as the directory.
 HELP
                   exit 0
                   ;;
@@ -32,12 +34,12 @@ HELP
                 -*) printf '%s: unknown option %q. See --help.\n' "${name}" "$1" >&2; exit 2 ;;
               esac
 
-              game_dir="''${1:-StuntIsl}"
+              data_dir="''${1:-${defaultDirectory}}"
               if (( $# )); then
                 shift
               fi
-              if [[ ! -d "$game_dir" || ! -f "$game_dir/${executable}" ]]; then
-                printf '%s: expected %s in %s\n' "${name}" "${executable}" "$game_dir" >&2
+              if [[ ! -d "$data_dir" || ! -f "$data_dir/${executable}" ]]; then
+                printf '%s: expected %s in %s\n' "${name}" "${executable}" "$data_dir" >&2
                 exit 1
               fi
 
@@ -50,14 +52,21 @@ HELP
                 command+=" $argument"
               done
 
-              cd -- "$game_dir"
+              cd -- "$data_dir"
               exec dosbox-x -defaultconf -fastlaunch -exit \
                 -c 'mount c .' -c 'c:' -c "$command"
             '';
           };
-          stunt = mkLauncher "stunt" "STUNT.EXE";
-          playone = mkLauncher "playone" "PLAYONE.EXE";
-          makeone = mkLauncher "makeone" "MAKEONE.EXE";
+          stunt = mkLauncher { name = "stunt"; executable = "STUNT.EXE"; };
+          playone = mkLauncher { name = "playone"; executable = "PLAYONE.EXE"; };
+          makeone = mkLauncher { name = "makeone"; executable = "MAKEONE.EXE"; };
+          stunt-editor = mkLauncher {
+            name = "stunt-editor";
+            executable = "SD.EXE";
+            directoryArg = "EDITOR_DIRECTORY";
+            directoryDescription = "Stunt Island editor directory";
+            defaultDirectory = "../sitools";
+          };
           mkNative = name: sources: libraries: modules: pkgs.stdenv.mkDerivation {
             pname = name;
             version = "0.1.0";
@@ -152,11 +161,11 @@ HELP
             '';
           };
         in {
-          inherit stunt playone makeone capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract stunt-map;
+          inherit stunt playone makeone stunt-editor capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract stunt-map;
           startup-probe = stunt-sdl3;
           default = pkgs.symlinkJoin {
             name = "stunt-island-reference";
-            paths = [ stunt playone makeone capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract stunt-map ];
+            paths = [ stunt playone makeone stunt-editor capture-reference frame-viewer film-player stunt-sdl3 patch3 stunt-extract stunt-map ];
             meta.mainProgram = "stunt";
           };
         });
@@ -176,6 +185,11 @@ HELP
           };
         in packages // {
           default = packages.stunt;
+          stunt-editor = {
+            type = "app";
+            program = nixpkgs.lib.getExe self.packages.${system}.stunt-editor;
+            meta.description = "Run the Stunt Island development editor in DOSBox-X";
+          };
           stunt-sdl3 = native;
           startup-probe = native;
           patch3 = {
