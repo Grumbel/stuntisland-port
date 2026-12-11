@@ -50,7 +50,7 @@ hyphen.
 
 | Nix app | Arguments |
 | --- | --- |
-| `stunt-sdl3` | `[--lod8] [--hires[=N]] [--wide] [--set FILE.SET] [-o\|--output FILE.bmp] STUNT.EXE`. `STUNT.EXE` may be the executable inside the game directory, or the GOG Inno Setup installer. |
+| `stunt-sdl3` | `[--lod8] [--hires[=N]] [--wide] [--fps N] [--set FILE.SET] [-o\|--output FILE.bmp] STUNT.EXE`. `STUNT.EXE` may be the executable inside the game directory, or the GOG Inno Setup installer. |
 | `startup-probe` | Alias for `stunt-sdl3`, with the same arguments. |
 | `patch3` | `GAME_DIRECTORY SIPatch.zip NEW_GAME_DIRECTORY`. Install Disney's official update into a new copy. The destination's parent must exist. |
 | `frame-viewer` | `FRAME [OUTPUT.bmp]`. Display an indexed VGA frame or export a 320×200 BMP. See the [frame format](docs/REVERSE_ENGINEERING.md#native-sdl3-video). |
@@ -106,6 +106,12 @@ release) and each change of a 3D view's camera, zoom, or viewport.
 `STUNT_REPORT=2` adds a once-per-second line with the 3D views per
 second and the camera's eye position and angles. See
 [Game modes](docs/REVERSE_ENGINEERING.md#game-modes).
+Use `--fps N` to cap the DOS game's frame flips at `N` per guest
+second (1–1000, uncapped by default). For example, `--fps 20` makes
+the game wait at the end of each frame while the BIOS clock and hardware
+interrupts continue to run. This caps the game loop wherever it flips
+the VGA buffers, so it can also slow down animated menus.
+
 Set `STUNT_SCRIPT=FILE` to drive the game from a script of
 `SECONDS COMMAND [ARGUMENTS]` lines, timed in guest seconds since
 start. Blank lines and lines starting with `#` are skipped. A script

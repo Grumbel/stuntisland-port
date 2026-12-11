@@ -81,6 +81,7 @@ typedef struct {
     uint16_t mouse_presses[3], mouse_releases[3];
     uint64_t clock_real, clock_guest;
     unsigned speed;
+    uint64_t frame_period, next_flip;
     uint64_t pit_period, pit_deadline;
     uint8_t pit_low;
     bool pit_high;
@@ -98,6 +99,7 @@ typedef struct {
     SDL_Renderer *renderer;
     StuntVideo video;
     const char *snapshot;
+    uint64_t snapshot_deadline;
     bool snapshot_failed;
     ScriptStep *script;
     size_t script_count, script_next;
@@ -766,6 +768,23 @@ static bool schedule_irq(Trace *trace, uc_engine *cpu, uint64_t now, uint64_t ad
     return false;
 }
 
+static bool update_bios_ticks(Trace *trace, uc_engine *cpu, uint64_t now)
+{
+    uint32_t ticks = (uint32_t)((now / SDL_NS_PER_MS) * 1193182 /
+                                (65536 * UINT64_C(1000)));
+    if (ticks != trace->bios_ticks) {
+        uint8_t bytes[4] = { (uint8_t)ticks, (uint8_t)(ticks >> 8),
+                             (uint8_t)(ticks >> 16), (uint8_t)(ticks >> 24) };
+        trace->error = uc_mem_write(cpu, 0x46c, bytes, sizeof(bytes));
+        if (trace->error != UC_ERR_OK) {
+            uc_emu_stop(cpu);
+            return false;
+        }
+        trace->bios_ticks = ticks;
+    }
+    return true;
+}
+
 static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void *user)
 {
     (void)size;
@@ -798,18 +817,8 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
     if (schedule_irq(trace, cpu, now, address) || servicing)
         return;
 
-    uint32_t ticks = (uint32_t)((now / SDL_NS_PER_MS) * 1193182 /
-                                (65536 * UINT64_C(1000)));
-    if (ticks != trace->bios_ticks) {
-        uint8_t bytes[4] = { (uint8_t)ticks, (uint8_t)(ticks >> 8),
-                             (uint8_t)(ticks >> 16), (uint8_t)(ticks >> 24) };
-        trace->error = uc_mem_write(cpu, 0x46c, bytes, sizeof(bytes));
-        if (trace->error != UC_ERR_OK) {
-            uc_emu_stop(cpu);
-            return;
-        }
-        trace->bios_ticks = ticks;
-    }
+    if (!update_bios_ticks(trace, cpu, now))
+        return;
 
     if (trace->script) {
         run_script(trace, cpu, now);
@@ -897,12 +906,38 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
         show_frame(trace, cpu);
 }
 
+/* Wait before returning to the guest's frame loop. An interrupt resumes at
+   this same RET, so the finished frame is presented only after the wait. */
+static bool pace_flip(Trace *trace, uc_engine *cpu, uint64_t address)
+{
+    uint64_t real_now = SDL_GetTicksNS();
+    uint64_t now = guest_time(trace, real_now);
+    while (now < trace->next_flip) {
+        if (trace->snapshot_deadline && real_now >= trace->snapshot_deadline) {
+            uc_emu_stop(cpu);
+            return false;
+        }
+        trace->last_block = address;
+        if (!update_bios_ticks(trace, cpu, now) || schedule_irq(trace, cpu, now, address))
+            return false;
+        uint64_t delay = (trace->next_flip - now + trace->speed - 1) / trace->speed;
+        SDL_DelayNS(SDL_min(delay, 2 * SDL_NS_PER_MS));
+        real_now = SDL_GetTicksNS();
+        now = guest_time(trace, real_now);
+    }
+    trace->next_flip = now + trace->frame_period;
+    return true;
+}
+
 /* Runs on the flip's final ret, when VGA memory holds the finished frame. */
 static void flip_done(uc_engine *cpu, uint64_t address, uint32_t size, void *user)
 {
-    (void)address;
     (void)size;
     Trace *trace = user;
+    if (trace->frame_period && trace->mode13 &&
+        !wide_in_pass(trace->wide) && !wide_in_live(trace->wide) &&
+        !pace_flip(trace, cpu, address))
+        return;
     if (trace->hires)
         hires_flip_done(trace->hires, cpu);
     if (trace->wide && wide_flip_done(trace->wide))
@@ -1417,6 +1452,7 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     Report *report = trace->report;
     Launch *launch = trace->launch;
     bool enhanced = trace->enhanced;
+    uint64_t snapshot_deadline = trace->snapshot_deadline;
     MidiOutput *midi_output = trace->midi_output;
     SDL_AudioStream *stream = trace->sound.stream;
     bool audio_attempted = trace->sound.audio_attempted;
@@ -1432,6 +1468,7 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     trace->report = report;
     trace->launch = launch;
     trace->enhanced = enhanced;
+    trace->snapshot_deadline = snapshot_deadline;
     if (wide)
         wide_reset(wide);
     /* The high-resolution images are derived from guest memory. */
@@ -1459,7 +1496,7 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
 
 static bool run_game(uint8_t *image, const MzEntry *entry, int root,
                      int config_root, int state_root, const char *snapshot, int hires,
-                     bool wide, const char *scene, bool editor)
+                     bool wide, const char *scene, bool editor, unsigned fps)
 {
     const char *script = getenv("STUNT_SCRIPT");
     uc_engine *cpu = NULL;
@@ -1496,6 +1533,7 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
         .mouse_max_y = STUNT_HEIGHT - 1,
         .clock_real = SDL_GetTicksNS(),
         .speed = 1,
+        .frame_period = fps ? SDL_NS_PER_SECOND / fps : 0,
         .enhanced = true,
         .editor = editor,
         .log_interrupts = getenv("STUNT_TRACE") != NULL,
@@ -1530,6 +1568,10 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
     uc_hook interrupt_hook, input_hook, output_hook, block_hook, flip_hook;
 
     error = uc_mem_map(cpu, 0, REAL_MODE_SIZE, UC_PROT_ALL);
+    if (error == UC_ERR_OK && fps && !trace.render.active) {
+        fprintf(stderr, "stunt-sdl3: --fps requires a matching guest flip routine\n");
+        error = UC_ERR_ARG;
+    }
     if (error == UC_ERR_OK)
         error = uc_mem_write(cpu, 0x20, firmware_timer_vector, sizeof(firmware_timer_vector));
     if (error == UC_ERR_OK)
@@ -1603,6 +1645,7 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
         printf("Unicorn fault marker at context offset %zu\n", fault_marker);
     FaultState fault_state = { &trace, fault_context, fault_marker };
     uint64_t deadline = SDL_GetTicksNS() + UINT64_C(5000000000);
+    trace.snapshot_deadline = snapshot ? deadline : 0;
     QuickSlot *slot = NULL;
     while (error == UC_ERR_OK) {
         uint64_t now = SDL_GetTicksNS();
@@ -1886,6 +1929,7 @@ static void print_help(bool editor)
          "  --lod8        Enable the 8x renderer detail patch in memory.\n"
          "  --hires[=N]   Draw the 3D view at N times 320x200 (2-8, default 4).\n"
          "  --wide        Extend full-width 3D views into the window's sides.\n"
+         "  --fps N       Limit guest frame flips per guest second (1-1000).\n"
          "  --set FILE    Skip the menus and start a take of a .SET scene file.\n"
          "  --            Treat all remaining arguments as paths.\n"
          "\n"
@@ -1903,6 +1947,7 @@ int main(int argc, char **argv)
     bool lod8 = false;
     int hires = 0;
     bool wide = false;
+    unsigned fps = 0;
     const char *scene = NULL;
     bool options = true;
     for (int index = editor ? 2 : 1; index < argc; ++index) {
@@ -1916,6 +1961,17 @@ int main(int argc, char **argv)
             lod8 = true;
         } else if (options && !editor && !strcmp(argument, "--wide")) {
             wide = true;
+        } else if (options && !editor &&
+                   (!strcmp(argument, "--fps") || !strncmp(argument, "--fps=", 6))) {
+            const char *value = argument[5] == '=' ? argument + 6 :
+                                index + 1 < argc ? argv[++index] : "";
+            char *end;
+            long rate = strtol(value, &end, 10);
+            if (*end || rate < 1 || rate > 1000) {
+                fprintf(stderr, "stunt-sdl3: --fps expects an integer from 1 to 1000\n");
+                return 2;
+            }
+            fps = (unsigned)rate;
         } else if (options && !editor && !strcmp(argument, "--set")) {
             if (++index == argc) {
                 fprintf(stderr, "stunt-sdl3: --set expects a .SET file\n");
@@ -2045,7 +2101,7 @@ int main(int argc, char **argv)
                 if (editor || dos_open_user_dirs(&config_root, &state_root)) {
                     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
                         ok = run_game(image, &entry, root, config_root, state_root, output, hires, wide,
-                                      scene, editor);
+                                      scene, editor, fps);
                         SDL_Quit();
                     } else {
                         fprintf(stderr, "stunt-sdl3: could not initialize SDL3: %s\n",
