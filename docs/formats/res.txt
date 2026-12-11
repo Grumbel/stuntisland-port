@@ -46,6 +46,13 @@ the stub words little-endian. For example, opcode 53 is the word
 0x01DD (53 × 9). The stub rewrites itself to the handler on first
 execution. There are 108 opcodes.
 
+With -c, stunt-extract writes a .txt listing beside each model. It
+decodes the entry point, both destinations of conditional branches,
+and called routines, including versions of geometry skipped by the
+static mesh export. Branch targets and instruction offsets refer to
+the resource bytes. The tracer in the GAME.RES name span is listed
+as model-01.txt.
+
 Vertex slots are 12-byte records (int16 x, y, z). The slot numbers in
 the program are byte offsets of those records. Opcodes 0–10 do vector
 arithmetic on an accumulator and on slots. Opcode 13 is a list of

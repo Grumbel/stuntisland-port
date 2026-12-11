@@ -14,10 +14,12 @@ With --convert, payloads whose layout is documented are also written
 in a common form: IFF ILBM and raw indexed sprites become PNG, the
 pilot font becomes a PNG sheet, Creative Voice files become WAV, XMIDI
 members are saved without the leading type byte, and .SET scenes,
-pilots, configuration, film headers, and contest briefings become
-text. Sample banks, .ESS music, and dialogue become 6944 Hz WAV, and
-the PC-speaker cues in .ZCR become 22050 Hz WAV. ANIMS.RES scripts
-become opcode listings. One-byte resources are empty slots. 3D objects
+pilots, configuration, film commands, and contest briefings become
+text. Model, cockpit, animation, granular audio, and XMIDI scripts
+become opcode listings, including scripts embedded in .ALL packs.
+Sample banks, .ESS music, and dialogue become 6944 Hz WAV, and the
+PC-speaker cues in .ZCR become 22050 Hz WAV. One-byte resources are
+empty slots. 3D objects
 whose bytecode decodes become glTF meshes. Y is flipped so that up
 is positive, and X is flipped with it so the mesh stays right-handed
 and sign text reads left to right. Colors come from the 240-color
@@ -524,28 +526,97 @@ def convert_pfont(data: bytes, path: Path) -> bool:
     return True
 
 
-def cstring(data: bytes, offset: int) -> str | None:
-    end = data.find(b"\0", offset)
-    if end < 0:
-        return None
-    text = data[offset:end]
-    if not text or any(byte < 32 or byte > 126 for byte in text):
-        return None
-    return text.decode("latin-1")
-
-
-def convert_film(data: bytes) -> str | None:
+def convert_film(data: bytes) -> tuple[str, list[str]]:
     if len(data) < 7 or data[:4] != b"FILM":
-        return None
+        return "", ["invalid film header"]
     flags = struct.unpack_from("<H", data, 4)[0]
     kind = "take" if flags & 0x8000 else "film"
     lines = [f"{kind}, flags {flags:#06x}, {len(data)} bytes"]
-    if data[6] == 0 and len(data) > 7 and data[7] == 0x99:
-        title = cstring(data, 8)
-        if title:
-            lines.append(f"title: {title}")
-    lines.append("Timed pose packets follow. See docs/formats/film.txt.")
-    return "\n".join(lines) + "\n"
+    lines.append("Offsets and opcodes are hexadecimal. Ticks are 1/50 s.")
+    pos, tick = 6, 0
+    slots = [0] * 64
+
+    def read(fmt):
+        nonlocal pos
+        values = struct.unpack_from("<" + fmt, data, pos)
+        pos += struct.calcsize("<" + fmt)
+        return values
+
+    def string():
+        nonlocal pos
+        end = data.find(b"\0", pos)
+        if end < 0:
+            raise ValueError("unterminated title string")
+        value = data[pos:end].decode("cp437")
+        pos = end + 1
+        return value
+
+    def pose(parts):
+        fields = []
+        if parts & 8:
+            x, y, z = read("iii")
+            fields.append(f"position_ft=({x / 6553.6 + 100000:.3f}, "
+                          f"{-y / 6553.6:.3f}, {z / 6553.6 + 100000:.3f})")
+        if parts & 16:
+            roll, pitch, yaw = read("hhh")
+            fields.append(f"angles_deg=({roll * 360 / 65536:.3f}, "
+                          f"{pitch * 360 / 65536:.3f}, {-yaw * 360 / 65536:.3f})")
+        if parts & 32:
+            fields.append(f"model_parameter={read('H')[0]:#06x}")
+        return fields
+
+    while pos < len(data):
+        start = pos
+        dt, = read("B")
+        if dt & 0x80:
+            lines.append(f"{start:06x}  {dt:02x} end_film tick={tick}")
+            return "\n".join(lines) + "\n", []
+        tick += dt
+        lines.append(f"\n{start:06x}  packet tick={tick} dt={dt}")
+        while True:
+            offset = pos
+            try:
+                op, = read("B")
+                if op < 0x40:
+                    flags, = read("B")
+                    slots[op] = flags
+                    fields = [f"define slot={op}", f"flags={flags:#04x}"]
+                    if flags & 1:
+                        if flags & 2:
+                            fields.append(f"shape={read('H')[0]:#06x}")
+                        fields.extend(pose(~flags & 0x18))
+                elif op < 0x80:
+                    slot = op & 63
+                    fields = [f"keyframe slot={slot}", *pose(slots[slot])]
+                elif op < 0x90 or 0xA0 <= op < 0xB0:
+                    mode = "snapshot" if op < 0x90 else "immediate"
+                    fields = [f"channel_{mode} channel={op & 15}", f"value={read('H')[0]:#06x}"]
+                elif op < 0x98:
+                    fields = [f"camera slot={op & 7}"]
+                elif op == 0x98:
+                    fields = ["clear_title"]
+                elif op == 0x99:
+                    fields = [f"title {string()!r} {string()!r}"]
+                elif op == 0x9B:
+                    fields = [f"object_count {read('B')[0]}"]
+                elif op == 0x9C:
+                    flags, key = read("BH")
+                    fields = [f"sound flags={flags:#04x} key={key:#06x}"]
+                elif op == 0xFF:
+                    length, = read("H")
+                    if length != pos - start:
+                        raise ValueError(f"packet size {length} should be {pos - start}")
+                    lines.append(f"  {offset:06x}  ff end_packet size={length}")
+                    break
+                else:
+                    raise ValueError(f"unknown film opcode {op:#04x}")
+            except (struct.error, ValueError) as error:
+                reason = "truncated command" if isinstance(error, struct.error) else str(error)
+                lines.append(f"  {offset:06x}  ! {reason}")
+                return "\n".join(lines) + "\n", [f"{offset:#06x}: {reason}"]
+            lines.append(f"  {offset:06x}  {op:02x} " + " ".join(fields))
+    lines.append(f"{pos:06x}  ! missing end_film")
+    return "\n".join(lines) + "\n", ["missing end_film"]
 
 
 def convert_pilot(data: bytes, filename: str) -> str | None:
@@ -793,6 +864,62 @@ def grain_segment(data: bytes, pos: int, coding: int, out: bytearray) -> int:
     return pos
 
 
+def grain_entries(data: bytes):
+    if len(data) < 9 or data[0] != 1:
+        raise ValueError("invalid granular header")
+    count, = struct.unpack_from("<I", data, 1)
+    if not count or 5 + 4 * count > len(data):
+        raise ValueError("invalid granular entry table")
+    return (offset + 1 for offset, in struct.iter_unpack("<I", data[5:5 + 4 * count]))
+
+
+def grain_commands(data: bytes, pos: int):
+    lengths = (1, 2, 4, 5, 5, 0, 2, 1)
+    while pos < len(data):
+        length = lengths[data[pos] & 7]
+        if not length:
+            raise ValueError(f"{pos:#x}: unsupported grain pitch table command")
+        if pos + length > len(data):
+            raise ValueError(f"{pos:#x}: truncated grain command")
+        command = data[pos:pos + length]
+        yield pos, command
+        if command[0] & 8:
+            return
+        pos += length
+    raise ValueError(f"{pos:#x}: missing end of grain command list")
+
+
+def grain_listing(data: bytes) -> tuple[str, list[str]]:
+    names = ("nop", "silence", "play", "loop_grains", "loop_sequential", "", "nop", "nop")
+    lines = ["Granular sound cue. Offsets and command bytes are hexadecimal."]
+    errors = []
+    try:
+        for index, start in enumerate(grain_entries(data)):
+            lines.append(f"\nEntry {index} at {start:#x}")
+            for offset, command in grain_commands(data, start):
+                op = command[0] & 7
+                fields = [names[op]]
+                if op == 1:
+                    samples = 0x10000 - ((0xF0 | command[0] >> 4) << 8 | command[1])
+                    fields.append(f"samples={samples}")
+                elif op in (2, 3, 4):
+                    block = 1 + (int.from_bytes(command[1:4], "little") & 0x7FFFF)
+                    fields.extend((f"block={block:#x}", f"coding={command[0] & 0x70:#04x}"))
+                    if op in (3, 4):
+                        rounds = 32 - (command[3] >> 3)
+                        grains = 8 - ((command[4] >> 2) & 7) + (command[4] & 3) / 4
+                        fields.extend((f"rounds={rounds}", f"grains_per_round={grains:g}"))
+                        if op == 3:
+                            fields.append(f"group_size={(command[4] >> 5) + 1}")
+                if command[0] & 8:
+                    fields.append("end")
+                lines.append(f"{offset:06x}  {command.hex(' '):14} " + " ".join(fields))
+    except ValueError as error:
+        lines.append(f"! {error}")
+        errors.append(str(error))
+    return "\n".join(lines) + "\n", errors
+
+
 def decode_granular(data: bytes) -> bytes | None:
     """Decode a 0x01 cue the way the Sound Blaster driver plays entry 0.
 
@@ -817,39 +944,25 @@ def decode_granular(data: bytes) -> bytes | None:
     Operation 5 (grains spaced by a pitch table) is not used by any
     shipped cue and returns None, like the 5-bit coding.
     """
-    if len(data) < 9:
-        return None
-    count = struct.unpack_from("<I", data, 1)[0]
-    if count < 1 or 5 + 4 * count > len(data):
-        return None
-    pos = 1 + struct.unpack_from("<I", data, 5)[0]
     out = bytearray()
-    while pos < len(data):
-        command = data[pos]
-        op = command & 7
-        coding = command & 0x70
-        if op in (0, 7):
-            pos += 1
-        elif op == 6:
-            pos += 2
-        elif op == 1:
-            if pos + 2 > len(data):
-                return None
-            value = (0xF0 | command >> 4) << 8 | data[pos + 1]
-            out.extend(b"\x80" * (0x10000 - value))
-            pos += 2
-        elif op in (2, 3, 4) and coding in GRAIN_CODINGS:
-            if pos + (4 if op == 2 else 5) > len(data):
-                return None
-            start = 1 + (data[pos + 1] | data[pos + 2] << 8 | (data[pos + 3] & 7) << 16)
-            if op == 2:
-                grain_segment(data, start, coding, out)
-                pos += 4
-            else:
-                rounds = 32 - (data[pos + 3] >> 3)
-                group = data[pos + 4] >> 5
-                fraction = (data[pos + 4] & 3) << 6
-                whole = 8 - ((data[pos + 4] >> 2) & 7)
+    try:
+        for _, command in grain_commands(data, next(grain_entries(data))):
+            op = command[0] & 7
+            coding = command[0] & 0x70
+            if op == 1:
+                value = (0xF0 | command[0] >> 4) << 8 | command[1]
+                out.extend(b"\x80" * (0x10000 - value))
+            elif op in (2, 3, 4):
+                if coding not in GRAIN_CODINGS:
+                    return None
+                start = 1 + (int.from_bytes(command[1:4], "little") & 0x7FFFF)
+                if op == 2:
+                    grain_segment(data, start, coding, out)
+                    continue
+                rounds = 32 - (command[3] >> 3)
+                group = command[4] >> 5
+                fraction = (command[4] & 3) << 6
+                whole = 8 - ((command[4] >> 2) & 7)
                 stride = GRAIN_CODINGS[coding][0]
                 carry = 0
                 for _ in range(rounds):
@@ -864,11 +977,8 @@ def decode_granular(data: bytes) -> bytes | None:
                         else:
                             start = end = grain_segment(data, start, coding, out)
                     start = end
-                pos += 5
-        else:
-            return None
-        if command & 8:
-            break
+    except ValueError:
+        return None
     return bytes(out)
 
 
@@ -987,6 +1097,108 @@ def write_xmidi(data: bytes, path: Path) -> bool:
     return True
 
 
+def xmidi_streams(data: bytes):
+    """Yield the EVNT chunks in the XMID forms of an IFF catalog."""
+    pending = [(1, len(data), False)]
+    while pending:
+        pos, limit, sequence = pending.pop()
+        if pos == limit:
+            continue
+        if limit - pos < 8:
+            raise ValueError(f"{pos:#x}: truncated IFF chunk header")
+        tag, size = struct.unpack_from(">4sI", data, pos)
+        start = pos + 8
+        end = start + size
+        if end > limit:
+            raise ValueError(f"{pos:#x}: truncated {tag!r} chunk")
+        if end < limit:
+            pending.append((end + (size & 1), limit, sequence))
+        if tag in (b"FORM", b"CAT "):
+            if size < 4:
+                raise ValueError(f"{pos:#x}: missing IFF form type")
+            pending.append((start + 4, end, tag == b"FORM" and
+                            data[start:start + 4] == b"XMID"))
+        elif tag == b"EVNT" and sequence:
+            yield start, end
+
+
+def xmidi_listing(data: bytes) -> tuple[str, list[str]]:
+    """Disassemble Miles XMIDI events, including note durations."""
+    # The EVNT layout is described at https://moddingwiki.shikadi.net/wiki/XMI_Format
+    channel_ops = {
+        8: ("note_off", "note velocity"), 9: ("note_on", "note velocity"),
+        10: ("poly_pressure", "note pressure"), 11: ("control", "controller value"),
+        12: ("program", "program"), 13: ("channel_pressure", "pressure"),
+        14: ("pitch_bend", "lsb msb"),
+    }
+    meta_ops = {0x2F: "end_track", 0x51: "tempo", 0x58: "time_signature",
+                0x59: "key_signature"}
+    lines = ["XMIDI events. Offsets in the resource and status bytes are hexadecimal."]
+    errors = []
+
+    def take(count):
+        nonlocal pos
+        if pos + count > end:
+            raise ValueError("truncated event")
+        result = data[pos:pos + count]
+        pos += count
+        return result
+
+    def vlq():
+        value = 0
+        for _ in range(4):
+            byte, = take(1)
+            value = (value << 7) | (byte & 0x7F)
+            if byte < 0x80:
+                return value
+        raise ValueError("invalid variable-length value")
+
+    try:
+        for index, (pos, end) in enumerate(xmidi_streams(data)):
+            lines.append(f"\nSequence {index}")
+            tick = 0
+            while pos < end:
+                while pos < end and data[pos] < 0x80:
+                    tick += data[pos]
+                    pos += 1
+                offset = pos
+                try:
+                    status, = take(1)
+                    if status >> 4 in channel_ops:
+                        name, operands = channel_ops[status >> 4]
+                        labels = operands.split()
+                        values = take(len(labels))
+                        if any(value >= 0x80 for value in values):
+                            raise ValueError("invalid channel operand")
+                        fields = [name, f"channel={status & 15}"]
+                        fields.extend(f"{label}={value}" for label, value in zip(labels, values))
+                        if status >> 4 == 9:
+                            fields.append(f"duration={vlq()}")
+                    elif status in (0xF0, 0xF7):
+                        fields = ["system_exclusive", take(vlq()).hex(" ")]
+                    elif status == 0xFF:
+                        kind, = take(1)
+                        payload = take(vlq())
+                        fields = [meta_ops.get(kind, "meta"), f"type={kind:#04x}",
+                                  payload.hex(" ")]
+                    else:
+                        raise ValueError(f"unknown status {status:#04x}")
+                    lines.append(f"{offset:06x}  {status:02x} tick={tick} " + " ".join(fields))
+                    if status == 0xFF and kind == 0x2F:
+                        # Some shipped EVNT chunks include an alignment byte.
+                        break
+                except ValueError as error:
+                    errors.append(f"{offset:#06x}: {error}")
+                    lines.append(f"{offset:06x}  ! {error}")
+                    break
+        if len(lines) == 1:
+            raise ValueError("missing XMIDI event stream")
+    except ValueError as error:
+        lines.append(f"! {error}")
+        errors.append(str(error))
+    return "\n".join(line.rstrip() for line in lines) + "\n", errors
+
+
 # Bytecode stubs in segment 1f59 are opcode * 9. See docs/formats/res.txt.
 _MODEL_OP = {opcode * 9: opcode for opcode in range(108)}
 
@@ -1009,6 +1221,120 @@ def _word(data: bytes, offset: int) -> int | None:
     if offset < 0 or offset + 2 > len(data) or offset & 1:
         return None
     return struct.unpack_from("<H", data, offset)[0]
+
+
+# Operand layouts from the renderer walk and docs/formats/res.txt.
+# Entries contain a mnemonic and operand labels. Variable-length tails
+# are decoded below; names stay numeric where the operation is unknown.
+MODEL_OPS = {
+    0: ("zero_vector", ""), 1: ("load_vector", "slot"), 2: ("store_vector", "slot"),
+    3: ("average_vector", "slot"), 4: ("add_vector", "slot"),
+    5: ("subtract_vector", "slot"), 6: ("negate_vector", ""),
+    7: ("shift_left", "bits"), 8: ("shift_right", "bits"),
+    9: ("translate_slots", "count dest src"), 10: ("negate_slots", "count dest src"),
+    11: ("generate", "kind"), 12: ("op_12", ""),
+    13: ("points", "count dest"), 14: ("push_translation", ""),
+    15: ("pop_translation", ""), 16: ("translate", "slot"), 17: ("op_17", "arg1 arg2"),
+    18: ("line_start", "slot"), 19: ("line_unclipped", "slot"),
+    20: ("line_color", "color"), 21: ("line", "slot"), 23: ("op_23", "arg"),
+    24: ("op_24", ""), 25: ("op_25", ""), 26: ("polygon", "count"),
+    27: ("polygon_alt", "count"), 28: ("view_disc", "slot radius"),
+    29: ("ellipse", "arg1 arg2"), 30: ("axis_disc", "center radius axis"),
+    33: ("polygon_color", "color"), 34: ("op_34", "first count"),
+    36: ("flat_shade", "normal color"), 37: ("flat_shade_negated", "normal color"),
+    38: ("normals", "first count"), 39: ("op_39", "first count"),
+    40: ("gouraud_polygon", "count"), 42: ("branch_facing", "flag disp"),
+    43: ("branch_facing_alt", "flag disp"), 44: ("call_pair", "disp disp arg"),
+    45: ("return", ""), 46: ("jump", "disp"), 47: ("call", "disp"),
+    48: ("op_48", "first count"), 49: ("facing_flags", "first count"),
+    50: ("op_50", "first count"), 53: ("rotate_y", "selector"),
+    54: ("push_matrix", ""), 55: ("pop_matrix", ""),
+    56: ("animated_billboard", "slot scale selector count"),
+    62: ("live_points", "dest count"), 77: ("flat_shade_shift2", "normal color"),
+    78: ("gouraud_polygon_shift2", "count"), 80: ("point", "slot"),
+    81: ("view_square", "slot radius"), 82: ("rotate_x", "selector"),
+    83: ("rotate_z", "selector"), 84: ("branch_param_le", "selector threshold disp"),
+    85: ("branch_param_ge", "selector threshold disp"),
+    88: ("branch_depth", "slot threshold disp"), 90: ("billboard", "slot scale key"),
+}
+
+
+def model_listing(data: bytes) -> tuple[str, list[str]]:
+    """Disassemble every branch and call without executing geometry."""
+    instructions = {}
+    pending = [0x0A]
+    errors = []
+
+    def words(offset, count):
+        return struct.unpack_from(f"<{count}H", data, offset)
+
+    while pending:
+        ip = pending.pop()
+        if ip in instructions:
+            continue
+        try:
+            if ip < 0x0A or ip & 1 or ip + 2 > len(data):
+                raise ValueError("invalid instruction address")
+            raw, = words(ip, 1)
+            opcode = _MODEL_OP.get(raw)
+            if opcode not in MODEL_OPS:
+                raise ValueError(f"unknown model opcode (stub {raw:#06x})")
+            name, layout = MODEL_OPS[opcode]
+            labels = layout.split()
+            args = words(ip + 2, len(labels))
+            end = ip + 2 + 2 * len(args)
+            fields, targets, extra = [], [], []
+            for index, (label, value) in enumerate(zip(labels, args)):
+                if label == "disp":
+                    target = ip + 2 + 2 * index + _i16(value)
+                    targets.append(target)
+                    fields.append(f"target=0x{target:04x}")
+                else:
+                    fields.append(f"{label}={value:#06x}")
+
+            if opcode == 11:
+                layout = {0: "box x y z dest", 2: "xz_quad x z dest",
+                          4: "scene_object id", 6: "sine_curve",
+                          8: "xy_quad x y dest"}.get(args[0])
+                if layout is None:
+                    raise ValueError(f"unknown generator kind {args[0]}")
+                generator, *labels = layout.split()
+                fields.append(generator)
+                extra = words(end, len(labels))
+                fields.extend(f"{label}={value:#06x}" for label, value in zip(labels, extra))
+            elif opcode in (13, 34, 38, 39, 48, 49, 50):
+                count = args[0] if opcode == 13 else args[1]
+                extra = words(end, 3 * count)
+                values = tuple(map(_i16, extra)) if opcode in (13, 38) else extra
+                fields.extend(str(values[i:i + 3]) for i in range(0, len(values), 3))
+            elif opcode in (26, 27, 40, 78):
+                count = args[0]
+                extra = words(end, count)
+                fields.append("slots=" + ",".join(f"{value:#06x}" for value in extra))
+                if opcode in (40, 78):
+                    header, = words(end + 2 * count, 1)
+                    normals = words(end + 2 * (count + 1), header & 15)
+                    extra += (header,) + normals
+                    fields.append(f"color={header >> 8:#04x}")
+                    fields.append("normals=" + ",".join(f"{value:#06x}" for value in normals))
+            elif opcode in (56, 62):
+                extra = words(end, args[-1])
+                label = "frames" if opcode == 56 else "pointers"
+                fields.append(label + "=" + ",".join(f"{value:#06x}" for value in extra))
+
+            end += 2 * len(extra)
+            instructions[ip] = f"{ip:04x}  {opcode:3d}  {name} " + " ".join(fields)
+            pending.extend(targets)
+            if opcode not in (45, 46):
+                pending.append(end)
+        except (ValueError, struct.error) as error:
+            reason = str(error) if isinstance(error, ValueError) else "truncated instruction"
+            errors.append(f"{ip:#06x}: {reason}")
+            instructions[ip] = f"{ip:04x}  ! {reason}"
+    lines = ["3D model program. Offsets are hexadecimal and opcodes are decimal.",
+             f"Header: {data[:10].hex(' ')}", ""]
+    lines.extend(instructions[ip].rstrip() for ip in sorted(instructions))
+    return "\n".join(lines) + "\n", errors
 
 
 def _disc_polygon(center, axis, radius: int, steps: int = 32):
@@ -1757,6 +2083,14 @@ def report_gap(label: str, reason: str) -> None:
     print(f"warning: {label}: {reason}", file=sys.stderr)
 
 
+def write_listing(path: Path, text: str, kind: str, notes: list[str],
+                  label: str, errors: list[str]) -> None:
+    path.write_text(text, encoding="utf-8")
+    notes.append(f"{path.name}: {kind}")
+    for error in errors:
+        report_gap(label, error)
+
+
 def convert_resource(suffix: str, stem: str, index: int, data: bytes,
                      out_dir: Path, notes: list[str],
                      schemes: list[list[tuple[int, int, int]]] | None = None,
@@ -1769,6 +2103,9 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
         return
     understood = False
     if suffix == ".res" and len(data) >= 2 and data[:2] == b"\x0c\x00":
+        listing, errors = model_listing(data)
+        write_listing(out_dir / f"{stem}.txt", listing, "3D model program",
+                      notes, label or stem, errors)
         polygons, sprites, points, gaps = model_polygons(data)
         images = []
         for sprite_index, point_x, point_y, point_z, side in sprites:
@@ -1851,6 +2188,9 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
     if suffix in {".xmi", ".xma", ".xmm", ".xmp"} and write_xmidi(
             data, out_dir / f"{stem}.xmi"):
         notes.append(f"{stem}.xmi: XMIDI")
+        listing, errors = xmidi_listing(data)
+        write_listing(out_dir / f"{stem}.txt", listing, "XMIDI events",
+                      notes, label or stem, errors)
         understood = True
     if suffix == ".zcr":
         samples = decode_speaker(data)
@@ -1859,6 +2199,10 @@ def convert_resource(suffix: str, stem: str, index: int, data: bytes,
             notes.append(f"{stem}.wav: PC speaker, {len(samples)} bytes at "
                          f"{SPEAKER_RATE} Hz")
             return
+    if suffix in {".smp", ".ess"} and data[0] == 1:
+        listing, errors = grain_listing(data)
+        write_listing(out_dir / f"{stem}.txt", listing, "granular sound commands",
+                      notes, label or stem, errors)
     samples = pcm_samples(data, suffix, out_dir.name)
     if samples:
         write_wav(out_dir / f"{stem}.wav", samples, SAMPLE_RATE)
@@ -1905,6 +2249,11 @@ def extract_rs(path: Path, out_root: Path, game: Path, convert: bool,
         lines.append("name table:")
         lines.extend(f"  {name}" for name in raw_names)
         lines.append("")
+    if convert and path.suffix.lower() == ".res" and name_blob.startswith(b"\x0c\x00"):
+        listing, errors = model_listing(name_blob)
+        write_listing(dest / "model-01.txt", listing, "3D model program",
+                      notes, f"{relative}:model 01", errors)
+        lines.append(f"model-01.txt  {len(name_blob)} byte program stored in the name span")
     for index, (stem, blob) in enumerate(zip(names, resources)):
         lines.append(f"{stem}  {len(blob)} bytes")
         if convert:
@@ -1914,6 +2263,48 @@ def extract_rs(path: Path, out_root: Path, game: Path, convert: bool,
         else:
             (dest / f"{stem}.bin").write_bytes(blob)
     (dest / "index.txt").write_text("\n".join(lines) + "\n")
+
+
+def list_pack_scripts(data: bytes, dest: Path, notes: list[str], label: str) -> None:
+    """List programs embedded in a MAKEONE pack by resource key."""
+    if len(data) < 2:
+        raise ValueError("truncated .ALL header")
+    count, = struct.unpack_from("<H", data)
+    table_end = 2 + count * 6
+    if not count or table_end > len(data):
+        raise ValueError("invalid .ALL resource count")
+    keys = struct.unpack_from(f"<{count}H", data, 2)
+    offsets = (*struct.unpack_from(f"<{count}I", data, 2 + count * 2), len(data))
+    if (offsets[0] < table_end or any(a >= b for a, b in zip(offsets, offsets[1:]))
+            or any(a >= b for a, b in zip(keys, keys[1:]))):
+        raise ValueError("invalid .ALL resource directory")
+
+    lines = [f"{label}: embedded opcode listings"]
+    for key, start, end in zip(keys, offsets, offsets[1:]):
+        blob = data[start:end]
+        if key >> 8 >= 0xC0 and len(blob) > 1 and blob[0] == 1:
+            listing, errors = grain_listing(blob)
+            kind = "granular sound commands"
+        elif key >> 8 >= 0xC0 and blob.startswith(b"\x03FORM"):
+            listing, errors = xmidi_listing(blob)
+            kind = "XMIDI events"
+        elif key >> 8 < 0x80 and blob.startswith(b"\x0c\x00"):
+            listing, errors = model_listing(blob)
+            kind = "3D model program"
+        elif len(blob) > 1 and key >> 8 in {0x01, 0x7F, 0x81}:
+            animation = key >> 8 == 0x81
+            steps = cockpit_script(blob, anim=animation)
+            if not steps:
+                continue
+            listing, errors = cockpit_listing(steps), []
+            kind = "animation script" if animation else "cockpit script"
+        else:
+            continue
+        lines.extend(("", f"Resource {key:#06x} at file offset {start:#x}. {kind}.", listing.rstrip()))
+        for error in errors:
+            report_gap(f"{label}:{key:#06x}", error)
+    dest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    notes.append(f"{label}: {dest.name} opcode listings")
 
 
 def extract_file(path: Path, out_root: Path, game: Path, convert: bool,
@@ -1936,6 +2327,12 @@ def extract_file(path: Path, out_root: Path, game: Path, convert: bool,
         return
     noted = len(notes)
     text = None
+    if suffix == ".all":
+        try:
+            list_pack_scripts(data, dest.with_suffix(dest.suffix + ".txt"), notes, str(relative))
+        except ValueError as error:
+            report_gap(str(relative), str(error))
+        return
     if suffix == ".set":
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
@@ -1943,8 +2340,13 @@ def extract_file(path: Path, out_root: Path, game: Path, convert: bool,
         text = buffer.getvalue()
         text_path = dest.with_suffix(".txt")
     elif suffix in {".flm", ".tke"}:
-        text = convert_film(data)
-        text_path = dest.with_suffix(".txt")
+        listing, errors = convert_film(data)
+        if listing:
+            write_listing(dest.with_suffix(dest.suffix + ".txt"), listing, "film commands",
+                          notes, str(relative), errors)
+        else:
+            report_gap(str(relative), errors[0])
+        return
     elif suffix == ".cfg" and path.name.upper() == "GAME.CFG":
         text = convert_game_cfg(data)
         text_path = dest.with_suffix(".txt")
@@ -1970,7 +2372,7 @@ def extract_file(path: Path, out_root: Path, game: Path, convert: bool,
         text = convert_pilot(data, path.name)
         text_path = dest.with_suffix(dest.suffix + ".txt")
     if text:
-        text_path.write_text(text)
+        text_path.write_text(text, encoding="utf-8")
         notes.append(f"{text_path.relative_to(out_root)}: text")
     elif len(notes) == noted:
         report_gap(str(relative), "not converted")
@@ -1981,7 +2383,7 @@ def main() -> None:
     parser.add_argument("game", type=Path, help="extracted game directory")
     parser.add_argument("output", type=Path, help="directory to create")
     parser.add_argument("-c", "--convert", action="store_true",
-                        help="also write PNG, text, WAV, and XMIDI files")
+                        help="also write images, opcode listings, WAV, and XMIDI files")
     args = parser.parse_args()
     game = args.game.resolve()
     output = args.output
@@ -2005,7 +2407,10 @@ def main() -> None:
              "With --convert, ILBM images and raw width/height sprites are PNG",
              "(raw sprites use the 16-color or 240-color palette stored with them).",
              "Sample WAVs are unsigned 8-bit mono at 6944 Hz; PC-speaker WAVs",
-             "from .ZCR are 22050 Hz. ANIMS scripts are opcode listings.",
+             "from .ZCR are 22050 Hz.",
+             "Text listings cover .SET events, .FLM and .TKE packets, models,",
+             "cockpits, animations, granular sound commands, and XMIDI events.",
+             ".ALL listings group embedded scripts by resource key.",
              "3D objects that decode become .glb meshes. The mesh negates X and Y",
              "so glTF is Y-up and text is not mirrored. Colors come from the",
              "240-color sprite table. Opcodes 56 and 90 use FASTSPR frames",

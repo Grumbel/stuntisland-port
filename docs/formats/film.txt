@@ -12,6 +12,11 @@ angles. Playing it back does not need the flight model, the event
 scripts, or the .SET. The shape id on each object is the same word a
 .SET prop stores at byte 4, so the mesh comes from the RES libraries.
 
+stunt-extract -c writes a .FLM.txt or .TKE.txt listing with packet
+ticks, file offsets, and decoded commands. Positions are shown in
+feet (west/east, altitude, south/north), and angles in degrees
+(roll, pitch, yaw).
+
 Header
 ------
 

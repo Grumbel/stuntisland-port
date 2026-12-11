@@ -24,3 +24,10 @@ lists differ. Which extension belongs to the MT-32, Ad Lib, or PC
 speaker arrangement is not pinned down here. Startup of this release
 does open the .XMM banks, along with DRIVER1.BIN. The drivers
 themselves are in bin.txt.
+
+
+stunt-extract -c writes the XMIDI file and a text listing of its EVNT
+commands. The listing shows resource offsets, cumulative ticks, MIDI
+status bytes, and note durations. EVNT delay bytes sum to a delta,
+while note durations and payload lengths use MIDI variable-length
+quantities. See https://moddingwiki.shikadi.net/wiki/XMI_Format.
