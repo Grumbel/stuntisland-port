@@ -130,7 +130,7 @@ HELP
                   "${pkgs.soundfont-generaluser-gs}/share/soundfonts/GeneralUser-GS.sf2"
               '';
             });
-          stunt-sdl3 = (mkNative "stunt-sdl3" "startup-probe.c mz.c dos.c video.c sound.c midi.c controls.c render.c signature.c hires.c report.c scene.c wide.c launch.c"
+          stunt-sdl3 = (mkNative "stunt-sdl3" "startup-probe.c mz.c dos.c video.c sound.c midi.c controls.c flight.c render.c signature.c hires.c report.c scene.c wide.c launch.c"
             [ pkgs.sdl3 pkgs.unicorn pkgs.fluidsynth ] "sdl3 unicorn fluidsynth").overrideAttrs (old: {
               nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.makeWrapper ];
               postInstall = ''

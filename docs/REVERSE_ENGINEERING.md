@@ -1266,3 +1266,12 @@ produce a nonzero limit. At one tick, it would need about 248 mph.
 The 747's roll coefficient is 20, so a one-tick frame first produces
 a nonzero roll limit at speed word 3277, about 273 mph. Its pitch
 coefficient of 25 crosses the same threshold at about 218 mph.
+
+With `--fix-flight`, `src/flight.c` replaces the two rate limiters
+with a Unicorn hook at the start of the matched sequence. A short jump
+then resumes the guest's attitude integration at `1000:ad9c`. The
+replacement preserves the fractional rate for each axis in the host
+and writes the whole part to the existing guest rate words. It clears
+the fractions when the guest resets the rates at take setup or
+landing. The quicksave captures the fractions with the rest of the
+guest state.

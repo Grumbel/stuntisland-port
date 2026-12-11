@@ -50,7 +50,7 @@ hyphen.
 
 | Nix app | Arguments |
 | --- | --- |
-| `stunt-sdl3` | `[--lod8] [--hires[=N]] [--wide] [--fps N] [--set FILE.SET] [-o\|--output FILE.bmp] STUNT.EXE`. `STUNT.EXE` may be the executable inside the game directory, or the GOG Inno Setup installer. |
+| `stunt-sdl3` | `[--lod8] [--hires[=N]] [--wide] [--fps N] [--fix-flight] [--set FILE.SET] [-o\|--output FILE.bmp] STUNT.EXE`. `STUNT.EXE` may be the executable inside the game directory, or the GOG Inno Setup installer. |
 | `startup-probe` | Alias for `stunt-sdl3`, with the same arguments. |
 | `patch3` | `GAME_DIRECTORY SIPatch.zip NEW_GAME_DIRECTORY`. Install Disney's official update into a new copy. The destination's parent must exist. |
 | `frame-viewer` | `FRAME [OUTPUT.bmp]`. Display an indexed VGA frame or export a 320×200 BMP. See the [frame format](docs/REVERSE_ENGINEERING.md#native-sdl3-video). |
@@ -111,6 +111,12 @@ second (1–1000, uncapped by default). For example, `--fps 20` makes
 the game wait at the end of each frame while the BIOS clock and hardware
 interrupts continue to run. This caps the game loop wherever it flips
 the VGA buffers, so it can also slow down animated menus.
+
+Use `--fix-flight` to preserve fractional pitch and roll rate changes in
+airborne flight. This restores control when short frames cause the
+original rate limiter to round its permitted change to zero. The patch
+requires a matching executable and is off by default. See the
+[flight physics notes](docs/REVERSE_ENGINEERING.md#flight-physics-and-the-pitch-and-roll-dead-zones).
 
 Set `STUNT_SCRIPT=FILE` to drive the game from a script of
 `SECONDS COMMAND [ARGUMENTS]` lines, timed in guest seconds since

@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "controls.h"
 #include "dos.h"
+#include "flight.h"
 #include "mz.h"
 #include "midi.h"
 #include "hires.h"
@@ -56,6 +57,7 @@ typedef struct {
     unsigned key_front, key_count;
     SDL_Gamepad *gamepad;
     Controls controls;
+    FlightPhysics physics;
     Render render;
     Hires *hires;
     uint8_t *hires_frame;
@@ -1496,7 +1498,8 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
 
 static bool run_game(uint8_t *image, const MzEntry *entry, int root,
                      int config_root, int state_root, const char *snapshot, int hires,
-                     bool wide, const char *scene, bool editor, unsigned fps)
+                     bool wide, const char *scene, bool editor, unsigned fps,
+                     bool fix_flight)
 {
     const char *script = getenv("STUNT_SCRIPT");
     uc_engine *cpu = NULL;
@@ -1580,6 +1583,12 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
         error = uc_mem_write(cpu, 0x463, crtc_base, sizeof(crtc_base));
     if (error == UC_ERR_OK)
         error = uc_mem_write(cpu, psp_address, psp, sizeof(psp));
+    if (error == UC_ERR_OK && fix_flight) {
+        error = flight_patch(cpu, image, entry->image_size, (uint32_t)image_address,
+                             &trace.physics);
+        if (error == UC_ERR_ARG)
+            fprintf(stderr, "stunt-sdl3: --fix-flight requires matching flight routines\n");
+    }
     if (error == UC_ERR_OK)
         error = uc_mem_write(cpu, image_address, image, entry->image_size);
     if (error == UC_ERR_OK)
@@ -1659,6 +1668,8 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
                              snapshot ? SNAPSHOT_INSTRUCTION_LIMIT : 0);
         if (error == UC_ERR_OK)
             error = trace.error;
+        if (error == UC_ERR_OK)
+            error = trace.physics.error;
         if (error != UC_ERR_OK)
             break;
         /* An IRQ stops at a block boundary. If the camera hook also ran,
@@ -1930,6 +1941,7 @@ static void print_help(bool editor)
          "  --hires[=N]   Draw the 3D view at N times 320x200 (2-8, default 4).\n"
          "  --wide        Extend full-width 3D views into the window's sides.\n"
          "  --fps N       Limit guest frame flips per guest second (1-1000).\n"
+         "  --fix-flight  Preserve fractional pitch and roll rate changes.\n"
          "  --set FILE    Skip the menus and start a take of a .SET scene file.\n"
          "  --            Treat all remaining arguments as paths.\n"
          "\n"
@@ -1948,6 +1960,7 @@ int main(int argc, char **argv)
     int hires = 0;
     bool wide = false;
     unsigned fps = 0;
+    bool fix_flight = false;
     const char *scene = NULL;
     bool options = true;
     for (int index = editor ? 2 : 1; index < argc; ++index) {
@@ -1961,6 +1974,8 @@ int main(int argc, char **argv)
             lod8 = true;
         } else if (options && !editor && !strcmp(argument, "--wide")) {
             wide = true;
+        } else if (options && !editor && !strcmp(argument, "--fix-flight")) {
+            fix_flight = true;
         } else if (options && !editor &&
                    (!strcmp(argument, "--fps") || !strncmp(argument, "--fps=", 6))) {
             const char *value = argument[5] == '=' ? argument + 6 :
@@ -2101,7 +2116,7 @@ int main(int argc, char **argv)
                 if (editor || dos_open_user_dirs(&config_root, &state_root)) {
                     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
                         ok = run_game(image, &entry, root, config_root, state_root, output, hires, wide,
-                                      scene, editor, fps);
+                                      scene, editor, fps, fix_flight);
                         SDL_Quit();
                     } else {
                         fprintf(stderr, "stunt-sdl3: could not initialize SDL3: %s\n",
