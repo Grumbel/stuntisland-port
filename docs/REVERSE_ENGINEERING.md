@@ -1069,11 +1069,15 @@ VGA DAC writes.
 The original executable displays the Disney Intro Reel countdown and
 plays the intro after it expires. Press Escape during the countdown to
 reach the island menu. The original release asks the manual question
-there. Press F12 to capture or release the mouse. The window title
-shows the current shortcut action. Alt+Enter toggles fullscreen while
-keeping the 4:3 aspect ratio. Switching to another window releases
-capture. The game uses relative mouse motion to move its own cursor,
-including in menus.
+there. The window pointer controls the game cursor directly. Press F12
+to toggle relative capture. Switching to another window releases capture.
+Alt+Enter toggles fullscreen while keeping the 4:3 aspect ratio.
+
+The game reads relative motion with `INT 33h AX=000Bh`. For uncaptured
+input, the host hooks the software cursor update after the game stores
+those mickeys and supplies the difference between the current guest
+cursor and the SDL pointer. The game still applies its cursor axis
+locks and redraws the cursor itself.
 
 The host delivers PIT interrupts and plays 8-bit mono Sound Blaster PCM
 through SDL3 using port `220h`, IRQ 7, and DMA channel 1. The Roland

@@ -80,6 +80,8 @@ typedef struct {
     uint8_t joystick_buttons;
     uint16_t mouse_buttons, mouse_clicks;
     float mouse_dx, mouse_dy, mouse_x, mouse_y;
+    bool absolute_mouse, mouse_position_pending;
+    uint16_t cursor_x;
     uint16_t mouse_min_x, mouse_max_x, mouse_min_y, mouse_max_y;
     uint16_t mouse_presses[3], mouse_releases[3];
     uint64_t clock_real, clock_guest;
@@ -149,13 +151,18 @@ static void toggle_speed(Trace *trace)
     set_title(trace);
 }
 
-static void set_mouse_capture(Trace *trace, bool capture)
+static void clear_mouse_input(Trace *trace)
 {
     trace->mouse_buttons = trace->mouse_clicks = 0;
     trace->mouse_dx = trace->mouse_dy = 0;
     SDL_zeroa(trace->mouse_presses);
     SDL_zeroa(trace->mouse_releases);
+    trace->mouse_position_pending = false;
+}
 
+static void set_mouse_capture(Trace *trace, bool capture)
+{
+    clear_mouse_input(trace);
     if (!SDL_SetWindowRelativeMouseMode(trace->window, capture)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "Mouse capture: %s", SDL_GetError());
         return;
@@ -207,8 +214,8 @@ static bool start_video(Trace *trace, uc_engine *cpu)
     }
     update_side(trace);
     set_title(trace);
-    if (trace->editor && !trace->snapshot)
-        SDL_HideCursor(); /* The editor draws its own pointer into VGA memory. */
+    if ((trace->editor || trace->absolute_mouse) && !trace->snapshot)
+        SDL_HideCursor(); /* The guest draws its own pointer into VGA memory. */
     uint8_t blank[STUNT_FRAME_BYTES] = {0};
     trace->palette_changed = true;
     trace->error = uc_mem_write(cpu, 0xa0000, blank, sizeof(blank));
@@ -460,14 +467,27 @@ static void gamepad_shortcut(Trace *trace, SDL_GamepadButton button)
 
 static void mouse_event(Trace *trace, SDL_Event *event)
 {
-    if (event->type == SDL_EVENT_MOUSE_MOTION) {
-        if (!SDL_ConvertEventToRenderCoordinates(trace->renderer, event))
+    if (!SDL_ConvertEventToRenderCoordinates(trace->renderer, event))
+        return;
+
+    bool motion = event->type == SDL_EVENT_MOUSE_MOTION;
+    bool relative = SDL_GetWindowRelativeMouseMode(trace->window);
+    const float vertical_scale = (float)STUNT_HEIGHT / STUNT_DISPLAY_HEIGHT;
+    if (motion || !relative) {
+        float x = motion ? event->motion.x : event->button.x;
+        float y = motion ? event->motion.y : event->button.y;
+        if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+            (x < 0 || x >= STUNT_WIDTH + 2 * trace->display_side ||
+             y < 0 || y >= STUNT_DISPLAY_HEIGHT))
             return;
+        trace->mouse_x = SDL_clamp(x - trace->display_side, 0, STUNT_WIDTH - 1);
+        trace->mouse_y = SDL_clamp(y * vertical_scale, 0, STUNT_HEIGHT - 1);
+        if (motion || event->type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+            trace->mouse_position_pending = trace->absolute_mouse && !relative;
+    }
+    if (motion) {
         trace->mouse_dx += event->motion.xrel;
-        const float vertical_scale = (float)STUNT_HEIGHT / STUNT_DISPLAY_HEIGHT;
         trace->mouse_dy += event->motion.yrel * vertical_scale;
-        trace->mouse_x = SDL_clamp(event->motion.x - trace->display_side, 0, STUNT_WIDTH - 1);
-        trace->mouse_y = SDL_clamp(event->motion.y * vertical_scale, 0, STUNT_HEIGHT - 1);
         return;
     }
 
@@ -487,6 +507,68 @@ static void mouse_event(Trace *trace, SDL_Event *event)
         trace->mouse_buttons &= (uint16_t)~mask;
         ++trace->mouse_releases[button];
     }
+}
+
+/* The game has already saved the relative mickeys for other controls.
+   Substitute cursor movement before its axis locks and redraw checks. */
+static void move_game_cursor(uc_engine *cpu, uint64_t address, uint32_t size,
+                             void *userdata)
+{
+    (void)address;
+    (void)size;
+    Trace *trace = userdata;
+    if (!trace->mouse_position_pending || wide_in_pass(trace->wide))
+        return;
+
+    uint16_t ds;
+    uint8_t cursor[4];
+    trace->error = uc_reg_read(cpu, UC_X86_REG_DS, &ds);
+    if (trace->error == UC_ERR_OK)
+        trace->error = uc_mem_read(cpu, (uint32_t)ds * 16 + trace->cursor_x,
+                                   cursor, sizeof(cursor));
+    if (trace->error == UC_ERR_OK) {
+        uint16_t cx = (int)trace->mouse_x - (cursor[0] | cursor[1] << 8);
+        uint16_t dx = (int)trace->mouse_y - (cursor[2] | cursor[3] << 8);
+        int registers[] = { UC_X86_REG_CX, UC_X86_REG_DX };
+        void *values[] = { &cx, &dx };
+        trace->error = uc_reg_write_batch(cpu, registers, values, 2);
+    }
+    trace->mouse_position_pending = false;
+    if (trace->error != UC_ERR_OK)
+        uc_emu_stop(cpu);
+}
+
+static uc_err install_absolute_mouse(Trace *trace, uc_engine *cpu,
+                                     const uint8_t *image, size_t size,
+                                     uint64_t base)
+{
+    const Signature cursor_update = SIGNATURE(
+        0xf6, 0x06, ANY, ANY, 0x01, 0x74, 0x02, 0x33, 0xc9,
+        0xf6, 0x06, ANY, ANY, 0x02, 0x74, 0x02, 0x33, 0xd2,
+        0x8b, 0xc1, 0x0b, 0xc2, 0x74, 0x07, 0xc6, 0x06, ANY, ANY,
+        0xff, 0xeb, 0x07, 0x80, 0x3e, ANY, ANY, 0x00, 0x74, 0x2e,
+        0x03, 0x16, ANY, ANY, 0x79, 0x02, 0x33, 0xd2, 0x81, 0xfa,
+        0xc8, 0x00, 0x7c, 0x03, 0xba, 0xc7, 0x00,
+        0x03, 0x0e, ANY, ANY, 0x79, 0x02, 0x33, 0xc9, 0x81, 0xf9,
+        0x40, 0x01, 0x7c, 0x03, 0xb9, 0x3f, 0x01);
+    size_t offset;
+    if (signature_find_unique(image, size, &cursor_update, &offset)) {
+        const uint8_t *code = image + offset;
+        /* Displacements of the ADD DX,[y] and ADD CX,[x] above. */
+        uint16_t y = code[40] | code[41] << 8;
+        uint16_t x = code[57] | code[58] << 8;
+        if ((unsigned)x + 2 == y) {
+            uc_hook hook;
+            uc_err error = uc_hook_add(cpu, &hook, UC_HOOK_CODE, move_game_cursor,
+                                       trace, base + offset, base + offset);
+            trace->cursor_x = x;
+            trace->absolute_mouse = error == UC_ERR_OK;
+            return error;
+        }
+    }
+
+    fprintf(stderr, "stunt-sdl3: no matching cursor routine; press F12 to use the mouse\n");
+    return UC_ERR_OK;
 }
 
 static bool mouse_interrupt(Trace *trace, DosRegs *r)
@@ -516,6 +598,7 @@ static bool mouse_interrupt(Trace *trace, DosRegs *r)
         trace->mouse_y = SDL_clamp(r->dx, trace->mouse_min_y, trace->mouse_max_y);
         float x, y;
         if (trace->window && !trace->snapshot && !trace->script &&
+            (trace->editor || SDL_GetWindowRelativeMouseMode(trace->window)) &&
             SDL_RenderCoordinatesToWindow(trace->renderer, trace->mouse_x + trace->display_side,
                                           trace->mouse_y * STUNT_DISPLAY_HEIGHT / STUNT_HEIGHT,
                                           &x, &y))
@@ -893,7 +976,8 @@ static void present_frame(uc_engine *cpu, uint64_t address, uint32_t size, void 
         } else if ((event.type == SDL_EVENT_MOUSE_MOTION ||
                     event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
                     event.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
-                   (trace->editor || SDL_GetWindowRelativeMouseMode(trace->window))) {
+                   (trace->editor || trace->absolute_mouse ||
+                    SDL_GetWindowRelativeMouseMode(trace->window))) {
             mouse_event(trace, &event);
         }
         trace->redraw |= event.type == SDL_EVENT_WINDOW_EXPOSED;
@@ -1487,10 +1571,7 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
         SDL_ClearAudioStream(stream);
     trace->clock_real = SDL_GetTicksNS();
     trace->key_count = 0;
-    trace->mouse_buttons = trace->mouse_clicks = 0;
-    trace->mouse_dx = trace->mouse_dy = 0;
-    SDL_zeroa(trace->mouse_presses);
-    SDL_zeroa(trace->mouse_releases);
+    clear_mouse_input(trace);
     trace->palette_changed = true;
     set_title(trace);
     SDL_Log("Quicksave restored");
@@ -1623,6 +1704,8 @@ static bool run_game(uint8_t *image, const MzEntry *entry, int root,
     if (error == UC_ERR_OK && trace.render.active)
         error = uc_hook_add(cpu, &flip_hook, UC_HOOK_CODE, flip_done, &trace,
                             trace.render.flip_return, trace.render.flip_return);
+    if (error == UC_ERR_OK && !editor && !trace.snapshot)
+        error = install_absolute_mouse(&trace, cpu, image, entry->image_size, image_address);
     if (error == UC_ERR_OK && hires) {
         trace.hires = hires_create(cpu, image, entry->image_size, (uint32_t)image_address,
                                    &trace.render, hires);

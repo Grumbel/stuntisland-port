@@ -12,7 +12,7 @@ Disney's reference is [Appendix F of the Stunt Island manual](https://armknechte
 | Shift+F8 | Restore the quicksave. |
 | F10 | Switch between the enhanced view (`--hires` or `--wide`) and the original 320×200 frame. |
 | F11 | Toggle 4× fast-forward. Audio is muted while fast-forward is active. |
-| F12 | Capture or release the mouse. Switching to another window releases it. |
+| F12 | Toggle optional relative mouse capture. Switching to another window releases it. |
 | Alt+Enter | Toggle fullscreen. |
 | Escape | Close the standalone framebuffer viewer. In the game, Escape goes to the guest. |
 
@@ -21,8 +21,10 @@ file positions. It lasts until the game closes. Quickload does not
 undo files already written to disk, and saving is unavailable while
 the game holds a writable DOS file open.
 
-With `stunt-editor-sdl3`, the mouse works directly inside the editor
-window. Alt+Enter, F11, Shift+F5, and Shift+F8 work as listed above.
+The game cursor follows the pointer inside the window by default. Use
+F12 if you want continuous relative motion, for example when flying
+with the mouse. The editor also uses the pointer directly in its window
+and supports Alt+Enter, F11, Shift+F5, and Shift+F8.
 
 ## Game shortcuts
 
