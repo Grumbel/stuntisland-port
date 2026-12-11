@@ -1177,3 +1177,92 @@ patches the image in memory:
 
 Patch #3 has not been checked against these signatures. If any of them
 fails to match, the host leaves the executable unchanged.
+
+### Flight physics and the pitch and roll dead zones
+
+These addresses are for the original `STUNT.EXE`. At `1000:38d7` the
+take setup selects the standard aircraft physics callback `1000:a979`
+and stores it at `[si+30h]` at `1000:38ee`. The branch at `1000:a9b6`
+selects the airborne path at `1000:ab0e` or the ground path at
+`1000:a9ce`. In the airborne path, `[si+3ah]` is the current speed
+in units of about 12.02 per mph.
+
+| Address | Airborne update |
+| --- | --- |
+| `1000:8cd9` | Computes elapsed ticks as `[9206h] - [920ch]`, saves the current counter at `[920ch]`, and writes the difference to `[922ah]`. The timer callback at `1000:998c` increments `[9206h]` during flight. Its PIT divisor is `5d38h`, nominally 50 Hz. |
+| `1000:ad0f`–`ad3b` | Computes a target pitch rate from the elevator command `[33d0h]`, aircraft coefficient `[33feh]`, and speed. Each signed multiply takes bits 8–23 of the product. The result is clamped to ±655. |
+| `1000:ad3c`–`ad5f` | Computes the corresponding roll target from `[33d2h]` and `[33fch]`, clamped to ±1311. |
+| `1000:ad60`–`ad7d` | Limits the change to the stored roll rate `[33d6h]` using aircraft coefficient `[3400h]`. |
+| `1000:ad7e`–`ad9b` | Limits the change to the stored pitch rate `[33d8h]` using aircraft coefficient `[3402h]`. |
+| `1000:ad9c`–`adbf` | Multiplies the stored pitch and roll rates and rudder command by elapsed ticks. Passes the angular increments to `1000:6ea2`, which transforms them into aircraft attitude. |
+
+The pitch limiter has two unsigned multiplies. The first leaves the
+low word in AX for the second multiply. The second leaves the integer
+limit in DX. Its low word in AX is discarded.
+
+```asm
+ad7e  a1 02 34       mov ax, [3402h]
+ad81  f7 26 2a 92    mul word [922ah]
+ad85  f7 64 3a       mul word [si+3ah]
+ad88  2b 0e d8 33    sub cx, [33d8h]
+ad8c  3b ca          cmp cx, dx
+ad8e  7c 02          jl  ad92h
+ad90  8b ca          mov cx, dx
+ad92  03 d1          add dx, cx
+ad94  7f 02          jg  ad98h
+ad96  2b ca          sub cx, dx
+ad98  01 0e d8 33    add [33d8h], cx
+```
+
+In C, the shared limiter below reproduces the pitch and roll updates
+over the normal flight range:
+
+```c
+#include <stdint.h>
+
+static int16_t slew_aircraft_rate(int16_t current, int16_t target,
+                                  uint16_t coefficient, uint16_t ticks,
+                                  uint16_t speed)
+{
+    uint16_t scaled = (uint16_t)((uint32_t)coefficient * ticks);
+    int32_t limit = ((uint32_t)scaled * speed) >> 16;
+    int32_t change = (int32_t)target - current;
+    if (change > limit)
+        change = limit;
+    if (change < -limit)
+        change = -limit;
+    return (int16_t)(current + change);
+}
+```
+
+When `coefficient × ticks × speed < 65536`, the permitted change in
+rate is zero. Each update discards that fraction, so repeated frames
+can leave the rate stuck at zero indefinitely. The HUD at `1000:50b2`
+uses the control command directly, upstream of this limiter. Stall
+handling is separate, at `1000:ac74`–`acfb`.
+
+#### Guest trace
+
+The trace used a copy of `BILLBRD.SET` with a level start at 4,000 ft
+and its events disabled. The 747 runs substituted shape `7f23h` from
+`MIDAIR.SET` and set the indicated starting speed. A Unicorn code hook
+supplied fixed elevator and aileron commands of +511 at `1000:ad0f`
+and read the pitch target, both limits in DX, and the resulting pitch
+rate. The table shows early airborne frames at the indicated elapsed
+tick counts.
+
+| Aircraft and speed | Cap | Ticks | Pitch target | Pitch limit | Roll limit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cherokee, 90 mph | 10 FPS | 4 | 23 | 1 | 7 |
+| Cherokee, 90 mph | 20 FPS | 2 | 23 | 0 | 3 |
+| Cherokee, 90 mph | 50 FPS | 1 | 23 | 0 | 1 |
+| 747, 250 mph | 50 FPS | 1 | 69 | 1 | 0 |
+| 747, 275 mph | 50 FPS | 1 | 75 | 1 | 1 |
+
+The Cherokee's pitch coefficient is 22. At 90 mph (speed word 1081),
+the limiter starts advancing the pitch rate at three ticks per
+update. At two ticks, the same coefficient needs about 124 mph to
+produce a nonzero limit. At one tick, it would need about 248 mph.
+The 747's roll coefficient is 20, so a one-tick frame first produces
+a nonzero roll limit at speed word 3277, about 273 mph. Its pitch
+coefficient of 25 crosses the same threshold at about 218 mph.
