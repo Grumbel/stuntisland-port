@@ -50,7 +50,7 @@ hyphen.
 
 | Nix app | Arguments |
 | --- | --- |
-| `stunt-sdl3` | `[--lod8] [--hires[=N]] [--wide] [--fps N] [--fix-flight] [--set FILE.SET] [-o\|--output FILE.bmp] STUNT.EXE`. `STUNT.EXE` may be the executable inside the game directory, or the GOG Inno Setup installer. |
+| `stunt-sdl3` | `[--lod8] [--hires[=N]] [--wide] [--fps N] [--fix-flight] [--set FILE.SET] [--no-fail] [-o\|--output FILE.bmp] STUNT.EXE`. `STUNT.EXE` may be the executable inside the game directory, or the GOG Inno Setup installer. |
 | `startup-probe` | Alias for `stunt-sdl3`, with the same arguments. |
 | `patch3` | `GAME_DIRECTORY SIPatch.zip NEW_GAME_DIRECTORY`. Install Disney's official update into a new copy. The destination's parent must exist. |
 | `frame-viewer` | `FRAME [OUTPUT.bmp]`. Display an indexed VGA frame or export a 320×200 BMP. See the [frame format](docs/REVERSE_ENGINEERING.md#native-sdl3-video). |
@@ -96,6 +96,14 @@ scene again, and Set Design edits it. The game reads the file in place
 of `SETS\TEMP.$$$` until it saves its own. The file itself stays
 unchanged. See
 [Starting a take from the command line](docs/REVERSE_ENGINEERING.md#starting-a-take-from-the-command-line).
+Add `--no-fail` to skip scene events that end the take in failure, such as
+time limits and missed marks. The game uses an in-memory copy of the scene.
+Success events, other scripted events, and the aircraft's crash physics remain active.
+
+```sh
+nix run .#stunt-sdl3 -- --set ../StuntIsl/SETS/STALL.SET --no-fail ../StuntIsl/STUNT.EXE
+```
+
 `--output FILE.bmp` (or `-o`) puts the SDL3 game in capture mode and saves the last
 visible frame, at 320×200, at the `--hires` size, 426×200 with `--wide`, or both scaled together, from a bounded run of up to five seconds. Set
 `SDL_VIDEODRIVER=dummy` when there is no display server. Set

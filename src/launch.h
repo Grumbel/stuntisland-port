@@ -37,4 +37,7 @@ uc_err launch_run(Launch *launch, uc_engine *cpu, uint64_t *resume);
    event slots it counts, and whole props. */
 bool launch_valid_set(const uint8_t *data, size_t size);
 
+/* Disables events with a non-success Finish action in a validated .SET. */
+void launch_disable_failures(uint8_t *data);
+
 #endif

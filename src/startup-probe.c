@@ -1,6 +1,6 @@
 /* SPDX-FileCopyrightText: Ingo Ruhnke <grumbel@gmail.com> */
 
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "controls.h"
 #include "dos.h"
 #include "flight.h"
@@ -23,6 +23,7 @@
 #include <libgen.h>
 #include <spawn.h>
 #include <stdio.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -1496,6 +1497,22 @@ static uc_err quick_load(const QuickSlot *save, uc_engine *cpu, Trace *trace)
     return UC_ERR_OK;
 }
 
+/* Give the DOS layer a seekable copy that it can reopen for each take. */
+static int copy_scene_without_failures(uint8_t *data, size_t size)
+{
+    launch_disable_failures(data);
+    int fd = memfd_create("stunt-set", MFD_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    ssize_t written = write(fd, data, size);
+    if (written == (ssize_t)size)
+        return fd;
+    int error = written < 0 ? errno : EIO;
+    close(fd);
+    errno = error;
+    return -1;
+}
+
 static bool run_game(uint8_t *image, const MzEntry *entry, int root,
                      int config_root, int state_root, const char *snapshot, int hires,
                      bool wide, const char *scene, bool editor, unsigned fps,
@@ -1943,6 +1960,7 @@ static void print_help(bool editor)
          "  --fps N       Limit guest frame flips per guest second (1-1000).\n"
          "  --fix-flight  Preserve fractional pitch and roll rate changes.\n"
          "  --set FILE    Skip the menus and start a take of a .SET scene file.\n"
+         "  --no-fail     Disable scripted failure events in the --set scene.\n"
          "  --            Treat all remaining arguments as paths.\n"
          "\n"
          "Set STUNT_TRACE=1 to log guest interrupts and CPU startup state.\n"
@@ -1962,6 +1980,7 @@ int main(int argc, char **argv)
     unsigned fps = 0;
     bool fix_flight = false;
     const char *scene = NULL;
+    bool no_fail = false;
     bool options = true;
     for (int index = editor ? 2 : 1; index < argc; ++index) {
         const char *argument = argv[index];
@@ -1976,6 +1995,8 @@ int main(int argc, char **argv)
             wide = true;
         } else if (options && !editor && !strcmp(argument, "--fix-flight")) {
             fix_flight = true;
+        } else if (options && !editor && !strcmp(argument, "--no-fail")) {
+            no_fail = true;
         } else if (options && !editor &&
                    (!strcmp(argument, "--fps") || !strncmp(argument, "--fps=", 6))) {
             const char *value = argument[5] == '=' ? argument + 6 :
@@ -2034,19 +2055,9 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    if (scene) {
-        size_t scene_size;
-        void *data = SDL_LoadFile(scene, &scene_size);
-        if (!data) {
-            fprintf(stderr, "stunt-sdl3: could not read '%s': %s\n", scene, SDL_GetError());
-            return 1;
-        }
-        bool valid = launch_valid_set(data, scene_size);
-        SDL_free(data);
-        if (!valid) {
-            fprintf(stderr, "stunt-sdl3: '%s' is not a .SET scene file\n", scene);
-            return 1;
-        }
+    if (no_fail && !scene) {
+        fprintf(stderr, "stunt-sdl3: --no-fail requires --set FILE\n");
+        return 2;
     }
 
     char *extracted = NULL;
@@ -2085,6 +2096,8 @@ int main(int argc, char **argv)
                         : mz_load_lz91(file, file_size, LOAD_SEGMENT, image, capacity, &entry);
     SDL_free(file);
 
+    int scene_fd = -1;
+    char scene_fd_path[64];
     bool ok = false;
     if (error) {
         fprintf(stderr, "stunt-sdl3: could not load '%s': %s\n", executable, error);
@@ -2095,6 +2108,30 @@ int main(int argc, char **argv)
         fprintf(stderr, "stunt-sdl3: --lod8 requires one matching renderer routine in '%s'\n",
                 executable);
     } else {
+        if (scene) {
+            size_t scene_size;
+            uint8_t *data = SDL_LoadFile(scene, &scene_size);
+            bool valid = data && launch_valid_set(data, scene_size);
+            if (!data) {
+                fprintf(stderr, "stunt-sdl3: could not read '%s': %s\n", scene, SDL_GetError());
+            } else if (!valid) {
+                fprintf(stderr, "stunt-sdl3: '%s' is not a .SET scene file\n", scene);
+            } else if (no_fail) {
+                scene_fd = copy_scene_without_failures(data, scene_size);
+                if (scene_fd < 0)
+                    fprintf(stderr, "stunt-sdl3: could not prepare '%s': %s\n", scene, strerror(errno));
+            }
+            SDL_free(data);
+            if (!valid || (no_fail && scene_fd < 0)) {
+                free(image);
+                SDL_free(extracted);
+                return 1;
+            }
+            if (no_fail) {
+                snprintf(scene_fd_path, sizeof(scene_fd_path), "/proc/self/fd/%d", scene_fd);
+                scene = scene_fd_path;
+            }
+        }
         printf("Loaded '%s'%s%s\n", executable, lod8 ? " with 8x renderer detail" : "",
                editor ? "" : "; scene takes use SCN00.TKE");
         if (getenv("STUNT_TRACE"))
@@ -2133,6 +2170,8 @@ int main(int argc, char **argv)
         }
     }
 
+    if (scene_fd >= 0)
+        close(scene_fd);
     free(image);
     SDL_free(extracted);
     if (ok && output)

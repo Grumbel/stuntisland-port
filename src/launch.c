@@ -4,6 +4,7 @@
 #include "signature.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 /* The offsets in the comments are in the original release, where the main
    code segment is 1000h and the main data segment is 2486h. */
@@ -156,6 +157,25 @@ bool launch_valid_set(const uint8_t *data, size_t size)
         return false;
     size_t props = SET_HEADER_SIZE + (size_t)data[SET_EVENT_COUNT] * SET_EVENT_SIZE;
     return props <= size && (size - props) % SET_PROP_SIZE == 0;
+}
+
+void launch_disable_failures(uint8_t *data)
+{
+    enum { ACTION_OFFSET = 11, ACTION_SIZE = 7, FINISH = 5, VALUE_OFFSET = 3 };
+    for (size_t i = 0; i < data[SET_EVENT_COUNT]; ++i) {
+        uint8_t *event = data + SET_HEADER_SIZE + i * SET_EVENT_SIZE;
+        for (size_t offset = ACTION_OFFSET; offset < SET_EVENT_SIZE; offset += ACTION_SIZE) {
+            const uint8_t *action = event + offset;
+            if (action[0] == FINISH &&
+                (action[VALUE_OFFSET] || action[VALUE_OFFSET + 1] ||
+                 action[VALUE_OFFSET + 2] || action[VALUE_OFFSET + 3])) {
+                /* Disable the whole event, including any fade or camera cut
+                   before Finish. Keep its slot for event-number references. */
+                memset(event, 0, SET_EVENT_SIZE);
+                break;
+            }
+        }
+    }
 }
 
 Launch *launch_create(uc_engine *cpu, const uint8_t *image, size_t size,
